@@ -1,0 +1,47 @@
+package com.jarvis.perso.core
+
+enum class Channel { SMS, WHATSAPP }
+enum class Direction { UP, DOWN, LEFT, RIGHT }
+enum class Media { PLAY, PAUSE, NEXT, PREVIOUS }
+enum class SettingsPage { MAIN, WIFI, BLUETOOTH, AIRPLANE, LOCATION, BATTERY, DISPLAY, SOUND, DATA }
+
+/** Ce que Jarvis sait faire tout seul, sans IA ni Internet. */
+sealed interface Command {
+    data class OpenApp(val name: String) : Command
+    data class Call(val contact: String) : Command
+    data class SendMessage(val channel: Channel, val contact: String, val body: String) : Command
+    data class Torch(val on: Boolean) : Command
+    /** [delta] en crans, ou [percent] pour une valeur précise. */
+    data class Volume(val delta: Int = 0, val percent: Int? = null) : Command
+    data class Alarm(val hour: Int, val minute: Int) : Command
+    data class Timer(val seconds: Int) : Command
+    data class MediaControl(val action: Media) : Command
+    data class PlayOn(val query: String, val service: String) : Command
+    data class WebSearch(val query: String) : Command
+    data class Navigate(val destination: String) : Command
+    data class Scroll(val direction: Direction) : Command
+    data class Swipe(val direction: Direction) : Command
+    data class Click(val label: String) : Command
+    data class TypeText(val text: String) : Command
+    data class Gestures(val on: Boolean) : Command
+    data class Look(val question: String, val front: Boolean) : Command
+    data class OpenSettings(val page: SettingsPage) : Command
+    data object Time : Command
+    data object Date : Command
+    data object Battery : Command
+    data object Home : Command
+    data object Back : Command
+    data object Recents : Command
+    data object ReadNotifications : Command
+    data object QuickSettings : Command
+    data object Screenshot : Command
+    data object Lock : Command
+    data object ReadScreen : Command
+    data object TakePhoto : Command
+    data object AnswerCall : Command
+    data object HangUp : Command
+    data object Stop : Command
+    data object Sleep : Command
+    data object Help : Command
+    data object Greeting : Command
+}

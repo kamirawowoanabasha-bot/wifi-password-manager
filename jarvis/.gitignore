@@ -1,0 +1,7 @@
+.gradle/
+.kotlin/
+build/
+local.properties
+# Téléchargés par la tâche Gradle « downloadModels » (trop lourds pour Git)
+app/libs/
+app/src/main/assets/models/

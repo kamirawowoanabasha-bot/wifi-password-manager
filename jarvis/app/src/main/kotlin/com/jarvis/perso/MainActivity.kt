@@ -1,0 +1,291 @@
+package com.jarvis.perso
+
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Bundle
+import android.provider.Settings as AndroidSettings
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.jarvis.perso.JarvisState.Phase
+
+private val Colors = darkColorScheme(
+    primary = Color(0xFF5CE1FF), onPrimary = Color(0xFF04202B), background = Color(0xFF07121C), onBackground = Color(0xFFE8F4FA),
+    surface = Color(0xFF0E1F2E), onSurface = Color(0xFFE8F4FA), onSurfaceVariant = Color(0xFFA6BECC), outline = Color(0xFF3B5768),
+)
+
+class MainActivity : ComponentActivity() {
+    /** Change à chaque retour dans l'application, pour relire les autorisations. */
+    private var refresh by mutableIntStateOf(0)
+    private var startRequested by mutableStateOf(false)
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        if (savedInstanceState == null) read(intent)
+        setContent { MaterialTheme(colorScheme = Colors) { JarvisScreen(refresh) { refresh++ } } }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        read(intent)
+    }
+
+    /** Ouverture par la notification de relance, ou comme assistant du téléphone. */
+    private fun read(intent: Intent) {
+        startRequested = intent.action == Intent.ACTION_ASSIST || intent.getBooleanExtra(EXTRA_START, false)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        visible = true
+        refresh++
+        if (startRequested && checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            JarvisService.send(this, if (intent.action == Intent.ACTION_ASSIST) JarvisService.ACTION_LISTEN else null)
+        }
+        startRequested = false
+    }
+
+    override fun onPause() {
+        visible = false
+        super.onPause()
+    }
+
+    companion object {
+        const val EXTRA_START = "start"
+        @Volatile var visible = false
+            private set
+    }
+}
+
+private val PERMISSIONS = arrayOf(
+    Manifest.permission.RECORD_AUDIO, Manifest.permission.CAMERA, Manifest.permission.READ_CONTACTS,
+    Manifest.permission.CALL_PHONE, Manifest.permission.ANSWER_PHONE_CALLS, Manifest.permission.POST_NOTIFICATIONS,
+)
+
+@Composable
+fun JarvisScreen(refresh: Int, onChanged: () -> Unit) {
+    val context = LocalContext.current
+    val settings = remember { Settings(context) }
+    val running by JarvisState.running.collectAsStateWithLifecycle()
+    val phase by JarvisState.phase.collectAsStateWithLifecycle()
+    val control by JarvisState.controlEnabled.collectAsStateWithLifecycle()
+    val gestures by JarvisState.gesturesOn.collectAsStateWithLifecycle()
+    val heard by JarvisState.heard.collectAsStateWithLifecycle()
+    val answer by JarvisState.answer.collectAsStateWithLifecycle()
+
+    fun granted(permission: String) = context.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
+    val missing = remember(refresh) { PERMISSIONS.filterNot(::granted) }
+    val micAllowed = Manifest.permission.RECORD_AUDIO !in missing
+    val hasKey = remember(refresh) { settings.hasApiKey }
+    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { onChanged() }
+
+    Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+        Column(
+            Modifier.safeDrawingPadding().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 16.dp),
+            horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Text("JARVIS", fontSize = 22.sp, fontWeight = FontWeight.Light, letterSpacing = 8.sp, color = MaterialTheme.colorScheme.primary)
+            Orb(phase) { if (running) JarvisService.send(context, JarvisService.ACTION_LISTEN) else if (micAllowed) JarvisService.send(context) else ask.launch(PERMISSIONS) }
+            Text(
+                when (phase) {
+                    Phase.OFF -> "Jarvis est éteint"
+                    Phase.LOADING -> "Réveil en cours…"
+                    Phase.WAITING -> "Dis « Jarvis », puis ta demande"
+                    Phase.LISTENING -> "Je t'écoute…"
+                    Phase.WORKING -> "Je m'en occupe…"
+                    Phase.SPEAKING -> "Je te réponds"
+                },
+                fontSize = 18.sp, textAlign = TextAlign.Center,
+            )
+            if (heard.isNotBlank()) Text("Toi : $heard", color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
+            if (answer.isNotBlank()) Text(answer, textAlign = TextAlign.Center)
+
+            if (running) {
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    OutlinedButton({ JarvisService.send(context, JarvisService.ACTION_GESTURES) }) { Text(if (gestures) "Couper la caméra" else "Commander par gestes") }
+                    OutlinedButton({ JarvisService.send(context, JarvisService.ACTION_STOP) }) { Text("Éteindre") }
+                }
+            } else {
+                Button({ JarvisService.send(context) }, Modifier.fillMaxWidth().height(54.dp), enabled = micAllowed) { Text("Démarrer Jarvis", fontSize = 17.sp) }
+            }
+
+            if (missing.isNotEmpty() || !control || !hasKey) Heading("Installation")
+            Step(1, "Autorisations", missing.isEmpty(), "Micro, caméra, contacts, téléphone et notifications.") {
+                Button({ ask.launch(PERMISSIONS) }) { Text("Autoriser") }
+                TextButton({ context.startActivity(appInfo(context.packageName)) }) { Text("Rien ne s'affiche ? Ouvre les infos de l'appli, puis Autorisations") }
+            }
+            Step(2, "Contrôle du téléphone", control, "Pour toucher, écrire et faire défiler à ta place.") {
+                Hint("a. Ouvre l'accessibilité, choisis « Jarvis » (parfois dans « Applications téléchargées » ou « Services installés ») et active-le.")
+                Button({ context.startActivity(Intent(AndroidSettings.ACTION_ACCESSIBILITY_SETTINGS)) }) { Text("Ouvrir l'accessibilité") }
+                Hint("b. Si Android affiche « Paramètre restreint » : ouvre les infos de l'appli, touche les 3 points en haut à droite, puis « Autoriser les paramètres restreints ». Recommence ensuite l'étape a.")
+                OutlinedButton({ context.startActivity(appInfo(context.packageName)) }) { Text("Ouvrir les infos de l'appli") }
+            }
+            KeyStep(settings, hasKey, onChanged)
+
+            if (running) TryIt()
+            Heading("Ce que tu peux dire")
+            Card {
+                EXAMPLES.forEach { Text("« Jarvis, $it »", color = MaterialTheme.colorScheme.onSurface) }
+                if (hasKey) AI_EXAMPLES.forEach { Text("« Jarvis, $it »", color = MaterialTheme.colorScheme.primary) }
+            }
+            Heading("Les gestes")
+            Card {
+                Hint("Dis « Jarvis, active la caméra », puis tiens le geste une demi-seconde devant l'écran.")
+                GESTURES.forEach { Text(it) }
+            }
+            Hint("Ta voix et tes gestes sont analysés sur le téléphone. Avec une clé d'IA, tes demandes complexes, l'écran concerné et les photos demandées sont envoyés à Anthropic.")
+            Spacer(Modifier.height(12.dp))
+        }
+    }
+}
+
+private fun appInfo(packageName: String) = Intent(AndroidSettings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null))
+
+private val EXAMPLES = listOf(
+    "ouvre YouTube", "appelle Maman", "envoie un message WhatsApp à Karim pour dire que j'arrive", "mets un réveil à 7 heures 30",
+    "monte le volume", "allume la lampe", "lis mes notifications", "vidéo suivante", "clique sur Rechercher", "écris bonjour", "emmène-moi à la gare",
+)
+private val AI_EXAMPLES = listOf("qu'est-ce que tu vois ?", "quel temps fera-t-il demain à Lyon ?", "ouvre WhatsApp et résume mes derniers messages")
+private val GESTURES = listOf(
+    "☝️  Vidéo ou page suivante", "✋  Pause ou lecture", "✊  Retour", "👍  Volume + (ou « oui »)", "👎  Volume − (ou « non »)", "✌️  Jarvis t'écoute", "🤟  Écran d'accueil",
+)
+
+@Composable
+private fun Orb(phase: Phase, onClick: () -> Unit) {
+    val active = phase == Phase.LISTENING || phase == Phase.WORKING || phase == Phase.SPEAKING
+    val pulse = if (active) {
+        rememberInfiniteTransition(label = "orbe").animateFloat(0.86f, 1f, infiniteRepeatable(tween(700), RepeatMode.Reverse), label = "pouls").value
+    } else 0.92f
+    val color = if (phase == Phase.OFF) MaterialTheme.colorScheme.outline else MaterialTheme.colorScheme.primary
+    Box(
+        Modifier.size(170.dp).clip(CircleShape).clickable(role = Role.Button, onClickLabel = "Parler à Jarvis", onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Canvas(Modifier.fillMaxSize()) {
+            val r = size.minDimension / 2 * pulse
+            drawCircle(color.copy(alpha = 0.10f), r)
+            drawCircle(color.copy(alpha = 0.45f), r * 0.94f, style = Stroke(2.dp.toPx()))
+            drawCircle(color, r * 0.68f, style = Stroke(3.dp.toPx()))
+            drawCircle(color.copy(alpha = 0.85f), r * 0.24f)
+        }
+    }
+}
+
+@Composable
+private fun Heading(text: String) = Text(text, Modifier.fillMaxWidth().padding(top = 10.dp), fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+
+@Composable
+private fun Hint(text: String) = Text(text, fontSize = 14.sp, lineHeight = 20.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+
+@Composable
+private fun Card(content: @Composable () -> Unit) = Column(
+    Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface, RoundedCornerShape(18.dp)).padding(16.dp),
+    verticalArrangement = Arrangement.spacedBy(9.dp),
+) { content() }
+
+@Composable
+private fun Step(number: Int, title: String, done: Boolean, about: String, content: @Composable () -> Unit) = Card {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(if (done) "✓" else "$number", Modifier.width(26.dp), color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+        Text(title, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
+    }
+    if (!done) { Hint(about); content() }
+}
+
+@Composable
+private fun KeyStep(settings: Settings, hasKey: Boolean, onChanged: () -> Unit) {
+    val context = LocalContext.current
+    var key by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf(false) }
+    Card {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(if (hasKey) "✓" else "3", Modifier.width(26.dp), color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+            Text("Intelligence (facultatif, payant)", fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
+        }
+        if (hasKey) {
+            TextButton({ settings.apiKey = null; onChanged() }) { Text("Supprimer la clé") }
+        } else {
+            Hint("Jarvis marche sans. Avec une clé Claude, il répond aux questions, comprend les demandes complexes, décrit ce que voit la caméra et se débrouille dans les applis. Anthropic facture à l'usage.")
+            OutlinedButton({ context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://platform.claude.com/settings/keys"))) }) { Text("Créer une clé") }
+            OutlinedTextField(
+                key, { key = it.trim(); error = false }, Modifier.fillMaxWidth(), label = { Text("Colle ta clé ici") }, singleLine = true, isError = error,
+                supportingText = if (error) { { Text("Une clé commence par sk-ant-") } } else null,
+                visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+            )
+            Button({ if (key.startsWith("sk-ant-")) { settings.apiKey = key; key = ""; onChanged() } else error = true }, enabled = key.isNotBlank()) { Text("Enregistrer") }
+        }
+    }
+}
+
+@Composable
+private fun TryIt() {
+    val context = LocalContext.current
+    var text by rememberSaveable { mutableStateOf("") }
+    fun send() { if (text.isNotBlank()) { JarvisService.send(context, JarvisService.ACTION_TEXT, text); text = "" } }
+    OutlinedTextField(
+        text, { text = it }, Modifier.fillMaxWidth(), label = { Text("Ou écris ta demande") }, singleLine = true,
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send), keyboardActions = KeyboardActions(onSend = { send() }),
+        trailingIcon = { TextButton(::send, enabled = text.isNotBlank()) { Text("Envoyer") } },
+    )
+}

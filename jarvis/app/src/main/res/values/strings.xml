@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">Jarvis</string>
+    <string name="control_description">Permet à Jarvis d\'ouvrir, lire, toucher et faire défiler les applications quand tu le lui demandes à la voix ou par un geste. Le contenu de l\'écran n\'est envoyé à l\'IA que pour une demande qui en a besoin, et seulement si tu as ajouté une clé.</string>
+</resources>
