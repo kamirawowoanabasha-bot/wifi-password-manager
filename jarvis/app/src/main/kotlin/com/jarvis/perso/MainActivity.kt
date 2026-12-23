@@ -227,7 +227,7 @@ private val EXAMPLES = listOf(
 )
 private val AI_EXAMPLES = listOf("qu'est-ce que tu vois ?", "quel temps fera-t-il demain à Lyon ?", "ouvre WhatsApp et résume mes derniers messages")
 private val GESTURES = listOf(
-    "☝️  Vidéo ou page suivante", "✋  Pause ou lecture", "✊  Retour", "👍  Volume + (ou « oui »)", "👎  Volume − (ou « non »)", "✌️  Active les gestes. Refais-le et Jarvis t'écoute", "🤟  Écran d'accueil",
+    "☝️  Vidéo ou page suivante", "✋  Pause ou lecture", "✊  Retour", "👍  Tiens-le : le son monte (ou « oui »)", "👎  Tiens-le : le son baisse (ou « non »)", "✌️  Active les gestes. Refais-le et Jarvis t'écoute", "🤟  Écran d'accueil",
 )
 
 @Composable

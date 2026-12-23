@@ -47,7 +47,16 @@ interface Eyes {
     fun release()
 }
 
-class CameraEyes(private val context: Context, private val owner: LifecycleOwner, private val onGesture: (Gesture) -> Unit) : Eyes {
+/**
+ * [onGesture] : un geste vient d'être reconnu. [onHold] : à chaque image où ce geste est encore tenu.
+ * Les deux sont appelés dans le fil principal.
+ */
+class CameraEyes(
+    private val context: Context,
+    private val owner: LifecycleOwner,
+    private val onGesture: (Gesture) -> Unit,
+    private val onHold: (Gesture) -> Unit,
+) : Eyes {
     /** Une seule opération à la fois : une photo ne doit pas rallumer une caméra qu'on vient d'éteindre. */
     private val lock = Mutex()
     @Volatile override var guard = false
@@ -81,7 +90,8 @@ class CameraEyes(private val context: Context, private val owner: LifecycleOwner
         useCase.setAnalyzer(executor) { frame ->
             frame.use {
                 val now = SystemClock.elapsedRealtime()
-                if (now - last < if (guard) GUARD_GAP_MS else FRAME_GAP_MS) return@use
+                val volume = filter.holding == Gesture.THUMB_UP || filter.holding == Gesture.THUMB_DOWN
+                if (now - last < if (guard) GUARD_GAP_MS else if (volume) VOLUME_GAP_MS else FRAME_GAP_MS) return@use
                 last = now
                 val result = runCatching {
                     gestures.recognizeForVideo(
@@ -92,7 +102,9 @@ class CameraEyes(private val context: Context, private val owner: LifecycleOwner
                 }.onFailure { e -> Log.w("Jarvis", "Geste non analysé", e) }.getOrNull()
                 val (gesture, score) = read(result)
                 if (MainActivity.visible) JarvisState.seen.value = describe(result, gesture)
-                filter.update(gesture, score, now)?.let { fired -> ContextCompat.getMainExecutor(context).execute { onGesture(fired) } }
+                val fired = filter.update(gesture, score, now)
+                val held = filter.holding
+                if (fired != null || held != null) ContextCompat.getMainExecutor(context).execute { fired?.let(onGesture); held?.let(onHold) }
             }
         }
         try {
@@ -176,6 +188,7 @@ class CameraEyes(private val context: Context, private val owner: LifecycleOwner
     companion object {
         private const val FRAME_GAP_MS = 125L // Environ 8 images par seconde suffisent.
         private const val GUARD_GAP_MS = 300L
+        private const val VOLUME_GAP_MS = 60L // Plus souvent, pour arrêter le son dès que la main se baisse.
 
         /** Réduit l'image : assez précise pour l'IA, sans gaspiller de données. */
         fun toJpeg(bitmap: Bitmap, rotation: Int = 0, longEdge: Int = 1280): ByteArray {

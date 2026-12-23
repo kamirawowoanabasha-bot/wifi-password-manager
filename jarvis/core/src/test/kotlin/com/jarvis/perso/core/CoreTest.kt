@@ -176,7 +176,21 @@ class CoreTest {
         assertEquals("une image floue ne remet pas à zéro", listOf(Gesture.POINT_UP), fire(up, up, none, up, up, Gesture.FIST to 0.6f, up).map { it.first })
         assertEquals("tenir la main ne fait pas pause puis lecture", 1, fire(*held(Gesture.OPEN_PALM, 40)).size)
         assertEquals("relâcher permet de recommencer", 2, fire(*held(Gesture.OPEN_PALM, 8), *held(null, 8), *held(Gesture.OPEN_PALM, 8)).size)
-        assertTrue("tenir le pouce monte encore le son", fire(*held(Gesture.THUMB_UP, 40)).size in 3..4)
+        assertEquals("tenir le pouce ne le redéclenche pas : le volume glisse", 1, fire(*held(Gesture.THUMB_UP, 40)).size)
+        val thumb = GestureFilter()
+        repeat(6) { thumb.update(Gesture.THUMB_UP, 0.8f, it * 125L) }
+        assertEquals(Gesture.THUMB_UP, thumb.holding)
+        thumb.update(null, 0f, 750); assertNull("main baissée", thumb.holding)
+
+        for (max in listOf(15, 25, 150)) {
+            val fader = VolumeFader(max, 0, up = true)
+            val levels = listOf(fader.nudge()) + List(120) { fader.advance(30) }
+            assertEquals("va jusqu'au bout", max, levels.last())
+            assertEquals("sans saut", maxOf(1, (max * 30 / 2500.0).toInt() + 1), levels.zipWithNext { a, b -> b - a }.max())
+            assertTrue("sans temps mort", levels.indexOf(max) * 30 in 2_000..2_500)
+        }
+        val down = VolumeFader(15, 8, up = false)
+        assertEquals(7, down.nudge()); assertEquals(7, down.advance(100)); assertEquals(6, down.advance(100)); assertEquals(0, down.advance(5_000))
         assertEquals("✌️ puis ☝️", listOf(Gesture.VICTORY, Gesture.POINT_UP), fire(*held(Gesture.VICTORY, 10), *held(null, 3), *held(Gesture.POINT_UP, 8)).map { it.first })
         assertEquals("images espacées quand Jarvis guette", 1, fire(*held(Gesture.VICTORY, 6), gap = 320).size)
     }

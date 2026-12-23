@@ -4,6 +4,7 @@ import android.Manifest
 import android.accessibilityservice.AccessibilityService
 import android.app.Application
 import android.content.Intent
+import android.media.AudioManager
 import android.os.Looper
 import android.os.PowerManager
 import androidx.test.core.app.ApplicationProvider
@@ -28,6 +29,7 @@ class GesturesTest {
     private val app = ApplicationProvider.getApplicationContext<Application>()
     private val camera = FakeEyes()
     private lateinit var show: (Gesture) -> Unit
+    private lateinit var hold: (Gesture) -> Unit
     private lateinit var service: ServiceController<JarvisService>
     private val realEyes = JarvisService.newEyes
 
@@ -42,7 +44,7 @@ class GesturesTest {
 
     @Before fun prepare() {
         JarvisService.micEnabled = false
-        JarvisService.newEyes = { _, onGesture -> show = onGesture; camera }
+        JarvisService.newEyes = { _, onGesture, onHold -> show = onGesture; hold = onHold; camera }
         shadowOf(app).grantPermissions(Manifest.permission.RECORD_AUDIO, Manifest.permission.CAMERA)
     }
 
@@ -107,6 +109,36 @@ class GesturesTest {
         JarvisState.answer.value = ""
         show(Gesture.POINT_UP); settle()
         assertTrue(JarvisState.answer.value, "Accessibilité" in JarvisState.answer.value)
+    }
+
+    @Test fun `tenir le pouce fait glisser le son, le baisser l'arrete`() {
+        start()
+        show(Gesture.VICTORY); after(5)
+        val audio = app.getSystemService(AudioManager::class.java)
+        val max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+        fun level() = audio.getStreamVolume(AudioManager.STREAM_MUSIC)
+        fun frame(ms: Long = 60) = shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(ms))
+        fun keep(gesture: Gesture, frames: Int) = List(frames) { hold(gesture); frame(); level() }
+        audio.setStreamVolume(AudioManager.STREAM_MUSIC, 0, 0)
+
+        show(Gesture.THUMB_UP); settle()
+        assertTrue("réagit tout de suite", level() >= 1)
+        val rising = keep(Gesture.THUMB_UP, 20)
+        assertTrue("$rising", rising.zipWithNext { a, b -> b - a }.all { it in 0..1 })
+        assertTrue("à peu près la moitié après 1,2 s : $rising sur $max", rising.last() in max * 4 / 10..max * 7 / 10)
+
+        frame(300) // Main baissée : plus aucune image du pouce.
+        val stopped = level()
+        frame(3_000)
+        assertEquals("ne continue pas tout seul", stopped, level())
+        assertTrue("dépasse à peine", stopped - rising.last() <= 2)
+
+        hold(Gesture.THUMB_UP); frame(150)
+        assertTrue("reprend si le pouce revient aussitôt", level() >= stopped)
+        show(Gesture.THUMB_DOWN)
+        assertEquals("descend jusqu'à zéro", 0, keep(Gesture.THUMB_DOWN, 50).last())
+        keep(Gesture.THUMB_UP, 10)
+        assertEquals("un autre pouce non reconnu ne fait rien", 0, level())
     }
 
     @Test fun `eteindre la camera l'eteint vraiment`() {

@@ -13,10 +13,10 @@ import android.media.AudioManager
 import android.net.Uri
 import android.os.BatteryManager
 import android.os.Bundle
+import android.os.SystemClock
 import android.provider.AlarmClock
 import android.provider.ContactsContract
 import android.provider.MediaStore
-import android.provider.Settings as AndroidSettings
 import android.provider.Telephony
 import android.telecom.TelecomManager
 import android.telephony.PhoneNumberUtils
@@ -29,12 +29,14 @@ import com.jarvis.perso.core.Media
 import com.jarvis.perso.core.NameMatcher
 import com.jarvis.perso.core.Numbers
 import com.jarvis.perso.core.SettingsPage
+import com.jarvis.perso.core.VolumeFader
 import com.jarvis.perso.core.normalize
-import kotlinx.coroutines.delay
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.roundToInt
+import kotlinx.coroutines.delay
+import android.provider.Settings as AndroidSettings
 
 /** Action impossible, avec l'explication à dire. [aiMayHelp] : l'IA peut tenter autrement. */
 class NotPossible(message: String, val aiMayHelp: Boolean = false) : Exception(message)
@@ -223,6 +225,23 @@ class PhoneActions(private val context: Context, private val confirm: suspend (S
             ?: throw NotPossible("Ton téléphone n'a pas de lampe.")
         try { cameras.setTorchMode(id, on) } catch (_: Exception) { throw NotPossible("La lampe est déjà utilisée par la caméra.") }
         return if (on) "Lampe allumée." else "Lampe éteinte."
+    }
+
+    /** Fait glisser le volume sans à-coups tant que [held] est vrai. [nudge] : bouge d'un cran tout de suite. */
+    suspend fun fadeVolume(up: Boolean, nudge: Boolean, held: () -> Boolean) {
+        val audio = context.getSystemService(AudioManager::class.java)
+        val stream = AudioManager.STREAM_MUSIC
+        var shown = audio.getStreamVolume(stream)
+        val fader = VolumeFader(audio.getStreamMaxVolume(stream), shown, up)
+        fun show(level: Int) { if (level != shown) { shown = level; audio.setStreamVolume(stream, level, AudioManager.FLAG_SHOW_UI) } }
+        if (nudge) show(fader.nudge())
+        var last = SystemClock.elapsedRealtime()
+        while (held()) {
+            delay(30)
+            val now = SystemClock.elapsedRealtime()
+            show(fader.advance(now - last))
+            last = now
+        }
     }
 
     private fun volume(command: Command.Volume): String {

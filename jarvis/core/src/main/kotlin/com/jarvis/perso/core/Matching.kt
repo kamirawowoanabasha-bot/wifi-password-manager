@@ -1,5 +1,8 @@
 package com.jarvis.perso.core
 
+import kotlin.math.ceil
+import kotlin.math.floor
+
 data class Match<T>(val item: T, val score: Double)
 
 /** Retrouve un contact ou une application à partir d'un nom entendu. */
@@ -67,7 +70,15 @@ class GestureFilter(private val holdMs: Long = 450, private val repeatMs: Long =
     private var firedAt = Long.MIN_VALUE / 2
     private var heldUntil = Long.MIN_VALUE / 2
 
-    fun update(gesture: Gesture?, score: Float, nowMs: Long): Gesture? {
+    /** Le geste déjà déclenché, s'il est encore visible sur la dernière image. */
+    var holding: Gesture? = null
+        private set
+
+    fun update(gesture: Gesture?, score: Float, nowMs: Long): Gesture? = step(gesture, score, nowMs).also {
+        holding = fired?.takeIf { heldUntil == nowMs }
+    }
+
+    private fun step(gesture: Gesture?, score: Float, nowMs: Long): Gesture? {
         val current = gesture?.takeIf { score >= minScore }
         while (seen.isNotEmpty() && nowMs - seen.first().first > holdMs * 2) seen.removeFirst()
         seen.addLast(nowMs to current)
@@ -95,10 +106,30 @@ class GestureFilter(private val holdMs: Long = 450, private val repeatMs: Long =
     }
 
     private companion object {
-        /** Tenir la main répète ces gestes. Les autres ne partent qu'une fois : pause puis lecture s'annuleraient. */
-        val REPEATING = setOf(Gesture.THUMB_UP, Gesture.THUMB_DOWN, Gesture.POINT_UP)
+        /** Tenir la main répète ce geste. Les autres ne partent qu'une fois : pause puis lecture s'annuleraient, et le volume glisse tout seul. */
+        val REPEATING = setOf(Gesture.POINT_UP)
         const val SHARE = 0.6
         const val RELEASE_MS = 500L
         const val PAUSE_MS = 600L
+    }
+}
+
+/** Fait glisser le volume tant que le pouce est tenu : toute la plage en [FULL_MS], quel que soit le nombre de crans du téléphone. */
+class VolumeFader(private val max: Int, start: Int, private val up: Boolean) {
+    private var exact = start.toDouble()
+
+    /** Premier cran tout de suite : le geste se voit immédiatement, même bref. */
+    fun nudge(): Int = move(maxOf(1, max / 15).toDouble())
+
+    fun advance(ms: Long): Int = move(max * ms / FULL_MS)
+
+    private fun move(amount: Double): Int {
+        exact = (if (up) exact + amount else exact - amount).coerceIn(0.0, max.toDouble())
+        return if (up) floor(exact + ROUNDING).toInt() else ceil(exact - ROUNDING).toInt()
+    }
+
+    private companion object {
+        const val FULL_MS = 2_500.0
+        const val ROUNDING = 1e-6
     }
 }

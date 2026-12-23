@@ -51,6 +51,9 @@ class JarvisService : LifecycleService() {
     /** L'utilisateur a demandé d'éteindre la caméra : on ne la rallume pas sans qu'il le demande. */
     private var cameraRefused = false
     private var cameraLentToTorch = false
+    private var volumeGesture: Gesture? = null
+    private var volumeJob: Job? = null
+    private var heldAt = 0L
 
     /** Écran éteint, la caméra ne guette plus ✌️ : personne n'est devant. */
     private val screen = object : BroadcastReceiver() {
@@ -67,7 +70,7 @@ class JarvisService : LifecycleService() {
         voice = Voice(this)
         brain = Brain({ settings.apiKey })
         actions = PhoneActions(this, ::confirm)
-        eyes = newEyes(this, ::onGesture)
+        eyes = newEyes(this, ::onGesture, ::onHold)
         ContextCompat.registerReceiver(
             this, screen, IntentFilter(Intent.ACTION_SCREEN_ON).apply { addAction(Intent.ACTION_SCREEN_OFF) }, ContextCompat.RECEIVER_NOT_EXPORTED,
         )
@@ -292,6 +295,7 @@ class JarvisService : LifecycleService() {
 
 
     private fun onGesture(gesture: Gesture) {
+        volumeGesture = null
         if (JarvisState.eyes.value == EyesMode.GUARD) {
             // Tant qu'on guette, une main devant l'écran ne doit rien déclencher d'autre.
             if (gesture == Gesture.VICTORY) ui { startGestures() }
@@ -309,6 +313,13 @@ class JarvisService : LifecycleService() {
             Phase.WAITING, Phase.SPEAKING -> Unit
         }
         if (gesture == Gesture.VICTORY) { arm(); return }
+        if (gesture == Gesture.THUMB_UP || gesture == Gesture.THUMB_DOWN) {
+            volumeGesture = gesture
+            heldAt = SystemClock.elapsedRealtime()
+            bubble("${gesture.sign} Volume ${if (gesture == Gesture.THUMB_UP) "+" else "−"}", 900)
+            slideVolume(gesture, nudge = true)
+            return
+        }
         ui {
             try {
                 bubble("${gesture.sign} ${act(gesture)}", 900)
@@ -322,14 +333,32 @@ class JarvisService : LifecycleService() {
         }
     }
 
+    /** Le geste reconnu est encore devant la caméra. */
+    private fun onHold(gesture: Gesture) {
+        if (gesture != volumeGesture) return // Par exemple un pouce levé qui vient de répondre « oui ».
+        heldAt = SystemClock.elapsedRealtime()
+        if (volumeJob?.isActive != true) slideVolume(gesture, nudge = false)
+    }
+
+    /** Le son glisse tant que le pouce est vu, et s'arrête tout seul si la caméra ne voit plus rien. */
+    private fun slideVolume(gesture: Gesture, nudge: Boolean) {
+        volumeJob?.cancel()
+        volumeJob = lifecycleScope.launch {
+            try {
+                actions.fadeVolume(gesture == Gesture.THUMB_UP, nudge) { volumeGesture == gesture && SystemClock.elapsedRealtime() - heldAt < HOLD_MS }
+            } catch (e: SecurityException) {
+                Log.w("Jarvis", "Volume refusé", e) // Android le refuse dans certains modes « Ne pas déranger ».
+                volumeGesture = null
+            }
+        }
+    }
+
     private suspend fun act(gesture: Gesture): String = when (gesture) {
         Gesture.POINT_UP -> { actions.run(Command.Swipe(Direction.UP)); "Suivant" }
         Gesture.OPEN_PALM -> { actions.mediaKey(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE); "Pause / lecture" }
         Gesture.FIST -> { actions.run(Command.Back); "Retour" }
-        Gesture.THUMB_UP -> { actions.run(Command.Volume(delta = 1)); "Volume +" }
-        Gesture.THUMB_DOWN -> { actions.run(Command.Volume(delta = -1)); "Volume −" }
         Gesture.LOVE -> { actions.run(Command.Home); "Accueil" }
-        Gesture.VICTORY -> ""
+        Gesture.THUMB_UP, Gesture.THUMB_DOWN, Gesture.VICTORY -> "" // Traités dans onGesture.
     }
 
     /** ✌️ vu pendant que la caméra guettait. */
@@ -430,7 +459,11 @@ class JarvisService : LifecycleService() {
 
         /** Coupé dans les tests : le moteur vocal n'existe que pour Android. */
         @VisibleForTesting var micEnabled = true
-        @VisibleForTesting var newEyes: (JarvisService, (Gesture) -> Unit) -> Eyes = { service, onGesture -> CameraEyes(service, service, onGesture) }
+        @VisibleForTesting var newEyes: (JarvisService, (Gesture) -> Unit, (Gesture) -> Unit) -> Eyes =
+            { service, onGesture, onHold -> CameraEyes(service, service, onGesture, onHold) }
+
+        /** Une ou deux images ratées ne coupent pas le mouvement ; au-delà, la main est baissée. */
+        private const val HOLD_MS = 200L
 
         fun send(context: Context, action: String? = null, text: String? = null) {
             val intent = Intent(context, JarvisService::class.java).setAction(action).putExtra(EXTRA_TEXT, text)
