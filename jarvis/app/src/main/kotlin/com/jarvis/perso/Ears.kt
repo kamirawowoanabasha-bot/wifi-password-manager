@@ -7,6 +7,7 @@ import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.os.Process
 import android.util.Log
+import com.jarvis.perso.core.WakeWord
 import com.k2fsa.sherpa.onnx.FeatureConfig
 import com.k2fsa.sherpa.onnx.OnlineModelConfig
 import com.k2fsa.sherpa.onnx.OnlineRecognizer
@@ -23,7 +24,7 @@ const val SAMPLE_RATE = 16_000
  * Transforme le son en phrases, entièrement sur le téléphone.
  * Un détecteur de voix très léger tourne en continu ; la transcription ne démarre que si quelqu'un parle.
  */
-class Transcriber(assets: AssetManager?, dir: String = "models", private val onPartial: (String) -> Unit, private val onPhrase: (String) -> Unit) {
+class Transcriber(assets: AssetManager?, dir: String = "models", private val onPartial: (String) -> Unit, private val onPhrase: (String, FloatArray) -> Unit) {
     private val vad = Vad(
         assets,
         VadModelConfig(
@@ -47,6 +48,7 @@ class Transcriber(assets: AssetManager?, dir: String = "models", private val onP
     )
     private val before = ArrayDeque<FloatArray>()
     private var stream: OnlineStream? = null
+    private val heard = ArrayList<FloatArray>()
     private var length = 0
     private var partial = ""
 
@@ -62,10 +64,12 @@ class Transcriber(assets: AssetManager?, dir: String = "models", private val onP
             if (!speaking) return
             // On rejoue la dernière demi-seconde pour ne pas couper le début de « Jarvis ».
             stream = recognizer.createStream("").also { s -> before.forEach { s.acceptWaveform(it, SAMPLE_RATE) } }
+            heard += before
             before.clear()
             length = 0
         } else {
             current.acceptWaveform(samples, SAMPLE_RATE)
+            heard += samples
         }
         val active = stream ?: return
         decode(active)
@@ -81,6 +85,7 @@ class Transcriber(assets: AssetManager?, dir: String = "models", private val onP
         stream = null
         partial = ""
         before.clear()
+        heard.clear()
         vad.reset()
         vad.clear()
     }
@@ -94,7 +99,10 @@ class Transcriber(assets: AssetManager?, dir: String = "models", private val onP
         done.release()
         stream = null
         partial = ""
-        if (text.isNotEmpty()) onPhrase(text)
+        val audio = FloatArray(heard.sumOf { it.size })
+        heard.fold(0) { at, part -> part.copyInto(audio, at); at + part.size }
+        heard.clear()
+        if (text.isNotEmpty()) onPhrase(text, audio)
     }
 
     private fun decode(s: OnlineStream) { while (recognizer.isReady(s)) recognizer.decode(s) }
@@ -118,12 +126,18 @@ class Ears(
     private val assets: AssetManager,
     private val onReady: () -> Unit,
     private val onPartial: (String) -> Unit,
-    private val onPhrase: (String) -> Unit,
+    private val onPhrase: (String, FloatArray) -> Unit,
+    /** Vrai si cette phrase vaut une deuxième écoute. */
+    private val matters: (String) -> Boolean,
     private val onError: (String) -> Unit,
 ) {
     @Volatile private var running = false
     @Volatile var muted = false
+    @Volatile private var fine: FineEar? = null
     private var thread: Thread? = null
+
+    /** Branche ou débranche l'écoute précise. */
+    fun attach(ear: FineEar?) { val old = fine; fine = ear; old?.release() }
 
     fun start() {
         if (running) return
@@ -142,7 +156,11 @@ class Ears(
         var transcriber: Transcriber? = null
         var record: AudioRecord? = null
         try {
-            val listener = Transcriber(assets, onPartial = { if (!muted) onPartial(it) }, onPhrase = { if (!muted) onPhrase(it) })
+            val listener = Transcriber(
+                assets,
+                onPartial = { if (!muted) { if (matters(it)) fine?.prepare(); onPartial(it) } },
+                onPhrase = { text, audio -> if (!muted) onPhrase(if (matters(text)) fine?.transcribe(audio)?.let { better -> bestOf(text, better) } ?: text else text, audio) },
+            )
             transcriber = listener
             var ready = false
             val shorts = ShortArray(Transcriber.WINDOW)
@@ -169,6 +187,7 @@ class Ears(
                     continue
                 }
                 failures = 0
+                fine?.rest()
                 if (muted) { wasMuted = true; continue }
                 if (wasMuted) { wasMuted = false; listener.reset() }
                 listener.accept(FloatArray(shorts.size) { shorts[it] / 32768f })
@@ -180,6 +199,7 @@ class Ears(
             running = false
             record?.release()
             transcriber?.release()
+            attach(null)
         }
     }
 
@@ -188,11 +208,33 @@ class Ears(
         val min = AudioRecord.getMinBufferSize(SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
         val record = AudioRecord(
             MediaRecorder.AudioSource.VOICE_RECOGNITION, SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO,
-            AudioFormat.ENCODING_PCM_16BIT, maxOf(min, SAMPLE_RATE * 2),
+            AudioFormat.ENCODING_PCM_16BIT, maxOf(min, SAMPLE_RATE * 2 * BUFFER_S),
         )
         if (record.state != AudioRecord.STATE_INITIALIZED) { record.release(); return null }
         record.startRecording()
         if (record.recordingState != AudioRecord.RECORDSTATE_RECORDING) { record.release(); return null }
         return record
     }
+
+    private companion object {
+        /** Assez pour ne rien perdre pendant la deuxième écoute. */
+        const val BUFFER_S = 6
+    }
+}
+
+/** Enregistrement au format WAV, compris par toutes les IA. */
+fun wav(samples: FloatArray): ByteArray {
+    val size = samples.size * 2
+    val out = java.nio.ByteBuffer.allocate(44 + size).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+    out.put("RIFF".toByteArray()).putInt(36 + size).put("WAVEfmt ".toByteArray()).putInt(16).putShort(1).putShort(1)
+        .putInt(SAMPLE_RATE).putInt(SAMPLE_RATE * 2).putShort(2).putShort(16).put("data".toByteArray()).putInt(size)
+    samples.forEach { out.putShort((it.coerceIn(-1f, 1f) * Short.MAX_VALUE).toInt().toShort()) }
+    return out.array()
+}
+
+/** Garde la meilleure transcription, sans perdre le nom « Jarvis » si seule la première l'a reconnu. */
+internal fun bestOf(first: String, better: String): String = when {
+    WakeWord.find(better) != null || WakeWord.find(first) == null -> better
+    WakeWord.maybe(better) && ' ' in better -> "Jarvis, ${better.substringAfter(' ')}"
+    else -> first
 }

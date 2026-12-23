@@ -27,7 +27,11 @@ class AgentHands(
 
     private suspend fun act(tool: String, input: JSONObject): ToolResult = when (tool) {
         "phone_command" -> command(input.getString("command"))
-        "open_app" -> { val said = actions.openApp(input.getString("name")); delay(1_500); look(said) }
+        "open_app" -> {
+            val said = try { actions.openApp(input.getString("name")) } catch (e: NotPossible) { throw NotPossible("${e.message}\nApplications installées : ${actions.appNames()}") }
+            actions.settle()
+            look(said)
+        }
         "observe_screen" -> look()
         "view_screenshot" -> {
             guard(control.screen())
@@ -115,8 +119,8 @@ class AgentHands(
     private suspend fun command(text: String): ToolResult {
         val command = CommandParser.parse(text) ?: return ToolResult("Ordre non reconnu, utilise les autres outils.", isError = true)
         when (command) {
-            is Command.Click, is Command.TypeText -> return ToolResult("Utilise tap ou type_text.", isError = true)
-            is Command.Gestures, Command.CameraOff, is Command.Look, Command.Stop, Command.Sleep -> return ToolResult("Ordre réservé à l'utilisateur.", isError = true)
+            is Command.Click, is Command.TypeText, is Command.SearchHere -> return ToolResult("Utilise tap ou type_text.", isError = true)
+            is Command.Teach, is Command.Gestures, Command.CameraOff, is Command.Look, Command.Stop, Command.Sleep -> return ToolResult("Ordre réservé à l'utilisateur.", isError = true)
             is Command.Call -> if (!confirm("J'appelle ${command.contact} ?")) return ToolResult("L'utilisateur a refusé.", isError = true)
             Command.ReadScreen -> return look()
             else -> Unit

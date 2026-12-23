@@ -29,7 +29,8 @@ class ScreenTest {
     @Test fun `l'ecran s'affiche`() {
         rule.onNodeWithText("Jarvis est éteint").assertExists()
         shot("1-accueil")
-        rule.onNodeWithText("Intelligence (facultatif, payant)").performScrollTo(); shot("2-installation")
+        rule.onNodeWithText("Intelligence (gratuit)").performScrollTo(); shot("2-installation")
+        rule.onNodeWithText("Écoute précise (gratuit)").performScrollTo(); shot("2b-ecoute")
         rule.onNode(hasText("Écran d'accueil", substring = true)).performScrollTo(); shot("3-exemples")
     }
 }

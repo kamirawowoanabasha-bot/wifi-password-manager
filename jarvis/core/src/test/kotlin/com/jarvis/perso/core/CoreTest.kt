@@ -31,6 +31,11 @@ class CoreTest {
             "Hey Jarvis" to "",
             "Ai-je Arvi, quelle heure est-il?" to "quelle heure est-il",
             "Dit Jardie, descend la pâte" to "descend la pâte",
+            "Jarly, est-ce que tu peux ouvrir Spotify" to "est-ce que tu peux ouvrir Spotify",
+            "Jardy met un réveil à 7h30" to "met un réveil à 7h30",
+            "Javis ouvre Snapchat" to "ouvre Snapchat",
+            "J’invite ouvre Snapchat" to "ouvre Snapchat",
+            "J’ai revu baisse le volume" to "baisse le volume",
         )
         val wrong = heard.filter { (k, v) -> WakeWord.find(k)?.trimEnd('?', '.') != v }.map { "« ${it.key} » → ${WakeWord.find(it.key)}" }
         assertTrue(wrong.toString(), wrong.isEmpty())
@@ -41,6 +46,7 @@ class CoreTest {
             "Bonjour, j’arrive dans cinq minutes, tu peux préparer le repas.", "J'arrive !", "J'arrive vite", "Il arrive demain",
             "Le jardin est joli", "Je vis à Paris", "Je suis ravi de te voir", "À mon avis c'est bon", "Dis, le jardin est beau", "Dis Julie, tu viens ?", "J'avais oublié",
             "J'ai servi le café", "Jamais de la vie", "Merci, c'est gentil", "On regarde la télé ce soir", "Je veux y aller", "J'aurais voulu",
+            "Charlie, ouvre la porte", "J'invite Paul et Julie samedi", "J'ai revu ce film hier", "J'invite et je cuisine", "Jardy est un nom", "J'arrive, ouvre la porte", "Jarry, l'écrivain", "Java est un langage", "Jamais, ouvre la porte",
             "La java", "Je rêve", "J'avance", "Le service arrive",
         ).forEach { assertNull(it, WakeWord.find(it)) }
     }
@@ -107,6 +113,8 @@ class CoreTest {
         "Envoie un message WhatsApp à Karim : j'arrive dans dix minutes" to SendMessage(Channel.WHATSAPP, "Karim", "j'arrive dans dix minutes"),
         "envoie un message de Whatsapp à Karin, j’arrive dans dix minutes." to SendMessage(Channel.WHATSAPP, "Karin", "j’arrive dans dix minutes"),
         "envoie un message au dessappa Karim, j’arrive dans dix minutes." to SendMessage(Channel.WHATSAPP, "Karim", "j’arrive dans dix minutes"),
+        "envoie un message route up à Karim pour dire que j'arrive" to SendMessage(Channel.WHATSAPP, "Karim", "j'arrive"),
+        "envoie un message à maman et papa pour dire que j'arrive" to SendMessage(Channel.SMS, "maman et papa", "j'arrive"),
         "envoie un SMS à maman pour lui dire que je suis bien arrivé" to SendMessage(Channel.SMS, "maman", "je suis bien arrivé"),
         "dis à papa que je mange dehors et que je rentre tard" to SendMessage(Channel.SMS, "papa", "je mange dehors et que je rentre tard"),
         "dis à Marie Dupont sur WhatsApp que la réunion est à 10h" to SendMessage(Channel.WHATSAPP, "Marie Dupont", "la réunion est à 10h"),
@@ -122,8 +130,78 @@ class CoreTest {
         "regarde ce que je tiens dans ma main" to Look("regarde ce que je tiens dans ma main", true),
     )
 
+    private fun plans(vararg cases: Pair<String, List<Any?>>) {
+        val wrong = cases.mapNotNull { (text, expected) ->
+            val actual = CommandParser.plan(text).map { if (it.times > 1) it.command to it.times else it.command }
+            if (actual == expected) null else "« $text »\n   → $actual\n   au lieu de $expected"
+        }
+        assertTrue(wrong.joinToString("\n", prefix = "\n"), wrong.isEmpty())
+    }
+
+    @Test fun `plusieurs ordres a la suite`() = plans(
+        "ouvre discord scroll et ouvre mon haxmell" to listOf(OpenApp("discord"), Swipe(Direction.UP), OpenApp("haxmell")),
+        "ouvre Discord, scrolle et ouvre mon Gmail" to listOf(OpenApp("Discord"), Swipe(Direction.UP), OpenApp("Gmail")),
+        "Ouvre Discord. Scroll, et puis ouvre mes mails." to listOf(OpenApp("Discord"), Swipe(Direction.UP), OpenApp("mails")),
+        "ouvre Instagram puis descends la page" to listOf(OpenApp("Instagram"), Scroll(Direction.DOWN)),
+        "baisse le volume et mets la musique en pause" to listOf(Volume(delta = -2), MediaControl(Media.PAUSE)),
+        "allume la lampe torche et mets un minuteur de cinq minutes" to listOf(Torch(true), Timer(300)),
+        "va sur TikTok et passe à la vidéo suivante" to listOf(OpenApp("TikTok"), Swipe(Direction.UP)),
+        "mets un réveil à sept heures et demie et active le mode silencieux" to listOf(Alarm(7, 30), Volume(percent = 0)),
+        "est-ce que tu peux ouvrir Spotify et lancer de la musique ?" to listOf(OpenApp("Spotify"), MediaControl(Media.PLAY)),
+        "retourne à l'accueil et ouvre les paramètres" to listOf(Home, OpenSettings(SettingsPage.MAIN)),
+        "ouvre l'appareil photo et prends une photo" to listOf(OpenApp("appareil photo"), TakePhoto),
+        "ouvre TikTok et scrolle trois fois" to listOf(OpenApp("TikTok"), Swipe(Direction.UP) to 3),
+        "ouvre Discord ensuite tu ouvres Snapchat" to listOf(OpenApp("Discord"), OpenApp("Snapchat")),
+        "monte le son, pause" to listOf(Volume(delta = 2), MediaControl(Media.PAUSE)),
+        "ouvre Discord et envoie un message à Karim pour dire que j'arrive et ouvre la porte" to listOf(OpenApp("Discord"), SendMessage(Channel.SMS, "Karim", "j'arrive et ouvre la porte")),
+        "écris salut ça va et envoie" to listOf(TypeText("salut ça va"), Click("Envoyer")),
+    )
+
+    @Test fun `l'application ouverte donne son sens a la suite`() = plans(
+        "ouvre YouTube et cherche des vidéos de cuisine" to listOf(PlayOn("des vidéos de cuisine", "youtube")),
+        "ouvre Spotify et mets Stromae" to listOf(PlayOn("stromae", "spotify")),
+        "ouvre TikTok et cherche des chats" to listOf(OpenApp("TikTok"), SearchHere("des chats")),
+        "ouvre Chrome et cherche la météo" to listOf(OpenApp("Chrome"), WebSearch("la météo")),
+    )
+
+    @Test fun `un seul ordre n'est pas coupe en morceaux`() = plans(
+        "cherche comment on ouvre une porte" to listOf(WebSearch("comment on ouvre une porte")),
+        "cherche une recette de crêpes et de gaufres" to listOf(WebSearch("une recette de crêpes et de gaufres")),
+        "envoie un message à Karim, j'arrive et ouvre la porte" to listOf(SendMessage(Channel.SMS, "Karim", "j'arrive et ouvre la porte")),
+        "dis à papa que je mange dehors et que je rentre tard" to listOf(SendMessage(Channel.SMS, "papa", "je mange dehors et que je rentre tard")),
+        "écris Bonjour, comment ça va ?" to listOf(TypeText("Bonjour, comment ça va")),
+        "réveille-moi à six heures et demie" to listOf(Alarm(6, 30)),
+        "mets un réveil à sept heures et quart" to listOf(Alarm(7, 15)),
+        "ouvre WhatsApp et lis le dernier message de Karim" to listOf(OpenApp("WhatsApp"), null),
+        "quand je dis haxmell, ouvre Outlook" to listOf(Teach("haxmell", "Outlook")),
+        "quand je dis la musique ça veut dire Spotify" to listOf(Teach("la musique", "Spotify")),
+        "raconte-moi une blague" to listOf(null),
+    )
+
+    @Test fun `verbes mal transcrits ou a l'infinitif`() = check(
+        "ouvrit YouTube" to OpenApp("YouTube"),
+        "scroller" to Swipe(Direction.UP),
+        "swroll" to Swipe(Direction.UP),
+        "scroll un peu vers le haut" to Scroll(Direction.UP),
+        "lancer de la musique" to MediaControl(Media.PLAY),
+        "besse le volume" to Volume(delta = -2),
+        "mais la musique en pause" to MediaControl(Media.PAUSE),
+        "active le mode silencieux" to Volume(percent = 0),
+        "active le monde silencieux" to Volume(percent = 0),
+        "couvre les paramètres" to OpenSettings(SettingsPage.MAIN),
+        "allume la lampe torfe" to Torch(true),
+        "met la musique en paus" to MediaControl(Media.PAUSE),
+        "mets la musique en peau" to MediaControl(Media.PAUSE),
+        "était la lampe" to Torch(false),
+        "ferme Discord" to Home,
+    )
+
+    @Test fun `reecoute ce qui ressemble a son nom`() {
+        listOf("Chargé, ouvre du score", "Car juste, ouvre Discord", "Jarly ouvre", "Jardie retourne", "J'ai revu baisse le volume", "J'invite ouvre Snapchat").forEach { assertTrue(it, WakeWord.maybe(it)) }
+        listOf("Bonjour tout le monde", "On regarde la télé", "Tu viens manger").forEach { assertFalse(it, WakeWord.maybe(it)) }
+    }
+
     @Test fun `les demandes complexes vont a l'IA`() = check(
-        "ouvre WhatsApp et lis le dernier message de Karim" to null,
         "réponds à Julie que je suis d'accord avec elle" to null,
         "commande une pizza" to null,
         "quelle est la capitale du Sénégal" to null,

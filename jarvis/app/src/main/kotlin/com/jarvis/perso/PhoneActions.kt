@@ -36,6 +36,7 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
 import android.provider.Settings as AndroidSettings
 
 /** Action impossible, avec l'explication à dire. [aiMayHelp] : l'IA peut tenter autrement. */
@@ -44,6 +45,11 @@ class NotPossible(message: String, val aiMayHelp: Boolean = false) : Exception(m
 class PhoneActions(private val context: Context, private val confirm: suspend (String) -> Boolean) {
     private data class App(val label: String, val packageName: String)
     private data class Contact(val name: String, val number: String)
+
+    private val settings = Settings(context)
+
+    /** Application lancée par le dernier ordre. */
+    private var opened: String? = null
 
     private val control: PhoneControlService
         get() = PhoneControlService.instance
@@ -69,6 +75,8 @@ class PhoneActions(private val context: Context, private val confirm: suspend (S
             is Command.Scroll -> done(control.scroll(command.direction), "Je n'arrive pas à faire défiler ici.")
             is Command.Swipe -> done(control.swipe(command.direction), "Je n'arrive pas à glisser ici.")
             is Command.Click -> click(command.label)
+            is Command.SearchHere -> searchHere(command.query)
+            is Command.Teach -> teach(command)
             is Command.TypeText -> done(control.type(command.text, append = true), "Je ne vois pas de champ où écrire. Touche d'abord la zone de texte.")
             Command.Time -> LocalDateTime.now().let { "Il est ${it.hour} heure${if (it.hour > 1) "s" else ""}${if (it.minute == 0) "" else " ${it.minute}"}." }
             Command.Date -> "Nous sommes le ${LocalDateTime.now().format(DateTimeFormatter.ofPattern("EEEE d MMMM yyyy", Locale.FRANCE))}."
@@ -86,7 +94,7 @@ class PhoneActions(private val context: Context, private val confirm: suspend (S
             Command.HangUp -> hangUp()
             Command.Greeting -> "Oui, je suis là. Qu'est-ce que je peux faire pour toi ?"
             Command.Help -> "Tu peux me dire par exemple : ouvre YouTube, appelle Maman, envoie un message WhatsApp à Karim, mets un réveil à sept heures, " +
-                "monte le volume, lis mes notifications, descends la page, clique sur un bouton, ou lève deux doigts pour me commander par gestes."
+                "monte le volume, lis mes notifications, descends la page, ou plusieurs choses d'affilée : ouvre TikTok, scrolle trois fois et ouvre Snapchat. Je peux aussi cliquer sur un bouton. Et lève deux doigts pour me commander par gestes."
             is Command.Gestures, Command.CameraOff, is Command.Look, Command.Stop, Command.Sleep -> error("Géré par JarvisService")
         }
     }
@@ -103,14 +111,75 @@ class PhoneActions(private val context: Context, private val confirm: suspend (S
             .map { App(it.loadLabel(pm).toString(), it.activityInfo.packageName) }
     }
 
-    fun openApp(name: String): String {
-        val alias = ALIASES[normalize(name)]
-        if (alias == "camera") { launch(Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA)); return "J'ouvre l'appareil photo." }
-        val app = NameMatcher.rank(alias ?: name, apps()) { it.label }.firstOrNull { it.score >= 0.7 }?.item
-            ?: throw NotPossible("Je ne trouve pas l'application $name.", aiMayHelp = true)
+    private fun find(name: String): App? {
+        val known = apps()
+        settings.taughtApp(name)?.let { taught -> known.firstOrNull { it.packageName == taught }?.let { return it } }
+        fun best(wanted: String, min: Double) = NameMatcher.rank(ALIASES[normalize(wanted)] ?: wanted, known) { it.label }.firstOrNull { it.score >= min }?.item
+        best(name, 0.7)?.let { return it }
+        // « Discord Swron » : la fin de la phrase s'est parfois collée au nom.
+        val words = name.trim().split(' ')
+        return (words.size - 1 downTo 1).firstNotNullOfOrNull { best(words.take(it).joinToString(" "), 0.8) }
+    }
+
+    suspend fun openApp(name: String): String {
+        val wanted = normalize(name)
+        val app = find(name)
+        if (settings.taughtApp(name) == null) {
+            if (ALIASES[wanted] == "camera") { launch(Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA)); return "J'ouvre l'appareil photo." }
+            if (app == null && MAIL.matches(wanted)) { launchFirst(Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_EMAIL)); return "J'ouvre tes mails." }
+        }
+        return open(app ?: guess(name))
+    }
+
+    /** Nom inconnu : on propose le plus proche, et la réponse est retenue pour la prochaine fois. */
+    private suspend fun guess(name: String): App {
+        val known = apps()
+        val nicknames = known.flatMap { app -> listOf(app) + NICKNAMES[app.packageName].orEmpty().map { App(it, app.packageName) } }
+        val close = NameMatcher.rank(name, nicknames, min = 0.5) { it.label }.firstOrNull()?.item
+        if (close != null && confirm("Je ne connais pas $name. Tu veux dire ${close.label} ?")) {
+            settings.teachApp(name, close.packageName)
+            return close
+        }
+        throw NotPossible("Je ne trouve pas l'application $name. Tu peux me l'apprendre : dis par exemple, quand je dis $name, ouvre YouTube.", aiMayHelp = close == null)
+    }
+
+    private fun open(app: App): String {
         val intent = context.packageManager.getLaunchIntentForPackage(app.packageName) ?: throw NotPossible("${app.label} ne peut pas être ouverte.")
         launch(intent)
+        opened = app.packageName
         return "J'ouvre ${app.label}."
+    }
+
+    private fun teach(command: Command.Teach): String {
+        val app = find(command.app) ?: throw NotPossible("Je ne trouve pas l'application ${command.app}. Dis son nom comme il est écrit sous son icône.")
+        settings.teachApp(command.word, app.packageName)
+        return "C'est retenu. Quand tu dis ${command.word}, j'ouvre ${app.label}."
+    }
+
+    /** Pour l'IA, quand elle ne sait pas à quelle application correspond un nom mal entendu. */
+    fun appNames(): String = apps().map { it.label }.distinct().sorted().joinToString(", ")
+
+    /** Attend que l'écran soit prêt avant l'ordre suivant : une application met un moment à s'ouvrir. */
+    suspend fun settle() {
+        val expected = opened
+        opened = null
+        if (expected == null) { delay(700); return }
+        val control = PhoneControlService.instance ?: return delay(1_500)
+        withTimeoutOrNull(6_000) { while (control.screen().packageName != expected) delay(150) }
+        delay(1_200)
+    }
+
+    /** Cherche dans l'application ouverte : bouton ou champ de recherche, texte, puis touche Entrée. */
+    private suspend fun searchHere(query: String): String {
+        val failure = "Je ne trouve pas la recherche dans cette application."
+        val button = control.waitFor(3_000) { _, element -> SEARCH.containsMatchIn(normalize(element.label)) } ?: throw NotPossible(failure, aiMayHelp = true)
+        control.click(button)
+        delay(1_000)
+        if (control.focusedField() == null) control.waitFor(2_000) { _, element -> element.kind == "champ" }?.let { control.click(it); delay(600) }
+        if (!control.type(query)) throw NotPossible(failure, aiMayHelp = true)
+        delay(400)
+        if (!control.pressEnter()) throw NotPossible("J'ai écrit $query, mais je n'arrive pas à lancer la recherche.", aiMayHelp = true)
+        return ""
     }
 
     /** Android n'autorise l'ouverture d'une application en arrière-plan que par le service d'accessibilité. */
@@ -377,8 +446,15 @@ class PhoneActions(private val context: Context, private val confirm: suspend (S
         private val ALIASES = mapOf(
             "appareil photo" to "camera", "photo" to "camera", "camera" to "camera", "l appareil photo" to "camera",
             "insta" to "Instagram", "face book" to "Facebook", "snap" to "Snapchat", "play store" to "Google Play Store",
-            "youtub" to "YouTube", "tic tac" to "TikTok", "ticket" to "TikTok",
+            "youtub" to "YouTube", "une tube" to "YouTube", "tic tac" to "TikTok", "ticket" to "TikTok", "ticonque" to "TikTok", "titon" to "TikTok",
+            "du score" to "Discord", "ce portefeuille" to "Spotify", "slapsha" to "Snapchat", "sepsha" to "Snapchat", "g mail" to "Gmail",
+            "hotmail" to "Outlook",
         )
+        private val MAIL = Regex("(?:mes |nos |ma |la )?(?:mails?|emails?|e mails?|boite (?:mail|de reception|aux lettres)|messagerie|courriels?|hotmail)")
+        private val SEARCH = Regex("^(?:rechercher?|search|recherche)\\b|\\brechercher\\b")
+
+        /** Autres noms sous lesquels on connaît certaines applications. */
+        private val NICKNAMES = mapOf("com.microsoft.office.outlook" to listOf("Hotmail"), "com.google.android.gm" to listOf("Mails"), "com.twitter.android" to listOf("Twitter"))
 
         /** Téléphone verrouillé : rien qui montre ou envoie des informations personnelles. */
         fun allowedWhenLocked(command: Command): Boolean = when (command) {

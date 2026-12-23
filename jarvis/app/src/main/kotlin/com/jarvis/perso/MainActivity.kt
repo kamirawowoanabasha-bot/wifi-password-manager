@@ -50,11 +50,13 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -75,6 +77,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.jarvis.perso.JarvisState.Phase
 import com.jarvis.perso.core.EyesMode
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 private val Colors = darkColorScheme(
     primary = Color(0xFF5CE1FF), onPrimary = Color(0xFF04202B), background = Color(0xFF07121C), onBackground = Color(0xFFE8F4FA),
@@ -199,6 +202,7 @@ fun JarvisScreen(refresh: Int, onChanged: () -> Unit) {
                 }
             }
             KeyStep(settings, hasKey, onChanged)
+            EarStep()
 
             if (running) TryIt()
             Heading("Ce que tu peux dire")
@@ -212,7 +216,7 @@ fun JarvisScreen(refresh: Int, onChanged: () -> Unit) {
                 Hint("Tiens chaque geste une demi-seconde devant l'écran. Pour arrêter : « Jarvis, arrête les gestes », ou « Jarvis, éteins la caméra » pour tout couper.")
                 GESTURES.forEach { Text(it) }
             }
-            Hint("Ta voix et tes gestes sont analysés sur le téléphone. Avec une clé d'IA, tes demandes complexes, l'écran concerné et les photos demandées sont envoyés à Anthropic.")
+            Hint("Ta voix et tes gestes sont analysés sur le téléphone. Avec une clé d'IA, ce que Jarvis ne comprend pas seul est envoyé à ${if (settings.usesClaude) "Anthropic" else "Google"} : la demande (et son enregistrement pour Google), l'écran concerné et les photos demandées.")
             Hint((listOf(KeepAlive.phone(context), "Derniers arrêts :") + remember(refresh) { KeepAlive.lastStops(context) }.ifEmpty { listOf("aucun") }).joinToString("\n"))
             Spacer(Modifier.height(12.dp))
         }
@@ -224,6 +228,7 @@ private fun appInfo(packageName: String) = Intent(AndroidSettings.ACTION_APPLICA
 private val EXAMPLES = listOf(
     "ouvre YouTube", "appelle Maman", "envoie un message WhatsApp à Karim pour dire que j'arrive", "mets un réveil à 7 heures 30",
     "monte le volume", "allume la lampe", "lis mes notifications", "vidéo suivante", "clique sur Rechercher", "écris bonjour", "emmène-moi à la gare",
+    "ouvre Discord, scrolle et ouvre mes mails", "ouvre TikTok et scrolle trois fois", "quand je dis la zique, ouvre Spotify",
 )
 private val AI_EXAMPLES = listOf("qu'est-ce que tu vois ?", "quel temps fera-t-il demain à Lyon ?", "ouvre WhatsApp et résume mes derniers messages")
 private val GESTURES = listOf(
@@ -302,27 +307,79 @@ private fun accessibility(context: Context): Intent {
 @Composable
 private fun KeyStep(settings: Settings, hasKey: Boolean, onChanged: () -> Unit) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var key by remember { mutableStateOf("") }
-    var error by remember { mutableStateOf(false) }
+    var checking by remember { mutableStateOf(false) }
+    var problem by remember { mutableStateOf<String?>(null) }
+    val claude = hasKey && settings.usesClaude
+    fun browse(url: String) = context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+
+    fun save() {
+        if (key.startsWith("sk-ant-")) { settings.apiKey = key; key = ""; onChanged(); return }
+        checking = true
+        problem = null
+        scope.launch {
+            problem = Gemini({ null }).check(key)
+            checking = false
+            if (problem == null) { settings.apiKey = key; key = ""; onChanged() }
+        }
+    }
+
     Card {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(if (hasKey) "✓" else "4", Modifier.width(26.dp), color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold, fontSize = 18.sp)
-            Text("Intelligence (facultatif, payant)", fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
+            Text(if (hasKey && !claude) "✓" else "4", Modifier.width(26.dp), color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+            Text("Intelligence (gratuit)", fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
         }
-        if (hasKey) {
-            Hint("Il faut du crédit sur le compte de ta clé. Sans crédit, Jarvis continue en mode gratuit.")
-            OutlinedButton({ context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://platform.claude.com/spending/billing"))) }) { Text("Voir mon crédit") }
+        if (hasKey && !claude) {
+            Hint("L'IA de Google est branchée. Son usage gratuit est limité chaque jour : une fois la limite atteinte, Jarvis continue sans elle jusqu'au lendemain.")
             TextButton({ settings.apiKey = null; onChanged() }) { Text("Supprimer la clé") }
-        } else {
-            Hint("Jarvis marche sans. Avec une clé Claude, il répond aux questions, comprend les demandes complexes, décrit ce que voit la caméra et se débrouille dans les applis. Il faut acheter du crédit à Anthropic, à part d'un abonnement Claude.")
-            OutlinedButton({ context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://platform.claude.com/settings/keys"))) }) { Text("Créer une clé") }
-            OutlinedTextField(
-                key, { key = it.trim(); error = false }, Modifier.fillMaxWidth(), label = { Text("Colle ta clé ici") }, singleLine = true, isError = error,
-                supportingText = if (error) { { Text("Une clé commence par sk-ant-") } } else null,
-                visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-            )
-            Button({ if (key.startsWith("sk-ant-")) { settings.apiKey = key; key = ""; onChanged() } else error = true }, enabled = key.isNotBlank()) { Text("Enregistrer") }
+            return@Card
         }
+        if (claude) Hint("Ta clé Claude demande du crédit payant. Pour passer au gratuit, remplace-la par une clé Google :")
+        else Hint("Jarvis marche sans. Avec une clé Google, gratuite et sans carte bancaire, il comprend les demandes compliquées, répond aux questions, décrit ce que voit la caméra et se débrouille dans les applis.")
+        Hint("a. Ouvre le site de Google, connecte-toi, touche « Créer une clé API » (« Create API key »), puis copie la clé.")
+        Button({ browse("https://aistudio.google.com/apikey") }) { Text("Obtenir ma clé gratuite") }
+        Hint("b. Reviens ici, colle la clé et enregistre. Ne la donne à personne.")
+        OutlinedTextField(
+            key, { key = it.trim(); problem = null }, Modifier.fillMaxWidth(), label = { Text("Colle ta clé ici") }, singleLine = true, isError = problem != null,
+            supportingText = problem?.let { { Text(it) } },
+            visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+        )
+        Button(::save, enabled = key.isNotBlank() && !checking) { Text(if (checking) "Vérification…" else "Enregistrer") }
+        Hint("En gratuit, Google peut relire ce que tu envoies pour améliorer ses produits (pas en Europe, selon ses conditions). Évite les demandes très personnelles.")
+        if (claude) Row {
+            TextButton({ browse("https://platform.claude.com/spending/billing") }) { Text("Crédit Claude") }
+            TextButton({ settings.apiKey = null; onChanged() }) { Text("Supprimer la clé") }
+        }
+    }
+}
+
+/** Écoute précise : un gros téléchargement, une seule fois, puis tout se passe sur le téléphone. */
+@Composable
+private fun EarStep() {
+    val context = LocalContext.current
+    val store = remember { FineEarStore(context) }
+    val status by FineEarStore.current.collectAsStateWithLifecycle()
+    LaunchedEffect(Unit) { while (true) { store.refresh(); delay(1_000) } }
+    val ready = status == FineEarStore.Status.Ready
+    Card {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(if (ready) "✓" else "5", Modifier.width(26.dp), color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+            Text("Écoute précise (gratuit)", fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
+        }
+        val now = status
+        when {
+            !store.supported -> { Hint("Ton téléphone n'a pas assez de mémoire vive pour cette option. Jarvis garde son écoute normale."); return@Card }
+            now is FineEarStore.Status.Ready -> Hint("Jarvis réécoute chaque demande avec un moteur bien plus précis, sans Internet.")
+            now is FineEarStore.Status.Downloading -> Hint(if (now.percent == null) "En attente du Wi-Fi…" else "Téléchargement : ${now.percent} %. Tu peux quitter l'application, puis revenir ici.")
+            now is FineEarStore.Status.Installing -> Hint("Installation : ${now.percent} %. Laisse l'application ouverte.")
+            else -> {
+                Hint("Pour que Jarvis se trompe beaucoup moins sur les mots. À télécharger une seule fois en Wi-Fi : 490 Mo, et 1,5 Go libres pendant l'installation. Ensuite, ta voix reste sur le téléphone.")
+                if (now is FineEarStore.Status.Failed) Text(now.message, color = MaterialTheme.colorScheme.error, fontSize = 14.sp)
+                Button({ store.download() }) { Text("Télécharger") }
+            }
+        }
+        if (now != FineEarStore.Status.Absent && now !is FineEarStore.Status.Installing) TextButton({ store.remove() }) { Text(if (now is FineEarStore.Status.Downloading) "Annuler" else "Supprimer") }
     }
 }
 

@@ -22,6 +22,10 @@ sealed interface Command {
     data class Scroll(val direction: Direction) : Command
     data class Swipe(val direction: Direction) : Command
     data class Click(val label: String) : Command
+    /** Recherche dans l'application déjà ouverte. */
+    data class SearchHere(val query: String) : Command
+    /** « Quand je dis [word], ouvre [app] ». */
+    data class Teach(val word: String, val app: String) : Command
     data class TypeText(val text: String) : Command
     data class Gestures(val on: Boolean) : Command
     data object CameraOff : Command
@@ -46,3 +50,6 @@ sealed interface Command {
     data object Help : Command
     data object Greeting : Command
 }
+
+/** Un ordre dans une demande qui peut en contenir plusieurs. [command] est nul si Jarvis ne l'a pas compris seul. */
+data class Step(val text: String, val command: Command?, val times: Int = 1)

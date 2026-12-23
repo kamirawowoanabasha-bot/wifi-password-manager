@@ -23,6 +23,7 @@ import com.jarvis.perso.core.CommandParser
 import com.jarvis.perso.core.Direction
 import com.jarvis.perso.core.EyesMode
 import com.jarvis.perso.core.Gesture
+import com.jarvis.perso.core.Step
 import com.jarvis.perso.core.WakeWord
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -41,12 +42,14 @@ class JarvisService : LifecycleService() {
     private lateinit var ears: Ears
     private lateinit var eyes: Eyes
     private lateinit var actions: PhoneActions
-    private lateinit var brain: Brain
+    private lateinit var claude: Ai
+    private lateinit var gemini: Ai
+    private lateinit var earStore: FineEarStore
 
     private var job: Job? = null
     private var bubbleJob: Job? = null
-    private var question: CompletableDeferred<Boolean>? = null
-    private var armedUntil = 0L
+    @Volatile private var question: CompletableDeferred<Boolean>? = null
+    @Volatile private var armedUntil = 0L
 
     /** L'utilisateur a demandé d'éteindre la caméra : on ne la rallume pas sans qu'il le demande. */
     private var cameraRefused = false
@@ -68,7 +71,8 @@ class JarvisService : LifecycleService() {
         super.onCreate()
         settings = Settings(this)
         voice = Voice(this)
-        brain = Brain({ settings.apiKey })
+        claude = Brain({ settings.apiKey })
+        gemini = newGemini { settings.apiKey }
         actions = PhoneActions(this, ::confirm)
         eyes = newEyes(this, ::onGesture, ::onHold)
         ContextCompat.registerReceiver(
@@ -78,7 +82,8 @@ class JarvisService : LifecycleService() {
             assets,
             onReady = { ui { if (JarvisState.phase.value == Phase.LOADING) { idle(); say("Je suis prêt. Dis Jarvis, puis ta demande.") } } },
             onPartial = { text -> ui { onPartial(text) } },
-            onPhrase = { text -> ui { onPhrase(text) } },
+            onPhrase = { text, audio -> ui { onPhrase(text, audio) } },
+            matters = { text -> question?.let { CommandParser.yesNo(text) == null } ?: (armed() || WakeWord.find(text) != null || WakeWord.maybe(text)) },
             onError = { ui { JarvisState.answer.value = "Le micro ne répond pas. Ferme les applications qui l'utilisent, puis relance Jarvis."; shutDown() } },
         )
     }
@@ -93,7 +98,7 @@ class JarvisService : LifecycleService() {
             JarvisState.running.value = true
             JarvisState.phase.value = Phase.LOADING
             settings.wasRunning = true
-            if (micEnabled) ears.start()
+            if (micEnabled) { ears.start(); listenFinely() }
             guard()
         } else if (MainActivity.visible) {
             goForeground() // La caméra a pu être autorisée depuis le démarrage.
@@ -106,6 +111,17 @@ class JarvisService : LifecycleService() {
             ACTION_GUARD -> if (settings.guardGesture) { cameraRefused = false; guard() } else if (JarvisState.eyes.value == EyesMode.GUARD) ui { setEyes(EyesMode.OFF) }
         }
         return START_NOT_STICKY // Android interdit de rouvrir le micro sans action de l'utilisateur.
+    }
+
+    /** Branche l'écoute précise dès qu'elle est installée, même si son téléchargement finit pendant que Jarvis tourne. */
+    private fun listenFinely() {
+        earStore = FineEarStore(this)
+        lifecycleScope.launch {
+            while (true) { earStore.refresh(); if (FineEarStore.current.value is FineEarStore.Status.Downloading) delay(5_000) else break }
+        }
+        lifecycleScope.launch {
+            FineEarStore.current.collect { ears.attach(if (it == FineEarStore.Status.Ready) earStore.open()?.also(FineEar::prepare) else null) }
+        }
     }
 
     private fun goForeground(): Boolean = try {
@@ -132,7 +148,7 @@ class JarvisService : LifecycleService() {
 
     private fun armed() = SystemClock.elapsedRealtime() < armedUntil
 
-    private fun onPhrase(text: String) {
+    private fun onPhrase(text: String, audio: FloatArray) {
         val wake = WakeWord.find(text)
         val pending = question
         if (pending != null) {
@@ -141,8 +157,8 @@ class JarvisService : LifecycleService() {
         }
         when {
             wake != null && wake.isBlank() -> arm()
-            wake != null -> handle(wake)
-            armed() -> handle(text)
+            wake != null -> handle(wake, audio)
+            armed() -> handle(text, audio)
             else -> if (JarvisState.phase.value == Phase.LISTENING) idle()
         }
     }
@@ -167,7 +183,8 @@ class JarvisService : LifecycleService() {
         job = null
     }
 
-    private fun handle(text: String) {
+    /** [audio] : la demande telle qu'elle a été dite, pour qu'une IA puisse la réécouter. */
+    private fun handle(text: String, audio: FloatArray? = null) {
         cancelWork()
         JarvisState.heard.value = text
         JarvisState.answer.value = ""
@@ -175,7 +192,7 @@ class JarvisService : LifecycleService() {
         bubble("⏳ $text")
         job = lifecycleScope.launch {
             try {
-                process(text)
+                process(text, audio)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: NotPossible) {
@@ -190,44 +207,101 @@ class JarvisService : LifecycleService() {
         }
     }
 
-    private suspend fun process(text: String) {
-        when (val command = CommandParser.parse(text)) {
-            Command.Stop -> { bubble("D'accord", 1_500); return }
-            Command.Sleep -> { say("À plus tard."); settings.wasRunning = false; shutDown(); return }
-            is Command.Gestures -> { changeEyes(if (command.on) EyesMode.ON else if (settings.guardGesture) EyesMode.GUARD else EyesMode.OFF); return }
-            Command.CameraOff -> { changeEyes(EyesMode.OFF); return }
-            is Command.Torch -> { say(torch(command)); return }
-            is Command.Look -> { say(look(command)); return }
-            null -> say(think(text))
-            else -> try {
-                say(actions.run(command))
+    private suspend fun process(text: String, audio: FloatArray?) {
+        val plan = CommandParser.plan(text)
+        val only = plan.singleOrNull()
+        val command = only?.command
+        when {
+            command != null && only.times == 1 -> try {
+                execute(command)?.let { say(it) }
             } catch (e: NotPossible) {
-                if (e.aiMayHelp && settings.hasApiKey) say(think(text, e.message)) else throw e
+                if (e.aiMayHelp && settings.hasApiKey) say(think(text, audio, e.message) { e.message.orEmpty() }) else throw e
+            }
+            plan.any { it.command == null } && settings.hasApiKey -> say(think(text, audio) { if (only != null) withoutAi(text) else follow(plan, text, null) })
+            only != null && command == null -> say(withoutAi(text))
+            else -> say(follow(plan, text, audio))
+        }
+    }
+
+    /** Renvoie ce qu'il faut dire, ou null si Jarvis a déjà répondu ou s'arrête. */
+    private suspend fun execute(command: Command): String? = when (command) {
+        Command.Stop -> { bubble("D'accord", 1_500); null }
+        Command.Sleep -> { say("À plus tard."); settings.wasRunning = false; shutDown(); null }
+        is Command.Gestures -> { changeEyes(if (command.on) EyesMode.ON else if (settings.guardGesture) EyesMode.GUARD else EyesMode.OFF); null }
+        Command.CameraOff -> { changeEyes(EyesMode.OFF); null }
+        is Command.Torch -> torch(command)
+        is Command.Look -> look(command)
+        else -> actions.run(command)
+    }
+
+    /** Fait les ordres l'un après l'autre. Si l'un coince, l'IA prend la suite quand elle est là ; sinon on fait ce qu'on peut. */
+    private suspend fun follow(plan: List<Step>, text: String, audio: FloatArray?): String {
+        val answers = mutableListOf<String>()
+        val problems = mutableListOf<String>()
+        val done = mutableListOf<String>()
+        var stuck = false
+        for ((i, step) in plan.withIndex()) {
+            val command = step.command
+            // Après un échec, toucher l'écran au hasard serait risqué : on ne reprend qu'aux ordres qui se suffisent.
+            if (stuck && (command == null || dependsOnScreen(command))) { if (command == null) problems += "Je n'ai pas compris « ${step.text} »."; continue }
+            stuck = false
+            if (command == null) { problems += "Je n'ai pas compris « ${step.text} »."; stuck = true; continue }
+            bubble("⏳ ${i + 1}/${plan.size}  ${step.text}")
+            if (done.isNotEmpty()) actions.settle()
+            try {
+                repeat(step.times) { n ->
+                    if (n > 0) delay(900)
+                    val said = execute(command)
+                    if (n == 0 && informs(command)) said?.takeIf { it.isNotBlank() }?.let { answers += it }
+                }
+                if (!JarvisState.running.value || command == Command.Stop) return ""
+                done += step.text
+                JarvisState.phase.value = Phase.WORKING
+            } catch (e: NotPossible) {
+                if (e.aiMayHelp && settings.hasApiKey) {
+                    val sofar = if (done.isEmpty()) "" else " Déjà fait : ${done.joinToString(" ; ")}."
+                    return (answers + think(text, audio, "« ${step.text} » a échoué : ${e.message}$sofar") { e.message.orEmpty() }).joinToString(" ")
+                }
+                problems += e.message.orEmpty()
+                stuck = true
             }
         }
+        return (answers + problems).ifEmpty { listOf("C'est fait.") }.joinToString(" ")
+    }
+
+    private fun dependsOnScreen(command: Command) = when (command) {
+        is Command.Click, is Command.TypeText, is Command.SearchHere, is Command.Swipe, is Command.Scroll, Command.Back, Command.ReadScreen, Command.TakePhoto, is Command.MediaControl -> true
+        else -> false
+    }
+
+    /** Ordres dont la réponse compte, contrairement à « J'ouvre Discord ». */
+    private fun informs(command: Command) = when (command) {
+        is Command.OpenApp, is Command.OpenSettings, is Command.WebSearch, is Command.PlayOn, is Command.Torch, is Command.Volume, Command.Greeting -> false
+        else -> true
     }
 
     private fun unlocked(): Boolean = !getSystemService(KeyguardManager::class.java).isKeyguardLocked
 
-    /** [failure] : ce qui a empêché la commande de marcher sans IA, s'il y en a eu une. */
-    private suspend fun think(text: String, failure: String? = null): String {
-        if (!settings.hasApiKey) return withoutAi(text, failure)
+    /** [problem] : ce qui a empêché Jarvis de le faire sans IA. [otherwise] : ce qu'il fait si l'IA n'est pas disponible. */
+    private suspend fun think(text: String, audio: FloatArray?, problem: String? = null, otherwise: suspend () -> String): String {
         if (!unlocked()) return "Déverrouille d'abord ton téléphone."
-        return fallback.answer({ brain.ask(text, situation(), hands = AgentHands(actions, ::confirm, ::photo)) }, { withoutAi(text, failure) })
+        val context = situation() + if (problem == null) "" else "\nUn premier essai sans IA n'a pas suffi : $problem"
+        return fallback.answer({ ai.ask(text, context, null, AgentHands(actions, ::confirm, ::photo), audio?.takeIf { it.isNotEmpty() }?.let(::wav)) }, otherwise)
     }
 
-    private fun withoutAi(text: String, failure: String?): String = when {
-        failure != null -> failure
+    private val ai: Ai get() = if (settings.usesClaude) claude else gemini
+
+    private fun withoutAi(text: String): String = when {
         CommandParser.looksLikeQuestion(text) && unlocked() -> actions.search(text)
         else -> "Je n'ai pas compris « $text ». Dis « Jarvis, aide » pour des exemples."
     }
 
     private suspend fun look(command: Command.Look): String {
-        if (!settings.hasApiKey) return "Pour décrire ce que je vois, il me faut une clé d'IA. Tu peux l'ajouter dans l'application."
+        if (!settings.hasApiKey) return "Pour décrire ce que je vois, il me faut une clé d'IA. Elle est gratuite, tout est expliqué dans l'application Jarvis."
         if (!unlocked()) return "Déverrouille d'abord ton téléphone."
         bubble("📷 Je regarde…")
         val picture = photo(command.front)
-        return brain.ask(command.question, situation() + "\nLa photo vient d'être prise avec la caméra ${if (command.front) "avant" else "arrière"}.", picture, AgentHands(actions, ::confirm, ::photo))
+        return ai.ask(command.question, situation() + "\nLa photo vient d'être prise avec la caméra ${if (command.front) "avant" else "arrière"}.", picture, AgentHands(actions, ::confirm, ::photo))
     }
 
     private suspend fun photo(front: Boolean): ByteArray {
@@ -459,6 +533,7 @@ class JarvisService : LifecycleService() {
 
         /** Coupé dans les tests : le moteur vocal n'existe que pour Android. */
         @VisibleForTesting var micEnabled = true
+        @VisibleForTesting var newGemini: (() -> String?) -> Ai = { key -> Gemini(key) }
         @VisibleForTesting var newEyes: (JarvisService, (Gesture) -> Unit, (Gesture) -> Unit) -> Eyes =
             { service, onGesture, onHold -> CameraEyes(service, service, onGesture, onHold) }
 

@@ -91,7 +91,7 @@ class BrainTest {
         val brain = brain(noCredit, noCredit, reply("end_turn", """{"type":"text","text":"Bonjour."}"""), noCredit)
         val fallback = FreeFallback()
         fun ask() = runBlocking { fallback.answer({ brain.ask("météo", "", hands = hands) }, { "Voici ce que je trouve." }) }
-        assertEquals("Voici ce que je trouve. Le compte de ta clé d'IA n'a pas de crédit. Tu peux en ajouter depuis l'application Jarvis. En attendant, je continue en mode gratuit.", ask())
+        assertEquals("Voici ce que je trouve. Le compte de ta clé d'IA n'a pas de crédit. Tu peux en ajouter depuis l'application Jarvis. En attendant, je me débrouille sans elle.", ask())
         assertEquals("Voici ce que je trouve.", ask())
         assertEquals("dès que le crédit revient, l'IA est réutilisée", "Bonjour.", ask())
         assertTrue(ask().contains("pas de crédit"))

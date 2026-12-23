@@ -5,6 +5,7 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import androidx.core.content.edit
+import com.jarvis.perso.core.normalize
 import java.security.KeyStore
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -40,6 +41,13 @@ class Settings(context: Context) {
         set(value) = prefs.edit { if (value.isNullOrBlank()) remove("key") else putString("key", encrypt(value.trim())) }
 
     val hasApiKey: Boolean get() = !apiKey.isNullOrBlank()
+
+    /** Les clés d'Anthropic commencent toujours ainsi ; les autres viennent de Google. */
+    val usesClaude: Boolean get() = apiKey?.startsWith("sk-ant-") == true
+
+    /** Mots que l'utilisateur a appris à Jarvis : « haxmell » ouvre telle application. */
+    fun taughtApp(word: String): String? = prefs.getString("mot:${normalize(word)}", null)
+    fun teachApp(word: String, packageName: String) = prefs.edit { putString("mot:${normalize(word)}", packageName) }
 
     private fun secret(): SecretKey {
         val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }

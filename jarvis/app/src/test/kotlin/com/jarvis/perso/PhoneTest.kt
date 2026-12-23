@@ -60,6 +60,72 @@ class PhoneTest {
         assertEquals(1, questions.size)
     }
 
+    private fun install(vararg names: Pair<String, String>) {
+        val packages = shadowOf(app.packageManager)
+        names.forEach { (label, id) ->
+            val component = android.content.ComponentName(id, "$id.Main")
+            packages.addActivityIfNotPresent(component)
+            packages.addIntentFilterForActivity(component, android.content.IntentFilter(Intent.ACTION_MAIN).apply { addCategory(Intent.CATEGORY_LAUNCHER); addCategory(Intent.CATEGORY_DEFAULT) })
+            packages.getInternalMutablePackageInfo(id).applicationInfo!!.nonLocalizedLabel = label
+            packages.getInternalMutablePackageInfo(id).activities!!.forEach { it.nonLocalizedLabel = label }
+        }
+    }
+
+    @Test fun `un nom inconnu est propose puis retenu`() {
+        install("Discord" to "com.discord", "Outlook" to "com.microsoft.office.outlook", "Snapchat" to "com.snapchat.android")
+        var yes = false
+        val asked = mutableListOf<String>()
+        val phone = PhoneActions(app) { asked += it; yes }
+        ActivityScenario.launch(MainActivity::class.java).use {
+            fun opens(name: String): String? { shadowOf(app).clearNextStartedActivities(); runBlocking { phone.run(Command.OpenApp(name)) }; return shadowOf(app).nextStartedActivity?.`package` ?: shadowOf(app).nextStartedActivity?.component?.packageName }
+            assertEquals("J'ouvre Discord.", runBlocking { phone.run(Command.OpenApp("discore swron")) })
+            assertEquals("J'ouvre Outlook.", runBlocking { phone.run(Command.OpenApp("hotmail")) })
+            assertTrue("aucune question quand le nom est clair", asked.isEmpty())
+
+            assertThrows(NotPossible::class.java) { runBlocking { phone.run(Command.OpenApp("haxmell")) } }
+            assertEquals(listOf("Je ne connais pas haxmell. Tu veux dire Hotmail ?"), asked)
+            yes = true
+            runBlocking { phone.run(Command.OpenApp("haxmell")) }
+            yes = false
+            assertEquals("J'ouvre Outlook.", runBlocking { phone.run(Command.OpenApp("Haxmell")) })
+            assertEquals("la réponse est retenue", 2, asked.size)
+
+            assertTrue(assertThrows(NotPossible::class.java) { runBlocking { phone.run(Command.OpenApp("zigzag")) } }.message!!.contains("quand je dis zigzag"))
+            assertEquals("C'est retenu. Quand tu dis zigzag, j'ouvre Snapchat.", runBlocking { phone.run(Command.Teach("zigzag", "snapchat")) })
+            assertEquals("J'ouvre Snapchat.", runBlocking { phone.run(Command.OpenApp("zigzag")) })
+        }
+    }
+
+    private fun service(text: String): String {
+        shadowOf(app).grantPermissions(android.Manifest.permission.RECORD_AUDIO)
+        JarvisService.micEnabled = false
+        val service = Robolectric.buildService(JarvisService::class.java, Intent().setAction(JarvisService.ACTION_TEXT).putExtra(JarvisService.EXTRA_TEXT, text))
+        service.create().startCommand(0, 1)
+        repeat(40) { shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(500)) }
+        return JarvisState.answer.value.also {
+            service.withIntent(Intent().setAction(JarvisService.ACTION_STOP)).startCommand(0, 2)
+            shadowOf(Looper.getMainLooper()).idle()
+            service.destroy()
+        }
+    }
+
+    @Test fun `plusieurs ordres sont faits l'un apres l'autre`() {
+        val audio = app.getSystemService(AudioManager::class.java)
+        ActivityScenario.launch(MainActivity::class.java).use {
+            shadowOf(app).clearNextStartedActivities()
+            assertEquals("Minuteur lancé pour 5 minutes.", service("mets le volume à fond et mets un minuteur de cinq minutes"))
+            assertEquals(audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC), audio.getStreamVolume(AudioManager.STREAM_MUSIC))
+            assertEquals(AlarmClock.ACTION_SET_TIMER, shadowOf(app).nextStartedActivity.action)
+        }
+    }
+
+    @Test fun `sans IA, fait ce qu'il comprend et dit ce qui manque`() {
+        ActivityScenario.launch(MainActivity::class.java).use {
+            val said = service("ouvre machin truc bidule chose chouette et mets un minuteur de cinq minutes")
+            assertTrue(said, said.contains("Minuteur lancé") && said.contains("Je n'ai pas compris"))
+        }
+    }
+
     @Test fun `le service demarre, repond et s'arrete`() {
         shadowOf(app).grantPermissions(android.Manifest.permission.RECORD_AUDIO)
         JarvisService.micEnabled = false

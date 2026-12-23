@@ -10,11 +10,11 @@ object NameMatcher {
     const val SURE = 0.88
     const val POSSIBLE = 0.62
 
-    fun <T> rank(spoken: String, items: Iterable<T>, name: (T) -> String): List<Match<T>> {
+    fun <T> rank(spoken: String, items: Iterable<T>, min: Double = POSSIBLE, name: (T) -> String): List<Match<T>> {
         val wanted = normalize(spoken).removePrefix("mon ").removePrefix("ma ").removePrefix("le ").removePrefix("la ")
         if (wanted.isEmpty()) return emptyList()
         return items.map { Match(it, score(wanted, normalize(name(it)))) }
-            .filter { it.score >= POSSIBLE }
+            .filter { it.score >= min }
             .sortedByDescending { it.score }
     }
 
