@@ -25,6 +25,16 @@ class Settings(context: Context) {
         get() = prefs.getBoolean("guard", true)
         set(value) = prefs.edit { putBoolean("guard", value) }
 
+    /** L'accès Accessibilité a déjà été donné : s'il manque, c'est qu'il a été coupé. */
+    var hadControl: Boolean
+        get() = prefs.getBoolean("control", false)
+        set(value) = prefs.edit { putBoolean("control", value) }
+
+    /** Le réglage propre à la marque a été fait. */
+    var brandTipDone: Boolean
+        get() = prefs.getBoolean("brand", false)
+        set(value) = prefs.edit { putBoolean("brand", value) }
+
     var apiKey: String?
         get() = prefs.getString("key", null)?.let { stored -> runCatching { decrypt(stored) }.getOrNull() }
         set(value) = prefs.edit { if (value.isNullOrBlank()) remove("key") else putString("key", encrypt(value.trim())) }

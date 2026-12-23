@@ -45,7 +45,7 @@ class PhoneActions(private val context: Context, private val confirm: suspend (S
 
     private val control: PhoneControlService
         get() = PhoneControlService.instance
-            ?: throw NotPossible("Il faut d'abord activer l'accès Accessibilité pour Jarvis. Ouvre l'application, étape 2.")
+            ?: throw NotPossible(KeepAlive.controlProblem(context))
 
     /** Renvoie la phrase à dire, ou une chaîne vide si l'action se voit d'elle-même. */
     suspend fun run(command: Command): String {

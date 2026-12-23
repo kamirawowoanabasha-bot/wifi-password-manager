@@ -43,7 +43,9 @@ class PhoneControlService : AccessibilityService() {
     override fun onServiceConnected() {
         instance = this
         JarvisState.controlEnabled.value = true
-        if (Settings(this).wasRunning && !JarvisState.running.value) Notifications.offerRestart(this)
+        val settings = Settings(this)
+        settings.hadControl = true
+        if (settings.wasRunning && !JarvisState.running.value) Notifications.offerRestart(this)
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) = Unit

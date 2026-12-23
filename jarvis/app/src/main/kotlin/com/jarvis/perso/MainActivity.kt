@@ -1,6 +1,8 @@
 package com.jarvis.perso
 
 import android.Manifest
+import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -51,6 +53,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -71,6 +74,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.jarvis.perso.JarvisState.Phase
 import com.jarvis.perso.core.EyesMode
+import kotlinx.coroutines.delay
 
 private val Colors = darkColorScheme(
     primary = Color(0xFF5CE1FF), onPrimary = Color(0xFF04202B), background = Color(0xFF07121C), onBackground = Color(0xFFE8F4FA),
@@ -142,6 +146,9 @@ fun JarvisScreen(refresh: Int, onChanged: () -> Unit) {
     val missing = remember(refresh) { PERMISSIONS.filterNot(::granted) }
     val micAllowed = Manifest.permission.RECORD_AUDIO !in missing
     val hasKey = remember(refresh) { settings.hasApiKey }
+    val batteryAllowed = remember(refresh) { KeepAlive.batteryAllowed(context) }
+    val brandTip = remember { KeepAlive.brandTip() }
+    val staysOn = batteryAllowed && (brandTip == null || remember(refresh) { settings.brandTipDone })
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { onChanged() }
 
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
@@ -177,17 +184,19 @@ fun JarvisScreen(refresh: Int, onChanged: () -> Unit) {
                 Button({ JarvisService.send(context) }, Modifier.fillMaxWidth().height(54.dp), enabled = micAllowed) { Text("Démarrer Jarvis", fontSize = 17.sp) }
             }
 
-            if (missing.isNotEmpty() || !control || !hasKey) Heading("Installation")
+            if (missing.isNotEmpty() || !control || !staysOn || !hasKey) Heading("Installation")
             Step(1, "Autorisations", missing.isEmpty(), "Micro, caméra, contacts, téléphone et notifications.") {
                 Button({ ask.launch(PERMISSIONS) }) { Text("Autoriser") }
                 TextButton({ context.startActivity(appInfo(context.packageName)) }) { Text("Rien ne s'affiche ? Ouvre les infos de l'appli, puis Autorisations") }
             }
-            Step(2, "Contrôle du téléphone", control, "Pour toucher, écrire et faire défiler à ta place.") {
-                Hint("a. Ouvre l'accessibilité, choisis « Jarvis » (parfois dans « Applications téléchargées » ou « Services installés ») et active-le.")
-                Button({ context.startActivity(Intent(AndroidSettings.ACTION_ACCESSIBILITY_SETTINGS)) }) { Text("Ouvrir l'accessibilité") }
-                Hint("Jarvis y est déjà activé ? Après une mise à jour, il faut parfois le désactiver puis le réactiver.")
-                Hint("b. Si Android affiche « Paramètre restreint » : ouvre les infos de l'appli, touche les 3 points en haut à droite, puis « Autoriser les paramètres restreints ». Recommence ensuite l'étape a.")
-                OutlinedButton({ context.startActivity(appInfo(context.packageName)) }) { Text("Ouvrir les infos de l'appli") }
+            Step(2, "Contrôle du téléphone", control, "Pour toucher, écrire et faire défiler à ta place.") { ControlStep(settings) }
+            Step(3, "Rester allumé", staysOn, "Pour qu'Android ne coupe pas Jarvis et ne décoche plus l'étape 2.") {
+                if (!batteryAllowed) Button({ context.startActivity(KeepAlive.askBattery(context)) }) { Text("Autoriser") }
+                if (brandTip != null && !settings.brandTipDone) {
+                    Hint(brandTip)
+                    OutlinedButton({ context.startActivity(appInfo(context.packageName)) }) { Text("Ouvrir les infos de l'appli") }
+                    TextButton({ settings.brandTipDone = true; onChanged() }) { Text("C'est fait") }
+                }
             }
             KeyStep(settings, hasKey, onChanged)
 
@@ -204,6 +213,7 @@ fun JarvisScreen(refresh: Int, onChanged: () -> Unit) {
                 GESTURES.forEach { Text(it) }
             }
             Hint("Ta voix et tes gestes sont analysés sur le téléphone. Avec une clé d'IA, tes demandes complexes, l'écran concerné et les photos demandées sont envoyés à Anthropic.")
+            Hint((listOf(KeepAlive.phone(context), "Derniers arrêts :") + remember(refresh) { KeepAlive.lastStops(context) }.ifEmpty { listOf("aucun") }).joinToString("\n"))
             Spacer(Modifier.height(12.dp))
         }
     }
@@ -262,6 +272,33 @@ private fun Step(number: Int, title: String, done: Boolean, about: String, conte
     if (!done) { Hint(about); content() }
 }
 
+/** Trois cas à ne pas confondre : jamais coché, décoché par Android, ou coché mais pas encore rebranché. */
+@Composable
+private fun ControlStep(settings: Settings) {
+    val context = LocalContext.current
+    val checked by produceState(KeepAlive.controlChecked(context)) { while (true) { value = KeepAlive.controlChecked(context); delay(1_000) } }
+    if (checked) {
+        Hint("C'est bien coché : Android rebranche Jarvis, attends quelques secondes. Si rien ne change au bout d'une minute, décoche-le puis recoche-le.")
+        OutlinedButton({ context.startActivity(accessibility(context)) }) { Text("Ouvrir l'accessibilité") }
+        return
+    }
+    if (settings.hadControl) {
+        Hint("Android a décoché cet accès. Il le fait quand l'appli est fermée de force : bouton « Forcer l'arrêt », « Tout fermer », ou économie de batterie. L'étape 3 sert à l'éviter.")
+    }
+    Hint("a. Ouvre l'accessibilité, choisis « Jarvis » (parfois dans « Applications téléchargées » ou « Services installés ») et active-le.")
+    Button({ context.startActivity(accessibility(context)) }) { Text("Ouvrir l'accessibilité") }
+    Hint("b. Si Android affiche « Paramètre restreint » : ouvre les infos de l'appli, touche les 3 points en haut à droite, puis « Autoriser les paramètres restreints ». Recommence ensuite l'étape a.")
+    OutlinedButton({ context.startActivity(appInfo(context.packageName)) }) { Text("Ouvrir les infos de l'appli") }
+}
+
+/** Ouvre la liste de l'accessibilité, en montrant la ligne de Jarvis sur les téléphones qui savent le faire. */
+private fun accessibility(context: Context): Intent {
+    val row = ComponentName(context, PhoneControlService::class.java).flattenToString()
+    return Intent(AndroidSettings.ACTION_ACCESSIBILITY_SETTINGS)
+        .putExtra(":settings:fragment_args_key", row)
+        .putExtra(":settings:show_fragment_args", Bundle().apply { putString(":settings:fragment_args_key", row) })
+}
+
 @Composable
 private fun KeyStep(settings: Settings, hasKey: Boolean, onChanged: () -> Unit) {
     val context = LocalContext.current
@@ -269,7 +306,7 @@ private fun KeyStep(settings: Settings, hasKey: Boolean, onChanged: () -> Unit) 
     var error by remember { mutableStateOf(false) }
     Card {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(if (hasKey) "✓" else "3", Modifier.width(26.dp), color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+            Text(if (hasKey) "✓" else "4", Modifier.width(26.dp), color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold, fontSize = 18.sp)
             Text("Intelligence (facultatif, payant)", fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
         }
         if (hasKey) {

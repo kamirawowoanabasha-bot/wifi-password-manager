@@ -7,7 +7,7 @@ Assistant personnel pour Android 13 et plus (pensé pour Android 16) : il se com
 - **Écoute** : détecteur de voix Silero puis transcription française [Kroko](https://huggingface.co/Banafo/Kroko-ASR) avec sherpa-onnx, hors ligne.
 - **Commandes courantes** : comprises sans IA ni Internet (`core/`).
 - **Gestes** : MediaPipe, hors ligne. Par défaut, la caméra avant guette ✌️ tant que l'écran est allumé ; ce geste active tous les autres. Réglable dans l'application.
-- **Contrôle** : service d'accessibilité d'Android.
+- **Contrôle** : service d'accessibilité d'Android. Android décoche cet accès quand une appli est fermée de force : Jarvis n'apparaît donc pas dans les applis récentes et demande à être exclu de l'économie de batterie (`KeepAlive.kt`).
 
 ## Avec une clé Claude (facultatif)
 

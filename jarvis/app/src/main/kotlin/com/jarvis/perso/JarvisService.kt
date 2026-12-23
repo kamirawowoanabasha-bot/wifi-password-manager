@@ -336,7 +336,7 @@ class JarvisService : LifecycleService() {
     private suspend fun startGestures() {
         if (!setEyes(EyesMode.ON) || question != null) return
         if (JarvisState.phase.value == Phase.LOADING || JarvisState.phase.value == Phase.WORKING) return
-        tell(if (PhoneControlService.instance != null) "Gestes activés." else "Gestes activés, mais $NO_CONTROL")
+        tell(if (PhoneControlService.instance != null) "Gestes activés." else "Gestes activés. ${KeepAlive.controlProblem(this)}")
     }
 
     /** Dit quelque chose sans qu'on ait rien demandé à voix haute. */
@@ -427,7 +427,6 @@ class JarvisService : LifecycleService() {
         const val ACTION_GESTURES = "gestures"
         const val ACTION_GUARD = "guard"
         const val EXTRA_TEXT = "text"
-        private const val NO_CONTROL = "il me manque l'accès Accessibilité pour agir. Ouvre l'application Jarvis, étape 2."
 
         /** Coupé dans les tests : le moteur vocal n'existe que pour Android. */
         @VisibleForTesting var micEnabled = true
