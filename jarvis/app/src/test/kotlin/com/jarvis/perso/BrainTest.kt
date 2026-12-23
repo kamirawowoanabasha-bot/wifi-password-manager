@@ -81,9 +81,30 @@ class BrainTest {
     @Test fun `explique les erreurs simplement`() {
         fun message(vararg replies: Pair<Int, String>, key: String? = "sk") = assertThrows(BrainException::class.java) { runBlocking { brain(*replies, key = key).ask("x", "", hands = hands) } }.message!!.also { stop() }
         assertTrue(message(401 to """{"error":{"message":"invalid x-api-key"}}""").contains("n'est pas valide"))
-        assertTrue(message(400 to """{"error":{"message":"Your credit balance is too low"}}""").contains("plus de crédit"))
+        assertTrue(message(400 to """{"error":{"message":"Your credit balance is too low"}}""").contains("pas de crédit"))
         assertTrue(message(reply("refusal")).contains("Je ne peux pas"))
         assertTrue(message(key = null).contains("clé"))
+    }
+
+    @Test fun `sans credit, continue en mode gratuit et ne le dit qu'une fois`() {
+        val noCredit = 400 to """{"error":{"message":"Your credit balance is too low to access the Anthropic API."}}"""
+        val brain = brain(noCredit, noCredit, reply("end_turn", """{"type":"text","text":"Bonjour."}"""), noCredit)
+        val fallback = FreeFallback()
+        fun ask() = runBlocking { fallback.answer({ brain.ask("météo", "", hands = hands) }, { "Voici ce que je trouve." }) }
+        assertEquals("Voici ce que je trouve. Le compte de ta clé d'IA n'a pas de crédit. Tu peux en ajouter depuis l'application Jarvis. En attendant, je continue en mode gratuit.", ask())
+        assertEquals("Voici ce que je trouve.", ask())
+        assertEquals("dès que le crédit revient, l'IA est réutilisée", "Bonjour.", ask())
+        assertTrue(ask().contains("pas de crédit"))
+    }
+
+    @Test fun `si le credit s'epuise en pleine tache, ne recommence pas autrement`() {
+        val brain = brain(
+            reply("tool_use", """{"type":"tool_use","id":"t1","name":"tap","input":{"id":3}}"""),
+            400 to """{"error":{"message":"Your credit balance is too low"}}""",
+        )
+        var free = false
+        assertThrows(BrainException::class.java) { runBlocking { FreeFallback().answer({ brain.ask("x", "", hands = hands) }, { free = true; "" }) } }
+        assertEquals(false, free)
     }
 
     @Test fun `les outils sont bien formes`() {

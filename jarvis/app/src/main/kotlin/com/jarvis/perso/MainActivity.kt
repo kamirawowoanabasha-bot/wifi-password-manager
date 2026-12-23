@@ -264,9 +264,11 @@ private fun KeyStep(settings: Settings, hasKey: Boolean, onChanged: () -> Unit) 
             Text("Intelligence (facultatif, payant)", fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
         }
         if (hasKey) {
+            Hint("Il faut du crédit sur le compte de ta clé. Sans crédit, Jarvis continue en mode gratuit.")
+            OutlinedButton({ context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://platform.claude.com/spending/billing"))) }) { Text("Voir mon crédit") }
             TextButton({ settings.apiKey = null; onChanged() }) { Text("Supprimer la clé") }
         } else {
-            Hint("Jarvis marche sans. Avec une clé Claude, il répond aux questions, comprend les demandes complexes, décrit ce que voit la caméra et se débrouille dans les applis. Anthropic facture à l'usage.")
+            Hint("Jarvis marche sans. Avec une clé Claude, il répond aux questions, comprend les demandes complexes, décrit ce que voit la caméra et se débrouille dans les applis. Il faut acheter du crédit à Anthropic, à part d'un abonnement Claude.")
             OutlinedButton({ context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://platform.claude.com/settings/keys"))) }) { Text("Créer une clé") }
             OutlinedTextField(
                 key, { key = it.trim(); error = false }, Modifier.fillMaxWidth(), label = { Text("Colle ta clé ici") }, singleLine = true, isError = error,

@@ -12,6 +12,7 @@ Assistant personnel pour Android 13 et plus (pensé pour Android 16) : il se com
 ## Avec une clé Claude (facultatif)
 
 Les demandes complexes, les questions et la description de photos passent par l'API d'Anthropic (`Brain.kt`). Les demandes, les éléments de l'écran concerné et les photos demandées lui sont alors envoyés.
+Si la clé est refusée ou sans crédit, Jarvis continue en mode gratuit.
 L'appel est fait en HTTP direct : le SDK Java officiel est prévu pour les serveurs et pèse 58 Mo.
 
 ## Garde-fous

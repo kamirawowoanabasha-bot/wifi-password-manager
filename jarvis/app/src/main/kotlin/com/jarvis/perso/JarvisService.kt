@@ -44,6 +44,7 @@ class JarvisService : LifecycleService() {
     private var question: CompletableDeferred<Boolean>? = null
     private var armedUntil = 0L
     private val history = ArrayDeque<String>()
+    private val fallback = FreeFallback()
 
     override fun onCreate() {
         super.onCreate()
@@ -175,20 +176,24 @@ class JarvisService : LifecycleService() {
             else -> try {
                 say(actions.run(command))
             } catch (e: NotPossible) {
-                if (e.aiMayHelp && settings.hasApiKey) say(think(text)) else throw e
+                if (e.aiMayHelp && settings.hasApiKey) say(think(text, e.message)) else throw e
             }
         }
     }
 
     private fun unlocked(): Boolean = !getSystemService(KeyguardManager::class.java).isKeyguardLocked
 
-    private suspend fun think(text: String): String {
-        if (!settings.hasApiKey) {
-            if (CommandParser.looksLikeQuestion(text) && unlocked()) return actions.search(text)
-            return "Je n'ai pas compris « $text ». Dis « Jarvis, aide » pour des exemples."
-        }
+    /** [failure] : ce qui a empêché la commande de marcher sans IA, s'il y en a eu une. */
+    private suspend fun think(text: String, failure: String? = null): String {
+        if (!settings.hasApiKey) return withoutAi(text, failure)
         if (!unlocked()) return "Déverrouille d'abord ton téléphone."
-        return brain.ask(text, situation(), hands = AgentHands(actions, ::confirm, ::photo))
+        return fallback.answer({ brain.ask(text, situation(), hands = AgentHands(actions, ::confirm, ::photo)) }, { withoutAi(text, failure) })
+    }
+
+    private fun withoutAi(text: String, failure: String?): String = when {
+        failure != null -> failure
+        CommandParser.looksLikeQuestion(text) && unlocked() -> actions.search(text)
+        else -> "Je n'ai pas compris « $text ». Dis « Jarvis, aide » pour des exemples."
     }
 
     private suspend fun look(command: Command.Look): String {

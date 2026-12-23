@@ -19,8 +19,24 @@ class ToolResult(val text: String, val image: ByteArray? = null, val isError: Bo
 /** Exécute sur le téléphone les actions choisies par l'IA. */
 fun interface Hands { suspend fun run(tool: String, input: JSONObject): ToolResult }
 
-/** Problème à expliquer à l'utilisateur, avec une phrase prête à être dite. */
-class BrainException(message: String) : Exception(message)
+/**
+ * Problème à expliquer à l'utilisateur, avec une phrase prête à être dite.
+ * [unavailable] : l'IA n'a rien commencé et ne marchera pas sans changer la clé ou le crédit.
+ */
+class BrainException(message: String, val unavailable: Boolean = false) : Exception(message)
+
+/** Sans crédit ou avec une clé refusée, Jarvis continue en mode gratuit et n'explique le problème qu'une fois. */
+class FreeFallback {
+    private var explained = false
+
+    suspend fun answer(ai: suspend () -> String, free: () -> String): String = try {
+        ai().also { explained = false }
+    } catch (e: BrainException) {
+        if (!e.unavailable) throw e
+        val answer = free()
+        if (explained) answer else { explained = true; "$answer ${e.message} En attendant, je continue en mode gratuit." }
+    }
+}
 
 /**
  * Boucle d'agent sur l'API Messages de Claude.
@@ -99,14 +115,16 @@ class Brain(private val apiKey: () -> String?, private val endpoint: String = "h
             if ((status == 429 || status >= 500) && attempt++ < 2) { delay(1500L * attempt); continue }
             val message = runCatching { JSONObject(text).getJSONObject("error").getString("message") }.getOrDefault(text.take(200))
             Log.e("Jarvis", "Erreur de l'IA $status : $message")
+            val noCredit = "credit balance" in message
             throw BrainException(
                 when {
                     status == 401 -> "Ta clé d'IA n'est pas valide. Vérifie-la dans l'application Jarvis."
-                    "credit balance" in message -> "Ton compte d'IA n'a plus de crédit. Il faut en rajouter sur le site d'Anthropic."
+                    noCredit -> "Le compte de ta clé d'IA n'a pas de crédit. Tu peux en ajouter depuis l'application Jarvis."
                     status == 403 -> "Ta clé d'IA n'a pas le droit de faire ça."
                     status == 429 || status >= 500 -> "L'IA est très demandée en ce moment. Réessaie dans une minute."
                     else -> "L'IA a refusé la demande : $message"
                 },
+                unavailable = messages.length() == 1 && (noCredit || status == 401 || status == 403),
             )
         }
     }
