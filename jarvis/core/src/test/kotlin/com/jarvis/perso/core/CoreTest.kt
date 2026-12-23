@@ -162,9 +162,22 @@ class CoreTest {
     }
 
     @Test fun `un geste doit etre tenu`() {
-        val filter = GestureFilter(holdMs = 400, repeatMs = 1500)
-        assertNull(filter.update(Gesture.THUMB_UP, 0.9f, 0)); assertNull(filter.update(Gesture.THUMB_UP, 0.9f, 200))
-        assertEquals(Gesture.THUMB_UP, filter.update(Gesture.THUMB_UP, 0.9f, 450)); assertNull(filter.update(Gesture.THUMB_UP, 0.9f, 900))
-        assertNull(filter.update(null, 0f, 1000)); assertNull(filter.update(Gesture.FIST, 0.3f, 1100)); assertNull(filter.update(Gesture.FIST, 0.3f, 3000))
+        /** Une image toutes les 125 ms ; renvoie les instants où un geste part. */
+        fun fire(vararg images: Pair<Gesture?, Float>, gap: Long = 125) = GestureFilter().let { filter ->
+            images.mapIndexedNotNull { i, (gesture, score) -> filter.update(gesture, score, i * gap)?.let { it to i * gap } }
+        }
+        fun held(gesture: Gesture?, count: Int, score: Float = 0.8f) = List(count) { gesture to score }.toTypedArray()
+        val none = null to 0f
+
+        assertEquals(listOf(Gesture.FIST to 500L), fire(*held(Gesture.FIST, 8)))
+        assertEquals("trop bref", emptyList<Any>(), fire(*held(Gesture.FIST, 3), *held(null, 8)))
+        assertEquals("trop incertain", emptyList<Any>(), fire(*held(Gesture.FIST, 20, 0.3f)))
+        val up = Gesture.POINT_UP to 0.7f
+        assertEquals("une image floue ne remet pas à zéro", listOf(Gesture.POINT_UP), fire(up, up, none, up, up, Gesture.FIST to 0.6f, up).map { it.first })
+        assertEquals("tenir la main ne fait pas pause puis lecture", 1, fire(*held(Gesture.OPEN_PALM, 40)).size)
+        assertEquals("relâcher permet de recommencer", 2, fire(*held(Gesture.OPEN_PALM, 8), *held(null, 8), *held(Gesture.OPEN_PALM, 8)).size)
+        assertTrue("tenir le pouce monte encore le son", fire(*held(Gesture.THUMB_UP, 40)).size in 3..4)
+        assertEquals("✌️ puis ☝️", listOf(Gesture.VICTORY, Gesture.POINT_UP), fire(*held(Gesture.VICTORY, 10), *held(null, 3), *held(Gesture.POINT_UP, 8)).map { it.first })
+        assertEquals("images espacées quand Jarvis guette", 1, fire(*held(Gesture.VICTORY, 6), gap = 320).size)
     }
 }

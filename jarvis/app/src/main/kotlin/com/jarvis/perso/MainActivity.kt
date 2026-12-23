@@ -134,6 +134,7 @@ fun JarvisScreen(refresh: Int, onChanged: () -> Unit) {
     val phase by JarvisState.phase.collectAsStateWithLifecycle()
     val control by JarvisState.controlEnabled.collectAsStateWithLifecycle()
     val eyes by JarvisState.eyes.collectAsStateWithLifecycle()
+    val seen by JarvisState.seen.collectAsStateWithLifecycle()
     val heard by JarvisState.heard.collectAsStateWithLifecycle()
     val answer by JarvisState.answer.collectAsStateWithLifecycle()
 
@@ -163,6 +164,9 @@ fun JarvisScreen(refresh: Int, onChanged: () -> Unit) {
             )
             if (heard.isNotBlank()) Text("Toi : $heard", color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
             if (answer.isNotBlank()) Text(answer, textAlign = TextAlign.Center)
+            if (running && eyes != EyesMode.OFF && seen.isNotBlank()) {
+                Text("$seen\n${if (eyes == EyesMode.ON) "Gestes activés" else "Lève ✌️ pour activer les gestes"}", color = MaterialTheme.colorScheme.primary, textAlign = TextAlign.Center)
+            }
 
             if (running) {
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -181,6 +185,7 @@ fun JarvisScreen(refresh: Int, onChanged: () -> Unit) {
             Step(2, "Contrôle du téléphone", control, "Pour toucher, écrire et faire défiler à ta place.") {
                 Hint("a. Ouvre l'accessibilité, choisis « Jarvis » (parfois dans « Applications téléchargées » ou « Services installés ») et active-le.")
                 Button({ context.startActivity(Intent(AndroidSettings.ACTION_ACCESSIBILITY_SETTINGS)) }) { Text("Ouvrir l'accessibilité") }
+                Hint("Jarvis y est déjà activé ? Après une mise à jour, il faut parfois le désactiver puis le réactiver.")
                 Hint("b. Si Android affiche « Paramètre restreint » : ouvre les infos de l'appli, touche les 3 points en haut à droite, puis « Autoriser les paramètres restreints ». Recommence ensuite l'étape a.")
                 OutlinedButton({ context.startActivity(appInfo(context.packageName)) }) { Text("Ouvrir les infos de l'appli") }
             }
@@ -212,7 +217,7 @@ private val EXAMPLES = listOf(
 )
 private val AI_EXAMPLES = listOf("qu'est-ce que tu vois ?", "quel temps fera-t-il demain à Lyon ?", "ouvre WhatsApp et résume mes derniers messages")
 private val GESTURES = listOf(
-    "☝️  Vidéo ou page suivante", "✋  Pause ou lecture", "✊  Retour", "👍  Volume + (ou « oui »)", "👎  Volume − (ou « non »)", "✌️  Active les gestes, puis Jarvis t'écoute", "🤟  Écran d'accueil",
+    "☝️  Vidéo ou page suivante", "✋  Pause ou lecture", "✊  Retour", "👍  Volume + (ou « oui »)", "👎  Volume − (ou « non »)", "✌️  Active les gestes. Refais-le et Jarvis t'écoute", "🤟  Écran d'accueil",
 )
 
 @Composable

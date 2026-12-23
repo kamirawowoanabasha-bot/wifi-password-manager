@@ -91,6 +91,7 @@ class CameraEyes(private val context: Context, private val owner: LifecycleOwner
                     )
                 }.onFailure { e -> Log.w("Jarvis", "Geste non analysé", e) }.getOrNull()
                 val (gesture, score) = read(result)
+                if (MainActivity.visible) JarvisState.seen.value = describe(result, gesture)
                 filter.update(gesture, score, now)?.let { fired -> ContextCompat.getMainExecutor(context).execute { onGesture(fired) } }
             }
         }
@@ -105,6 +106,12 @@ class CameraEyes(private val context: Context, private val owner: LifecycleOwner
         analysis = useCase
         recognizer = gestures
         worker = executor
+    }
+
+    private fun describe(result: GestureRecognizerResult?, gesture: Gesture?): String = when {
+        gesture != null -> "La caméra voit ${gesture.sign}"
+        result?.gestures().isNullOrEmpty() -> "La caméra ne voit pas de main"
+        else -> "La caméra voit une main, mais pas un geste connu"
     }
 
     private fun read(result: GestureRecognizerResult?): Pair<Gesture?, Float> {
@@ -161,8 +168,9 @@ class CameraEyes(private val context: Context, private val owner: LifecycleOwner
         worker = null
         analysis = null
         // Fermeture dans le fil d'analyse, une fois la dernière image traitée.
-        executor?.execute { gestures?.close() }
+        executor?.execute { gestures?.close(); JarvisState.seen.value = "" }
         executor?.shutdown()
+        JarvisState.seen.value = ""
     }
 
     companion object {

@@ -1,6 +1,7 @@
 package com.jarvis.perso
 
 import android.Manifest
+import android.accessibilityservice.AccessibilityService
 import android.app.Application
 import android.content.Intent
 import android.os.Looper
@@ -55,6 +56,7 @@ class GesturesTest {
     }
 
     private fun settle() = shadowOf(Looper.getMainLooper()).idle()
+    private fun after(seconds: Long) = shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(seconds))
     private fun order(text: String) { service.withIntent(Intent().setAction(JarvisService.ACTION_TEXT).putExtra(JarvisService.EXTRA_TEXT, text)).startCommand(0, 2); settle() }
     private fun screen(on: Boolean) {
         shadowOf(app.getSystemService(PowerManager::class.java)).turnScreenOn(on)
@@ -71,11 +73,40 @@ class GesturesTest {
 
         show(Gesture.VICTORY); settle()
         assertEquals(EyesMode.ON, JarvisState.eyes.value); assertFalse(camera.guard)
-        assertEquals("il écoute aussi", Phase.LISTENING, JarvisState.phase.value)
+        assertTrue(JarvisState.answer.value, JarvisState.answer.value.startsWith("Gestes activés"))
+        after(5)
+        show(Gesture.VICTORY); settle()
+        assertEquals("refait, il écoute", Phase.LISTENING, JarvisState.phase.value)
+    }
 
-        shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(2))
-        show(Gesture.THUMB_UP); settle()
-        assertEquals("un geste marche tout de suite après", Phase.WAITING, JarvisState.phase.value)
+    @Test fun `apres deux doigts, chaque geste agit`() {
+        val control = Robolectric.setupService(PhoneControlService::class.java)
+        PhoneControlService::class.java.getDeclaredMethod("onServiceConnected").apply { isAccessible = true }.invoke(control)
+        val screen = shadowOf(control as AccessibilityService)
+        try {
+            start()
+            show(Gesture.VICTORY)
+            show(Gesture.POINT_UP); settle() // Sans attendre la fin de « Gestes activés ».
+            assertEquals("☝️ glisse vers la suite", 1, screen.gesturesDispatched.size)
+            assertEquals("Gestes activés.", JarvisState.answer.value)
+            after(5)
+            show(Gesture.FIST); settle()
+            show(Gesture.VICTORY); settle()
+            assertEquals(Phase.LISTENING, JarvisState.phase.value)
+            show(Gesture.LOVE); settle()
+            assertEquals("un geste passe avant l'écoute", Phase.WAITING, JarvisState.phase.value)
+            assertEquals(listOf(AccessibilityService.GLOBAL_ACTION_BACK, AccessibilityService.GLOBAL_ACTION_HOME), screen.globalActionsPerformed)
+        } finally { control.onDestroy() }
+    }
+
+    @Test fun `sans accessibilite, un geste explique le probleme`() {
+        start()
+        show(Gesture.VICTORY); settle()
+        assertTrue(JarvisState.answer.value, "Accessibilité" in JarvisState.answer.value)
+        after(8)
+        JarvisState.answer.value = ""
+        show(Gesture.POINT_UP); settle()
+        assertTrue(JarvisState.answer.value, "Accessibilité" in JarvisState.answer.value)
     }
 
     @Test fun `eteindre la camera l'eteint vraiment`() {

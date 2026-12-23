@@ -55,23 +55,50 @@ object Safety {
 /** Ce que regarde la caméra : rien (éteinte), seulement ✌️ (elle guette), ou tous les gestes. */
 enum class EyesMode { OFF, GUARD, ON }
 
-enum class Gesture { OPEN_PALM, FIST, POINT_UP, THUMB_UP, THUMB_DOWN, VICTORY, LOVE }
+enum class Gesture(val sign: String) { OPEN_PALM("✋"), FIST("✊"), POINT_UP("☝️"), THUMB_UP("👍"), THUMB_DOWN("👎"), VICTORY("✌️"), LOVE("🤟") }
 
-/** Ne déclenche un geste que s'il est tenu, puis attend avant de le répéter. */
-class GestureFilter(private val holdMs: Long = 450, private val repeatMs: Long = 1500, private val minScore: Float = 0.6f) {
-    private var current: Gesture? = null
-    private var since = 0L
-    private var lastFired = Long.MIN_VALUE / 2
+/**
+ * Déclenche un geste quand il est tenu. Une main bouge et l'image est parfois floue :
+ * il suffit que le geste soit vu sur [SHARE] des images depuis son apparition.
+ */
+class GestureFilter(private val holdMs: Long = 450, private val repeatMs: Long = 1500, private val minScore: Float = 0.5f) {
+    private val seen = ArrayDeque<Pair<Long, Gesture?>>()
+    private var fired: Gesture? = null
+    private var firedAt = Long.MIN_VALUE / 2
+    private var heldUntil = Long.MIN_VALUE / 2
 
     fun update(gesture: Gesture?, score: Float, nowMs: Long): Gesture? {
-        val seen = gesture?.takeIf { score >= minScore }
-        if (seen != current) {
-            current = seen
-            since = nowMs
-            return null
+        val current = gesture?.takeIf { score >= minScore }
+        while (seen.isNotEmpty() && nowMs - seen.first().first > holdMs * 2) seen.removeFirst()
+        seen.addLast(nowMs to current)
+        if (current != null && current == fired) heldUntil = nowMs
+        else if (nowMs - heldUntil > RELEASE_MS) fired = null
+
+        if (current == null || !held(current, nowMs)) return null
+        if (current == fired) { if (current !in REPEATING || nowMs - firedAt < repeatMs) return null }
+        else if (nowMs - firedAt < PAUSE_MS) return null
+        fired = current
+        firedAt = nowMs
+        heldUntil = nowMs
+        seen.clear()
+        return current
+    }
+
+    private fun held(gesture: Gesture, nowMs: Long): Boolean {
+        for (start in seen.indices) {
+            if (nowMs - seen[start].first < holdMs) return false
+            if (seen[start].second != gesture) continue
+            val matches = (start until seen.size).count { seen[it].second == gesture }
+            if (matches >= SHARE * (seen.size - start)) return true
         }
-        if (seen == null || nowMs - since < holdMs || nowMs - lastFired < repeatMs) return null
-        lastFired = nowMs
-        return seen
+        return false
+    }
+
+    private companion object {
+        /** Tenir la main répète ces gestes. Les autres ne partent qu'une fois : pause puis lecture s'annuleraient. */
+        val REPEATING = setOf(Gesture.THUMB_UP, Gesture.THUMB_DOWN, Gesture.POINT_UP)
+        const val SHARE = 0.6
+        const val RELEASE_MS = 500L
+        const val PAUSE_MS = 600L
     }
 }

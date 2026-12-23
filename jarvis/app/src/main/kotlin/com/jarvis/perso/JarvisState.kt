@@ -17,6 +17,9 @@ object JarvisState {
     val phase = MutableStateFlow(Phase.OFF)
     val controlEnabled = MutableStateFlow(false)
     val eyes = MutableStateFlow(EyesMode.OFF)
+
+    /** Ce que la caméra voit en ce moment, pour vérifier un geste dans l'application. */
+    val seen = MutableStateFlow("")
     val heard = MutableStateFlow("")
     val answer = MutableStateFlow("")
 }

@@ -47,7 +47,6 @@ class JarvisService : LifecycleService() {
     private var bubbleJob: Job? = null
     private var question: CompletableDeferred<Boolean>? = null
     private var armedUntil = 0L
-    private var lastHeard = 0L
 
     /** L'utilisateur a demandé d'éteindre la caméra : on ne la rallume pas sans qu'il le demande. */
     private var cameraRefused = false
@@ -124,7 +123,6 @@ class JarvisService : LifecycleService() {
     private fun onPartial(text: String) {
         val wake = WakeWord.find(text)
         if (wake == null && question == null && !armed()) return
-        lastHeard = SystemClock.elapsedRealtime()
         if (JarvisState.phase.value == Phase.WAITING) JarvisState.phase.value = Phase.LISTENING
         bubble("🎙 " + (wake?.ifBlank { "Je t'écoute…" } ?: text), 6_000)
     }
@@ -147,11 +145,11 @@ class JarvisService : LifecycleService() {
     }
 
     /** « Jarvis » tout seul : on attend la suite sans qu'il faille répéter son nom. */
-    private fun arm(quiet: Boolean = false, message: String = "🎙 Je t'écoute…") {
+    private fun arm(quiet: Boolean = false) {
         if (!quiet) { cancelWork(); voice.beep() }
         armedUntil = SystemClock.elapsedRealtime() + 8_000
         JarvisState.phase.value = Phase.LISTENING
-        bubble(message, 8_000)
+        bubble("🎙 Je t'écoute…", 8_000)
         lifecycleScope.launch { delay(8_100); if (!armed() && JarvisState.phase.value == Phase.LISTENING) idle() }
     }
 
@@ -294,36 +292,58 @@ class JarvisService : LifecycleService() {
 
 
     private fun onGesture(gesture: Gesture) {
-        val pending = question
         if (JarvisState.eyes.value == EyesMode.GUARD) {
-            if (gesture == Gesture.VICTORY) ui {
-                if (setEyes(EyesMode.ON) && pending == null && JarvisState.phase.value != Phase.LOADING) arm(message = "✌️ Gestes activés. Je t'écoute…")
-            }
-            return // Tant qu'on guette, une main devant l'écran ne doit rien déclencher d'autre.
+            // Tant qu'on guette, une main devant l'écran ne doit rien déclencher d'autre.
+            if (gesture == Gesture.VICTORY) ui { startGestures() }
+            return
         }
-        if (pending != null) {
+        question?.let { pending ->
             if (gesture == Gesture.THUMB_UP) pending.complete(true)
             if (gesture == Gesture.THUMB_DOWN) pending.complete(false)
             return
         }
-        if (gesture == Gesture.VICTORY) { if (!armed()) arm(); return }
-        // Juste après ✌️, Jarvis écoute, mais un geste doit marcher tout de suite si personne ne parle.
-        val silent = armed() && SystemClock.elapsedRealtime() - lastHeard > 1_500
-        if (JarvisState.phase.value != Phase.WAITING && !silent) return
-        if (silent) { armedUntil = 0; idle() }
-        lifecycleScope.launch {
-            try {
-                when (gesture) {
-                    Gesture.POINT_UP -> { actions.run(Command.Swipe(Direction.UP)); bubble("☝️ Suivant", 900) }
-                    Gesture.OPEN_PALM -> { actions.mediaKey(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE); bubble("✋ Pause / lecture", 900) }
-                    Gesture.FIST -> { actions.run(Command.Back); bubble("✊ Retour", 900) }
-                    Gesture.THUMB_UP -> { actions.run(Command.Volume(delta = 1)); bubble("👍 Volume +", 900) }
-                    Gesture.THUMB_DOWN -> { actions.run(Command.Volume(delta = -1)); bubble("👎 Volume −", 900) }
-                    Gesture.LOVE -> { actions.run(Command.Home); bubble("🤟 Accueil", 900) }
-                    Gesture.VICTORY -> Unit
-                }
-            } catch (e: NotPossible) { bubble(e.message.orEmpty(), 3_000) }
+        when (JarvisState.phase.value) {
+            Phase.OFF, Phase.LOADING, Phase.WORKING -> return
+            // Un geste passe avant l'écoute : le son d'une vidéo ne doit pas le bloquer.
+            Phase.LISTENING -> { armedUntil = 0; idle() }
+            Phase.WAITING, Phase.SPEAKING -> Unit
         }
+        if (gesture == Gesture.VICTORY) { arm(); return }
+        ui {
+            try {
+                bubble("${gesture.sign} ${act(gesture)}", 900)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w("Jarvis", "Geste sans effet : $gesture", e)
+                // À voix haute : sans l'accès Accessibilité, la bulle ne peut pas s'afficher.
+                tell((e as? NotPossible)?.message ?: "Ce geste n'a pas marché.")
+            }
+        }
+    }
+
+    private suspend fun act(gesture: Gesture): String = when (gesture) {
+        Gesture.POINT_UP -> { actions.run(Command.Swipe(Direction.UP)); "Suivant" }
+        Gesture.OPEN_PALM -> { actions.mediaKey(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE); "Pause / lecture" }
+        Gesture.FIST -> { actions.run(Command.Back); "Retour" }
+        Gesture.THUMB_UP -> { actions.run(Command.Volume(delta = 1)); "Volume +" }
+        Gesture.THUMB_DOWN -> { actions.run(Command.Volume(delta = -1)); "Volume −" }
+        Gesture.LOVE -> { actions.run(Command.Home); "Accueil" }
+        Gesture.VICTORY -> ""
+    }
+
+    /** ✌️ vu pendant que la caméra guettait. */
+    private suspend fun startGestures() {
+        if (!setEyes(EyesMode.ON) || question != null) return
+        if (JarvisState.phase.value == Phase.LOADING || JarvisState.phase.value == Phase.WORKING) return
+        tell(if (PhoneControlService.instance != null) "Gestes activés." else "Gestes activés, mais $NO_CONTROL")
+    }
+
+    /** Dit quelque chose sans qu'on ait rien demandé à voix haute. */
+    private fun tell(text: String) {
+        cancelWork()
+        JarvisState.heard.value = ""
+        job = lifecycleScope.launch { say(text); idle() }
     }
 
     // --- Parole ---
@@ -407,6 +427,7 @@ class JarvisService : LifecycleService() {
         const val ACTION_GESTURES = "gestures"
         const val ACTION_GUARD = "guard"
         const val EXTRA_TEXT = "text"
+        private const val NO_CONTROL = "il me manque l'accès Accessibilité pour agir. Ouvre l'application Jarvis, étape 2."
 
         /** Coupé dans les tests : le moteur vocal n'existe que pour Android. */
         @VisibleForTesting var micEnabled = true
