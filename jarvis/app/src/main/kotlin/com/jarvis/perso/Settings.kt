@@ -20,6 +20,11 @@ class Settings(context: Context) {
         get() = prefs.getBoolean("running", false)
         set(value) = prefs.edit { putBoolean("running", value) }
 
+    /** La caméra guette ✌️ dès que Jarvis est démarré. */
+    var guardGesture: Boolean
+        get() = prefs.getBoolean("guard", true)
+        set(value) = prefs.edit { putBoolean("guard", value) }
+
     var apiKey: String?
         get() = prefs.getString("key", null)?.let { stored -> runCatching { decrypt(stored) }.getOrNull() }
         set(value) = prefs.edit { if (value.isNullOrBlank()) remove("key") else putString("key", encrypt(value.trim())) }

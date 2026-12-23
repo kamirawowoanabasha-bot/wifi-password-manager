@@ -33,7 +33,7 @@ class AgentHands(
             guard(control.screen())
             val bitmap = control.screenshot()
             if (bitmap == null) ToolResult("Cette application interdit les captures d'écran.", isError = true)
-            else ToolResult("Écran actuel", Eyes.toJpeg(bitmap))
+            else ToolResult("Écran actuel", CameraEyes.toJpeg(bitmap))
         }
         "tap" -> tap(input.optInt("id", -1))
         "type_text" -> {
@@ -116,7 +116,7 @@ class AgentHands(
         val command = CommandParser.parse(text) ?: return ToolResult("Ordre non reconnu, utilise les autres outils.", isError = true)
         when (command) {
             is Command.Click, is Command.TypeText -> return ToolResult("Utilise tap ou type_text.", isError = true)
-            is Command.Gestures, is Command.Look, Command.Stop, Command.Sleep -> return ToolResult("Ordre réservé à l'utilisateur.", isError = true)
+            is Command.Gestures, Command.CameraOff, is Command.Look, Command.Stop, Command.Sleep -> return ToolResult("Ordre réservé à l'utilisateur.", isError = true)
             is Command.Call -> if (!confirm("J'appelle ${command.contact} ?")) return ToolResult("L'utilisateur a refusé.", isError = true)
             Command.ReadScreen -> return look()
             else -> Unit

@@ -32,6 +32,7 @@ import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -42,6 +43,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
@@ -68,6 +70,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.jarvis.perso.JarvisState.Phase
+import com.jarvis.perso.core.EyesMode
 
 private val Colors = darkColorScheme(
     primary = Color(0xFF5CE1FF), onPrimary = Color(0xFF04202B), background = Color(0xFF07121C), onBackground = Color(0xFFE8F4FA),
@@ -130,7 +133,7 @@ fun JarvisScreen(refresh: Int, onChanged: () -> Unit) {
     val running by JarvisState.running.collectAsStateWithLifecycle()
     val phase by JarvisState.phase.collectAsStateWithLifecycle()
     val control by JarvisState.controlEnabled.collectAsStateWithLifecycle()
-    val gestures by JarvisState.gesturesOn.collectAsStateWithLifecycle()
+    val eyes by JarvisState.eyes.collectAsStateWithLifecycle()
     val heard by JarvisState.heard.collectAsStateWithLifecycle()
     val answer by JarvisState.answer.collectAsStateWithLifecycle()
 
@@ -163,7 +166,7 @@ fun JarvisScreen(refresh: Int, onChanged: () -> Unit) {
 
             if (running) {
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    OutlinedButton({ JarvisService.send(context, JarvisService.ACTION_GESTURES) }) { Text(if (gestures) "Couper la caméra" else "Commander par gestes") }
+                    OutlinedButton({ JarvisService.send(context, JarvisService.ACTION_GESTURES) }) { Text(if (eyes == EyesMode.ON) "Couper la caméra" else "Commander par gestes") }
                     OutlinedButton({ JarvisService.send(context, JarvisService.ACTION_STOP) }) { Text("Éteindre") }
                 }
             } else {
@@ -191,7 +194,8 @@ fun JarvisScreen(refresh: Int, onChanged: () -> Unit) {
             }
             Heading("Les gestes")
             Card {
-                Hint("Dis « Jarvis, active la caméra », puis tiens le geste une demi-seconde devant l'écran.")
+                GuardSwitch(settings, running)
+                Hint("Tiens chaque geste une demi-seconde devant l'écran. Pour arrêter : « Jarvis, arrête les gestes », ou « Jarvis, éteins la caméra » pour tout couper.")
                 GESTURES.forEach { Text(it) }
             }
             Hint("Ta voix et tes gestes sont analysés sur le téléphone. Avec une clé d'IA, tes demandes complexes, l'écran concerné et les photos demandées sont envoyés à Anthropic.")
@@ -208,7 +212,7 @@ private val EXAMPLES = listOf(
 )
 private val AI_EXAMPLES = listOf("qu'est-ce que tu vois ?", "quel temps fera-t-il demain à Lyon ?", "ouvre WhatsApp et résume mes derniers messages")
 private val GESTURES = listOf(
-    "☝️  Vidéo ou page suivante", "✋  Pause ou lecture", "✊  Retour", "👍  Volume + (ou « oui »)", "👎  Volume − (ou « non »)", "✌️  Jarvis t'écoute", "🤟  Écran d'accueil",
+    "☝️  Vidéo ou page suivante", "✋  Pause ou lecture", "✊  Retour", "👍  Volume + (ou « oui »)", "👎  Volume − (ou « non »)", "✌️  Active les gestes, puis Jarvis t'écoute", "🤟  Écran d'accueil",
 )
 
 @Composable
@@ -278,6 +282,21 @@ private fun KeyStep(settings: Settings, hasKey: Boolean, onChanged: () -> Unit) 
             Button({ if (key.startsWith("sk-ant-")) { settings.apiKey = key; key = ""; onChanged() } else error = true }, enabled = key.isNotBlank()) { Text("Enregistrer") }
         }
     }
+}
+
+@Composable
+private fun GuardSwitch(settings: Settings, running: Boolean) {
+    val context = LocalContext.current
+    var on by remember { mutableStateOf(settings.guardGesture) }
+    fun set(value: Boolean) { on = value; settings.guardGesture = value; if (running) JarvisService.send(context, JarvisService.ACTION_GUARD) }
+    Row(Modifier.fillMaxWidth().toggleable(on, role = Role.Switch, onValueChange = ::set), verticalAlignment = Alignment.CenterVertically) {
+        Text("Activer les gestes avec ✌️", Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
+        Switch(on, onCheckedChange = null)
+    }
+    Hint(
+        if (on) "Lève deux doigts, sans rien dire. Pour voir ce signe, la caméra avant reste ouverte tant que l'écran est allumé : le point vert d'Android est normal et la batterie baisse plus vite. Aucune image n'est gardée ni envoyée."
+        else "Dis « Jarvis, active la caméra » pour utiliser les gestes.",
+    )
 }
 
 @Composable

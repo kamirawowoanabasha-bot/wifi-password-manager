@@ -2,10 +2,13 @@ package com.jarvis.perso
 
 import android.Manifest
 import android.app.KeyguardManager
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
 import android.view.KeyEvent
@@ -18,6 +21,7 @@ import com.jarvis.perso.JarvisState.Phase
 import com.jarvis.perso.core.Command
 import com.jarvis.perso.core.CommandParser
 import com.jarvis.perso.core.Direction
+import com.jarvis.perso.core.EyesMode
 import com.jarvis.perso.core.Gesture
 import com.jarvis.perso.core.WakeWord
 import kotlinx.coroutines.CancellationException
@@ -43,6 +47,18 @@ class JarvisService : LifecycleService() {
     private var bubbleJob: Job? = null
     private var question: CompletableDeferred<Boolean>? = null
     private var armedUntil = 0L
+    private var lastHeard = 0L
+
+    /** L'utilisateur a demandé d'éteindre la caméra : on ne la rallume pas sans qu'il le demande. */
+    private var cameraRefused = false
+    private var cameraLentToTorch = false
+
+    /** Écran éteint, la caméra ne guette plus ✌️ : personne n'est devant. */
+    private val screen = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (JarvisState.eyes.value == EyesMode.GUARD) ui { setEyes(EyesMode.GUARD) }
+        }
+    }
     private val history = ArrayDeque<String>()
     private val fallback = FreeFallback()
 
@@ -52,7 +68,10 @@ class JarvisService : LifecycleService() {
         voice = Voice(this)
         brain = Brain({ settings.apiKey })
         actions = PhoneActions(this, ::confirm)
-        eyes = Eyes(this, this, ::onGesture)
+        eyes = newEyes(this, ::onGesture)
+        ContextCompat.registerReceiver(
+            this, screen, IntentFilter(Intent.ACTION_SCREEN_ON).apply { addAction(Intent.ACTION_SCREEN_OFF) }, ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
         ears = Ears(
             assets,
             onReady = { ui { if (JarvisState.phase.value == Phase.LOADING) { idle(); say("Je suis prêt. Dis Jarvis, puis ta demande.") } } },
@@ -73,13 +92,16 @@ class JarvisService : LifecycleService() {
             JarvisState.phase.value = Phase.LOADING
             settings.wasRunning = true
             if (micEnabled) ears.start()
+            guard()
         } else if (MainActivity.visible) {
             goForeground() // La caméra a pu être autorisée depuis le démarrage.
+            guard()
         }
         when (intent?.action) {
             ACTION_TEXT -> intent.getStringExtra(EXTRA_TEXT)?.takeIf { it.isNotBlank() }?.let(::handle)
             ACTION_LISTEN -> arm()
-            ACTION_GESTURES -> { cancelWork(); job = lifecycleScope.launch { toggleGestures(!eyes.watching) } }
+            ACTION_GESTURES -> { cancelWork(); job = lifecycleScope.launch { changeEyes(if (JarvisState.eyes.value == EyesMode.ON) EyesMode.OFF else EyesMode.ON) } }
+            ACTION_GUARD -> if (settings.guardGesture) { cameraRefused = false; guard() } else if (JarvisState.eyes.value == EyesMode.GUARD) ui { setEyes(EyesMode.OFF) }
         }
         return START_NOT_STICKY // Android interdit de rouvrir le micro sans action de l'utilisateur.
     }
@@ -87,7 +109,7 @@ class JarvisService : LifecycleService() {
     private fun goForeground(): Boolean = try {
         var types = ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
         if (allowed(Manifest.permission.CAMERA)) types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
-        ServiceCompat.startForeground(this, Notifications.ID, Notifications.ongoing(this, eyes.watching), types)
+        ServiceCompat.startForeground(this, Notifications.ID, Notifications.ongoing(this, JarvisState.eyes.value), types)
         true
     } catch (e: Exception) {
         Log.e("Jarvis", "Démarrage refusé", e)
@@ -102,6 +124,7 @@ class JarvisService : LifecycleService() {
     private fun onPartial(text: String) {
         val wake = WakeWord.find(text)
         if (wake == null && question == null && !armed()) return
+        lastHeard = SystemClock.elapsedRealtime()
         if (JarvisState.phase.value == Phase.WAITING) JarvisState.phase.value = Phase.LISTENING
         bubble("🎙 " + (wake?.ifBlank { "Je t'écoute…" } ?: text), 6_000)
     }
@@ -124,11 +147,11 @@ class JarvisService : LifecycleService() {
     }
 
     /** « Jarvis » tout seul : on attend la suite sans qu'il faille répéter son nom. */
-    private fun arm(quiet: Boolean = false) {
+    private fun arm(quiet: Boolean = false, message: String = "🎙 Je t'écoute…") {
         if (!quiet) { cancelWork(); voice.beep() }
         armedUntil = SystemClock.elapsedRealtime() + 8_000
         JarvisState.phase.value = Phase.LISTENING
-        bubble("🎙 Je t'écoute…", 8_000)
+        bubble(message, 8_000)
         lifecycleScope.launch { delay(8_100); if (!armed() && JarvisState.phase.value == Phase.LISTENING) idle() }
     }
 
@@ -170,7 +193,9 @@ class JarvisService : LifecycleService() {
         when (val command = CommandParser.parse(text)) {
             Command.Stop -> { bubble("D'accord", 1_500); return }
             Command.Sleep -> { say("À plus tard."); settings.wasRunning = false; shutDown(); return }
-            is Command.Gestures -> { toggleGestures(command.on); return }
+            is Command.Gestures -> { changeEyes(if (command.on) EyesMode.ON else if (settings.guardGesture) EyesMode.GUARD else EyesMode.OFF); return }
+            Command.CameraOff -> { changeEyes(EyesMode.OFF); return }
+            is Command.Torch -> { say(torch(command)); return }
             is Command.Look -> { say(look(command)); return }
             null -> say(think(text))
             else -> try {
@@ -217,33 +242,75 @@ class JarvisService : LifecycleService() {
         if (history.isNotEmpty()) append("\nDerniers échanges :\n").append(history.joinToString("\n"))
     }
 
-    private suspend fun toggleGestures(on: Boolean) {
-        if (on) {
-            if (!allowed(Manifest.permission.CAMERA)) { say("Je n'ai pas accès à la caméra. Autorise-la dans l'application Jarvis, puis relance-moi."); idle(); return }
-            try {
-                eyes.watchGestures()
-            } catch (e: CancellationException) { throw e } catch (e: Exception) {
-                Log.w("Jarvis", "Caméra indisponible", e)
-                say("Je n'arrive pas à ouvrir la caméra. Ouvre l'application Jarvis et réessaie."); idle(); return
-            }
-        } else eyes.stopGestures()
-        JarvisState.gesturesOn.value = eyes.watching
-        getSystemService(android.app.NotificationManager::class.java).notify(Notifications.ID, Notifications.ongoing(this, eyes.watching))
-        say(if (eyes.watching) "Je regarde tes gestes." else "Caméra éteinte.")
+    // --- Caméra et gestes ---
+
+    /** Se met à guetter ✌️, si l'utilisateur le veut et n'a pas éteint la caméra. */
+    private fun guard() {
+        if (settings.guardGesture && !cameraRefused && JarvisState.eyes.value == EyesMode.OFF && allowed(Manifest.permission.CAMERA)) ui { setEyes(EyesMode.GUARD) }
+    }
+
+    /** Renvoie faux si la caméra ne s'ouvre pas. */
+    private suspend fun setEyes(mode: EyesMode): Boolean {
+        var result = mode
+        try {
+            val open = mode == EyesMode.ON || mode == EyesMode.GUARD && getSystemService(PowerManager::class.java).isInteractive
+            if (open) eyes.watchGestures() else eyes.stopGestures()
+            eyes.guard = mode == EyesMode.GUARD
+        } catch (e: CancellationException) { throw e } catch (e: Exception) {
+            Log.w("Jarvis", "Caméra indisponible", e)
+            result = EyesMode.OFF
+        }
+        JarvisState.eyes.value = result
+        if (JarvisState.running.value) getSystemService(android.app.NotificationManager::class.java).notify(Notifications.ID, Notifications.ongoing(this, result))
+        return result == mode
+    }
+
+    /** Sur certains téléphones, la lampe ne s'allume pas tant qu'une caméra est ouverte : on la lui laisse. */
+    private suspend fun torch(command: Command.Torch): String = try {
+        actions.run(command).also { if (!command.on && cameraLentToTorch) { cameraLentToTorch = false; guard() } }
+    } catch (e: NotPossible) {
+        if (!command.on || JarvisState.eyes.value == EyesMode.OFF) throw e
+        setEyes(EyesMode.OFF)
+        cameraLentToTorch = true
+        delay(400)
+        actions.run(command)
+    }
+
+    /** Changement demandé par l'utilisateur, à la voix ou dans l'application : Jarvis répond. */
+    private suspend fun changeEyes(mode: EyesMode) {
+        cameraRefused = mode == EyesMode.OFF
+        say(
+            when {
+                mode != EyesMode.OFF && !allowed(Manifest.permission.CAMERA) -> "Je n'ai pas accès à la caméra. Autorise-la dans l'application Jarvis, puis relance-moi."
+                !setEyes(mode) -> "Je n'arrive pas à ouvrir la caméra. Ouvre l'application Jarvis et réessaie."
+                mode == EyesMode.ON -> "Je regarde tes gestes."
+                mode == EyesMode.GUARD -> "J'arrête les gestes. Lève deux doigts pour les reprendre."
+                settings.guardGesture -> "Caméra éteinte. Pour la rallumer, dis : Jarvis, active la caméra."
+                else -> "Caméra éteinte."
+            },
+        )
         idle()
     }
 
-    // --- Gestes ---
 
     private fun onGesture(gesture: Gesture) {
         val pending = question
+        if (JarvisState.eyes.value == EyesMode.GUARD) {
+            if (gesture == Gesture.VICTORY) ui {
+                if (setEyes(EyesMode.ON) && pending == null && JarvisState.phase.value != Phase.LOADING) arm(message = "✌️ Gestes activés. Je t'écoute…")
+            }
+            return // Tant qu'on guette, une main devant l'écran ne doit rien déclencher d'autre.
+        }
         if (pending != null) {
             if (gesture == Gesture.THUMB_UP) pending.complete(true)
             if (gesture == Gesture.THUMB_DOWN) pending.complete(false)
             return
         }
-        if (gesture == Gesture.VICTORY) { arm(); return }
-        if (JarvisState.phase.value != Phase.WAITING) return
+        if (gesture == Gesture.VICTORY) { if (!armed()) arm(); return }
+        // Juste après ✌️, Jarvis écoute, mais un geste doit marcher tout de suite si personne ne parle.
+        val silent = armed() && SystemClock.elapsedRealtime() - lastHeard > 1_500
+        if (JarvisState.phase.value != Phase.WAITING && !silent) return
+        if (silent) { armedUntil = 0; idle() }
         lifecycleScope.launch {
             try {
                 when (gesture) {
@@ -282,7 +349,7 @@ class JarvisService : LifecycleService() {
 
     private suspend fun confirm(text: String): Boolean {
         JarvisState.answer.value = text
-        bubble("❓ $text\n(oui / non, ou 👍 / 👎)")
+        bubble("❓ $text\n(oui / non${if (JarvisState.eyes.value == EyesMode.ON) ", ou 👍 / 👎" else ""})")
         val answer = CompletableDeferred<Boolean>()
         speakMuted(text)
         question = answer
@@ -315,19 +382,20 @@ class JarvisService : LifecycleService() {
         cancelWork()
         bubble(null)
         JarvisState.running.value = false
-        JarvisState.gesturesOn.value = false
+        JarvisState.eyes.value = EyesMode.OFF
         JarvisState.phase.value = Phase.OFF
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
 
     override fun onDestroy() {
+        unregisterReceiver(screen)
         ears.stop()
         eyes.release()
         voice.release()
         PhoneControlService.instance?.hideBubble()
         JarvisState.running.value = false
-        JarvisState.gesturesOn.value = false
+        JarvisState.eyes.value = EyesMode.OFF
         JarvisState.phase.value = Phase.OFF
         super.onDestroy()
     }
@@ -337,10 +405,12 @@ class JarvisService : LifecycleService() {
         const val ACTION_TEXT = "text"
         const val ACTION_LISTEN = "listen"
         const val ACTION_GESTURES = "gestures"
+        const val ACTION_GUARD = "guard"
         const val EXTRA_TEXT = "text"
 
         /** Coupé dans les tests : le moteur vocal n'existe que pour Android. */
         @VisibleForTesting var micEnabled = true
+        @VisibleForTesting var newEyes: (JarvisService, (Gesture) -> Unit) -> Eyes = { service, onGesture -> CameraEyes(service, service, onGesture) }
 
         fun send(context: Context, action: String? = null, text: String? = null) {
             val intent = Intent(context, JarvisService::class.java).setAction(action).putExtra(EXTRA_TEXT, text)

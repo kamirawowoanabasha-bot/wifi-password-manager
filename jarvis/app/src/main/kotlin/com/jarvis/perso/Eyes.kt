@@ -22,8 +22,12 @@ import com.google.mediapipe.tasks.vision.gesturerecognizer.GestureRecognizer
 import com.google.mediapipe.tasks.vision.gesturerecognizer.GestureRecognizerResult
 import com.jarvis.perso.core.Gesture
 import com.jarvis.perso.core.GestureFilter
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -31,13 +35,32 @@ import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
 /** Les yeux de Jarvis : gestes de la main (sur le téléphone) et photo à la demande (pour l'IA). */
-class Eyes(private val context: Context, private val owner: LifecycleOwner, private val onGesture: (Gesture) -> Unit) {
+interface Eyes {
+    /** Vrai quand on ne fait que guetter ✌️ : moins d'images analysées, pour ménager la batterie. */
+    var guard: Boolean
+
+    suspend fun watchGestures()
+    suspend fun stopGestures()
+
+    /** Prend une photo et la renvoie en JPEG. Les gestes reprennent ensuite s'ils étaient actifs. */
+    suspend fun photo(front: Boolean): ByteArray
+    fun release()
+}
+
+class CameraEyes(private val context: Context, private val owner: LifecycleOwner, private val onGesture: (Gesture) -> Unit) : Eyes {
+    /** Une seule opération à la fois : une photo ne doit pas rallumer une caméra qu'on vient d'éteindre. */
+    private val lock = Mutex()
+    @Volatile override var guard = false
     private var analysis: ImageAnalysis? = null
     private var recognizer: GestureRecognizer? = null
     private var worker: ExecutorService? = null
-    val watching get() = analysis != null
+    private val watching get() = analysis != null
 
-    suspend fun watchGestures() {
+    override suspend fun watchGestures() = lock.withLock { open() }
+
+    override suspend fun stopGestures() = lock.withLock { close() }
+
+    private suspend fun open() {
         if (watching) return
         val provider = ProcessCameraProvider.awaitInstance(context)
         val filter = GestureFilter()
@@ -58,7 +81,7 @@ class Eyes(private val context: Context, private val owner: LifecycleOwner, priv
         useCase.setAnalyzer(executor) { frame ->
             frame.use {
                 val now = SystemClock.elapsedRealtime()
-                if (now - last < FRAME_GAP_MS) return@use // Environ 8 images par seconde suffisent et ménagent la batterie.
+                if (now - last < if (guard) GUARD_GAP_MS else FRAME_GAP_MS) return@use
                 last = now
                 val result = runCatching {
                     gestures.recognizeForVideo(
@@ -99,25 +122,24 @@ class Eyes(private val context: Context, private val owner: LifecycleOwner, priv
         return gesture to top.score()
     }
 
-    suspend fun stopGestures() {
-        val useCase = analysis ?: return
-        analysis = null
+    /** Va toujours au bout, même si la demande est annulée : « éteinte » doit vouloir dire éteinte. */
+    private suspend fun close() = withContext(NonCancellable) {
+        val useCase = analysis ?: return@withContext
         useCase.clearAnalyzer()
         ProcessCameraProvider.awaitInstance(context).unbind(useCase)
         release()
     }
 
-    /** Prend une photo et la renvoie en JPEG. Les gestes reprennent ensuite s'ils étaient actifs. */
-    suspend fun photo(front: Boolean): ByteArray {
+    override suspend fun photo(front: Boolean): ByteArray = lock.withLock {
         val resume = watching
-        stopGestures()
+        close()
         val provider = ProcessCameraProvider.awaitInstance(context)
         val capture = ImageCapture.Builder().setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY).build()
         try {
             provider.unbindAll()
             provider.bindToLifecycle(owner, if (front) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA, capture)
             delay(900) // Laisse à la caméra le temps de régler la lumière et la netteté.
-            return suspendCancellableCoroutine { continuation ->
+            suspendCancellableCoroutine { continuation ->
                 capture.takePicture(ContextCompat.getMainExecutor(context), object : ImageCapture.OnImageCapturedCallback() {
                     override fun onCaptureSuccess(image: ImageProxy) {
                         val jpeg = runCatching { image.use { toJpeg(it.toBitmap(), it.imageInfo.rotationDegrees) } }
@@ -128,11 +150,11 @@ class Eyes(private val context: Context, private val owner: LifecycleOwner, priv
             }
         } finally {
             provider.unbind(capture)
-            if (resume) runCatching { watchGestures() }
+            if (resume) withContext(NonCancellable) { runCatching { open() }.onFailure { Log.w("Jarvis", "Gestes non repris", it) } }
         }
     }
 
-    fun release() {
+    override fun release() {
         val gestures = recognizer
         val executor = worker
         recognizer = null
@@ -144,7 +166,8 @@ class Eyes(private val context: Context, private val owner: LifecycleOwner, priv
     }
 
     companion object {
-        private const val FRAME_GAP_MS = 125L
+        private const val FRAME_GAP_MS = 125L // Environ 8 images par seconde suffisent.
+        private const val GUARD_GAP_MS = 300L
 
         /** Réduit l'image : assez précise pour l'IA, sans gaspiller de données. */
         fun toJpeg(bitmap: Bitmap, rotation: Int = 0, longEdge: Int = 1280): ByteArray {

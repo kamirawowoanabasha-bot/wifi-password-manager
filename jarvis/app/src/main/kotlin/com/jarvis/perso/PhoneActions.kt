@@ -84,8 +84,8 @@ class PhoneActions(private val context: Context, private val confirm: suspend (S
             Command.HangUp -> hangUp()
             Command.Greeting -> "Oui, je suis là. Qu'est-ce que je peux faire pour toi ?"
             Command.Help -> "Tu peux me dire par exemple : ouvre YouTube, appelle Maman, envoie un message WhatsApp à Karim, mets un réveil à sept heures, " +
-                "monte le volume, lis mes notifications, descends la page, clique sur un bouton, ou active la caméra pour me commander par gestes."
-            is Command.Gestures, is Command.Look, Command.Stop, Command.Sleep -> error("Géré par JarvisService")
+                "monte le volume, lis mes notifications, descends la page, clique sur un bouton, ou lève deux doigts pour me commander par gestes."
+            is Command.Gestures, Command.CameraOff, is Command.Look, Command.Stop, Command.Sleep -> error("Géré par JarvisService")
         }
     }
 

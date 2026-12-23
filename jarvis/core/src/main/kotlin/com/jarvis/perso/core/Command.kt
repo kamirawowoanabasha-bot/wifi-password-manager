@@ -24,6 +24,7 @@ sealed interface Command {
     data class Click(val label: String) : Command
     data class TypeText(val text: String) : Command
     data class Gestures(val on: Boolean) : Command
+    data object CameraOff : Command
     data class Look(val question: String, val front: Boolean) : Command
     data class OpenSettings(val page: SettingsPage) : Command
     data object Time : Command

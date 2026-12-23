@@ -52,6 +52,9 @@ object Safety {
         packageName != null && SENSITIVE_PACKAGE.containsMatchIn(packageName.lowercase())
 }
 
+/** Ce que regarde la caméra : rien (éteinte), seulement ✌️ (elle guette), ou tous les gestes. */
+enum class EyesMode { OFF, GUARD, ON }
+
 enum class Gesture { OPEN_PALM, FIST, POINT_UP, THUMB_UP, THUMB_DOWN, VICTORY, LOVE }
 
 /** Ne déclenche un geste que s'il est tenu, puis attend avant de le répéter. */

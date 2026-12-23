@@ -6,6 +6,7 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import com.jarvis.perso.core.EyesMode
 import kotlinx.coroutines.flow.MutableStateFlow
 
 /** Ce que l'écran de l'application affiche. */
@@ -15,7 +16,7 @@ object JarvisState {
     val running = MutableStateFlow(false)
     val phase = MutableStateFlow(Phase.OFF)
     val controlEnabled = MutableStateFlow(false)
-    val gesturesOn = MutableStateFlow(false)
+    val eyes = MutableStateFlow(EyesMode.OFF)
     val heard = MutableStateFlow("")
     val answer = MutableStateFlow("")
 }
@@ -31,7 +32,7 @@ object Notifications {
         PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
     )
 
-    fun ongoing(context: Context, gestures: Boolean): Notification {
+    fun ongoing(context: Context, eyes: EyesMode): Notification {
         context.getSystemService(NotificationManager::class.java)
             .createNotificationChannel(NotificationChannel(CHANNEL, "Jarvis à l'écoute", NotificationManager.IMPORTANCE_LOW))
         val stop = PendingIntent.getService(
@@ -39,7 +40,13 @@ object Notifications {
         )
         return Notification.Builder(context, CHANNEL)
             .setSmallIcon(R.drawable.ic_status)
-            .setContentTitle(if (gestures) "Jarvis écoute et regarde tes gestes" else "Jarvis t'écoute")
+            .setContentTitle(
+                when (eyes) {
+                    EyesMode.OFF -> "Jarvis t'écoute"
+                    EyesMode.GUARD -> "Jarvis t'écoute et guette ✌️"
+                    EyesMode.ON -> "Jarvis écoute et regarde tes gestes"
+                },
+            )
             .setContentText("Dis « Jarvis » suivi de ta demande")
             .setContentIntent(open(context, false))
             .addAction(Notification.Action.Builder(null, "Arrêter Jarvis", stop).build())
