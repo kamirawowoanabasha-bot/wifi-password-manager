@@ -213,7 +213,7 @@ fun JarvisScreen(refresh: Int, onChanged: () -> Unit) {
             Heading("Les gestes")
             Card {
                 GuardSwitch(settings, running)
-                Hint("Tiens chaque geste une demi-seconde devant l'écran. Pour arrêter : « Jarvis, arrête les gestes », ou « Jarvis, éteins la caméra » pour tout couper.")
+                Hint("Montre ta main entière et garde-la immobile une demi-seconde. Pour ✋, tourne la paume vers l'écran. Si un geste ne passe pas, regarde en haut de cette page : Jarvis écrit ce que voit la caméra. Pour arrêter : « Jarvis, arrête les gestes », ou « Jarvis, éteins la caméra » pour tout couper.")
                 GESTURES.forEach { Text(it) }
             }
             Hint("Ta voix et tes gestes sont analysés sur le téléphone. Avec une clé d'IA, ce que Jarvis ne comprend pas seul est envoyé à ${if (settings.usesClaude) "Anthropic" else "Google"} : la demande (et son enregistrement pour Google), l'écran concerné et les photos demandées.")

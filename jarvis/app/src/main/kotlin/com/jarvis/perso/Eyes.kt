@@ -16,12 +16,15 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleOwner
 import com.google.mediapipe.framework.image.BitmapImageBuilder
 import com.google.mediapipe.tasks.core.BaseOptions
-import com.google.mediapipe.tasks.vision.core.ImageProcessingOptions
 import com.google.mediapipe.tasks.vision.core.RunningMode
 import com.google.mediapipe.tasks.vision.gesturerecognizer.GestureRecognizer
 import com.google.mediapipe.tasks.vision.gesturerecognizer.GestureRecognizerResult
 import com.jarvis.perso.core.Gesture
 import com.jarvis.perso.core.GestureFilter
+import com.jarvis.perso.core.Hand
+import com.jarvis.perso.core.HandWatcher
+import com.jarvis.perso.core.Sight
+import com.jarvis.perso.core.View
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -29,7 +32,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
-import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -61,8 +63,7 @@ class CameraEyes(
     private val lock = Mutex()
     @Volatile override var guard = false
     private var analysis: ImageAnalysis? = null
-    private var recognizer: GestureRecognizer? = null
-    private var worker: ExecutorService? = null
+    private var watch: Watch? = null
     private val watching get() = analysis != null
 
     override suspend fun watchGestures() = lock.withLock { open() }
@@ -72,79 +73,95 @@ class CameraEyes(
     private suspend fun open() {
         if (watching) return
         val provider = ProcessCameraProvider.awaitInstance(context)
-        val filter = GestureFilter()
-        val executor = Executors.newSingleThreadExecutor()
-        val gestures = GestureRecognizer.createFromOptions(
-            context,
-            GestureRecognizer.GestureRecognizerOptions.builder()
-                .setBaseOptions(BaseOptions.builder().setModelAssetPath("models/gesture_recognizer.task").build())
-                .setRunningMode(RunningMode.VIDEO)
-                .setNumHands(1)
-                .build(),
-        )
         val useCase = ImageAnalysis.Builder()
             .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888)
+            .setOutputImageRotationEnabled(true)
             .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
             .build()
-        var last = 0L
-        useCase.setAnalyzer(executor) { frame ->
-            frame.use {
-                val now = SystemClock.elapsedRealtime()
-                val volume = filter.holding == Gesture.THUMB_UP || filter.holding == Gesture.THUMB_DOWN
-                if (now - last < if (guard) GUARD_GAP_MS else if (volume) VOLUME_GAP_MS else FRAME_GAP_MS) return@use
-                last = now
-                val result = runCatching {
-                    gestures.recognizeForVideo(
-                        BitmapImageBuilder(it.toBitmap()).build(),
-                        ImageProcessingOptions.builder().setRotationDegrees(it.imageInfo.rotationDegrees).build(),
-                        now,
-                    )
-                }.onFailure { e -> Log.w("Jarvis", "Geste non analysé", e) }.getOrNull()
-                val (gesture, score) = read(result)
-                if (MainActivity.visible) JarvisState.seen.value = describe(result, gesture)
-                val fired = filter.update(gesture, score, now)
-                val held = filter.holding
-                if (fired != null || held != null) ContextCompat.getMainExecutor(context).execute { fired?.let(onGesture); held?.let(onHold) }
-            }
-        }
+        val eyes = Watch(useCase)
         try {
             provider.unbindAll()
             provider.bindToLifecycle(owner, CameraSelector.DEFAULT_FRONT_CAMERA, useCase)
         } catch (e: Exception) {
-            gestures.close()
-            executor.shutdown()
+            eyes.stop()
             throw e
         }
         analysis = useCase
-        recognizer = gestures
-        worker = executor
+        watch = eyes
     }
 
-    private fun describe(result: GestureRecognizerResult?, gesture: Gesture?): String = when {
-        gesture != null -> "La caméra voit ${gesture.sign}"
-        result?.gestures().isNullOrEmpty() -> "La caméra ne voit pas de main"
-        else -> "La caméra voit une main, mais pas un geste connu"
-    }
+    /** Lit les images une par une, tant que la caméra est ouverte. */
+    private inner class Watch(private val useCase: ImageAnalysis) {
+        private val recognizer = GestureRecognizer.createFromOptions(
+            context,
+            GestureRecognizer.GestureRecognizerOptions.builder()
+                .setBaseOptions(BaseOptions.builder().setModelAssetPath("models/gesture_recognizer.task").build())
+                .setRunningMode(RunningMode.VIDEO)
+                .setNumHands(2) // Une main posée ne doit pas cacher celle qui fait le geste.
+                // Seuils plus bas que d'origine (0,5), pour trouver aussi une main lointaine, un poing ou une main dans la pénombre.
+                .setMinHandDetectionConfidence(0.15f).setMinHandPresenceConfidence(0.3f).setMinTrackingConfidence(0.3f)
+                .build(),
+        )
+        private val worker = Executors.newSingleThreadExecutor()
+        private val posture = Posture(context) { useCase.targetRotation = it }
+        private val watcher = HandWatcher()
+        private val filter = GestureFilter()
+        private var last = 0L
+        private var handSeen = false
 
-    private fun read(result: GestureRecognizerResult?): Pair<Gesture?, Float> {
-        val top = result?.gestures()?.firstOrNull()?.firstOrNull() ?: return null to 0f
-        val gesture = when (top.categoryName()) {
-            "Open_Palm" -> Gesture.OPEN_PALM
-            "Closed_Fist" -> Gesture.FIST
-            "Pointing_Up" -> Gesture.POINT_UP
-            "Thumb_Up" -> Gesture.THUMB_UP
-            "Thumb_Down" -> Gesture.THUMB_DOWN
-            "Victory" -> Gesture.VICTORY
-            "ILoveYou" -> Gesture.LOVE
-            else -> null
+        init {
+            useCase.setAnalyzer(worker) { frame -> frame.use(::look) }
         }
-        return gesture to top.score()
+
+        private fun look(frame: ImageProxy) {
+            val now = SystemClock.elapsedRealtime()
+            if (now - last < if (handSeen) HAND_GAP_MS else if (guard) GUARD_GAP_MS else FRAME_GAP_MS) return
+            last = now
+            val sight = try {
+                val whole = frame.toBitmap()
+                val view = if (watcher.closer) View.center(whole.width, whole.height) else View.whole(whole.width, whole.height)
+                val hands = hands(recognizer.recognizeForVideo(BitmapImageBuilder(prepare(whole, view)).build(), now), view)
+                handSeen = hands.isNotEmpty()
+                watcher.look(hands, view, maxOf(whole.width, whole.height), now, posture.quarters)
+            } catch (e: Exception) {
+                Log.w("Jarvis", "Image non analysée", e)
+                Sight(null)
+            }
+            if (MainActivity.visible) JarvisState.seen.value = sight.advice.ifEmpty { sight.gesture?.let { "Je vois ${it.sign}" }.orEmpty() }
+            val fired = filter.update(sight, now)
+            val held = filter.holding
+            if (fired != null || held != null) ContextCompat.getMainExecutor(context).execute { fired?.let(onGesture); held?.let(onHold) }
+        }
+
+        /** L'image entière est réduite de moitié : moyenner les points efface le grain de la pénombre, et la main reste bien assez grande. */
+        private fun prepare(whole: Bitmap, view: View): Bitmap =
+            if (view.width < whole.width || view.height < whole.height) Bitmap.createBitmap(whole, view.left, view.top, view.width, view.height)
+            else Bitmap.createScaledBitmap(whole, whole.width / 2, whole.height / 2, true)
+
+        /** Les points sont donnés de 0 à 1 dans la partie analysée : on les remet en pixels de l'image entière. */
+        private fun hands(result: GestureRecognizerResult, view: View): List<Hand> = result.landmarks().mapIndexed { i, points ->
+            val numbers = FloatArray(Hand.POINTS * 3)
+            points.forEachIndexed { n, point ->
+                numbers[n * 3] = view.left + point.x() * view.width
+                numbers[n * 3 + 1] = view.top + point.y() * view.height
+                numbers[n * 3 + 2] = point.z() * view.width
+            }
+            Hand(numbers, left = result.handedness()[i].first().categoryName() == "Left")
+        }
+
+        fun stop() {
+            useCase.clearAnalyzer()
+            posture.stop()
+            // Fermeture dans le fil d'analyse, une fois la dernière image traitée.
+            worker.execute { recognizer.close(); JarvisState.seen.value = "" }
+            worker.shutdown()
+            JarvisState.seen.value = ""
+        }
     }
 
     /** Va toujours au bout, même si la demande est annulée : « éteinte » doit vouloir dire éteinte. */
     private suspend fun close() = withContext(NonCancellable) {
         val useCase = analysis ?: return@withContext
-        useCase.clearAnalyzer()
         ProcessCameraProvider.awaitInstance(context).unbind(useCase)
         release()
     }
@@ -174,21 +191,15 @@ class CameraEyes(
     }
 
     override fun release() {
-        val gestures = recognizer
-        val executor = worker
-        recognizer = null
-        worker = null
+        watch?.stop()
+        watch = null
         analysis = null
-        // Fermeture dans le fil d'analyse, une fois la dernière image traitée.
-        executor?.execute { gestures?.close(); JarvisState.seen.value = "" }
-        executor?.shutdown()
-        JarvisState.seen.value = ""
     }
 
     companion object {
-        private const val FRAME_GAP_MS = 125L // Environ 8 images par seconde suffisent.
-        private const val GUARD_GAP_MS = 300L
-        private const val VOLUME_GAP_MS = 60L // Plus souvent, pour arrêter le son dès que la main se baisse.
+        private const val FRAME_GAP_MS = 95L // Aucune main : environ 10 images par seconde suffisent pour la voir arriver.
+        private const val HAND_GAP_MS = 60L // Une main est là : plus d'images, pour réagir vite et arrêter le son dès qu'elle se baisse.
+        private const val GUARD_GAP_MS = 195L
 
         /** Réduit l'image : assez précise pour l'IA, sans gaspiller de données. */
         fun toJpeg(bitmap: Bitmap, rotation: Int = 0, longEdge: Int = 1280): ByteArray {
