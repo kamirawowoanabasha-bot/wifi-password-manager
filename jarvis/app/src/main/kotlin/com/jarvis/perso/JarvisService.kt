@@ -27,6 +27,7 @@ import com.jarvis.perso.core.Echo
 import com.jarvis.perso.core.EyesMode
 import com.jarvis.perso.core.Gesture
 import com.jarvis.perso.core.Hearing
+import com.jarvis.perso.core.NameLearner
 import com.jarvis.perso.core.Step
 import com.jarvis.perso.core.WakeWord
 import com.jarvis.perso.core.normalize
@@ -88,6 +89,9 @@ class JarvisService : LifecycleService() {
     /** Il vient de répondre : un ordre clair est encore pour lui. */
     private val following = Turn()
 
+    private val learner = NameLearner()
+    private var lessonJob: Job? = null
+
     /** La demande en cours a été écrite : il répond sans parler. */
     private var written = false
 
@@ -113,7 +117,7 @@ class JarvisService : LifecycleService() {
             if (JarvisState.eyes.value == EyesMode.GUARD) ui { setEyes(EyesMode.GUARD) }
         }
     }
-    private val onSetting = SharedPreferences.OnSharedPreferenceChangeListener { _, _ -> ears.far = settings.hearFar }
+    private val onSetting = SharedPreferences.OnSharedPreferenceChangeListener { _, _ -> obeySettings() }
     private val fallback = FreeFallback()
 
     override fun onCreate() {
@@ -135,7 +139,7 @@ class JarvisService : LifecycleService() {
         )
         ears = Ears(
             assets,
-            onReady = { ui { if (JarvisState.phase.value == Phase.LOADING) { idle(); greet() } } },
+            onReady = { ui { if (JarvisState.phase.value == Phase.LOADING) { idle(); if (JarvisState.lesson.value == null) greet() } } },
             onPartial = { text -> ui { onPartial(text) } },
             onPhrase = { text, audio -> ui { onPhrase(text, audio) } },
             onCut = { cut -> ui { onCut(cut) } },
@@ -143,10 +147,12 @@ class JarvisService : LifecycleService() {
             clearest = ::clearest,
             onError = { ui { JarvisState.answer.value = "Le micro ne répond pas. Ferme les applications qui l'utilisent, puis relance Jarvis."; shutDown() } },
         )
-        ears.far = settings.hearFar
+        obeySettings()
         settings.watch(onSetting)
         watchScreen()
     }
+
+    private fun obeySettings() { ears.far = settings.hearFar; WakeWord.learned = settings.heardNames }
 
     private fun ui(block: suspend () -> Unit) { lifecycleScope.launch { block() } }
 
@@ -176,6 +182,8 @@ class JarvisService : LifecycleService() {
             ACTION_GESTURES -> ui { tell(changeEyes(if (JarvisState.eyes.value == EyesMode.ON) EyesMode.OFF else EyesMode.ON)) }
             ACTION_GUARD -> if (settings.guardGesture) { cameraRefused = false; guard() } else if (JarvisState.eyes.value == EyesMode.GUARD) ui { setEyes(EyesMode.OFF) }
             ACTION_REMIND -> remind(text)
+            ACTION_LESSON -> teach()
+            ACTION_LESSON_OVER -> endLesson()
             ACTION_SAMPLE -> { cancelWork(); job = lifecycleScope.launch { JarvisState.phase.value = Phase.SPEAKING; speak(text); idle() } }
         }
         return START_NOT_STICKY // Android interdit de rouvrir le micro sans action de l'utilisateur.
@@ -227,6 +235,7 @@ class JarvisService : LifecycleService() {
     }
 
     @VisibleForTesting internal fun onPartial(text: String) {
+        if (JarvisState.lesson.value?.phrase != null) return
         armed.word()
         following.word()
         val wake = WakeWord.find(text)
@@ -237,6 +246,7 @@ class JarvisService : LifecycleService() {
     }
 
     @VisibleForTesting internal fun onPhrase(text: String, audio: FloatArray) {
+        if (JarvisState.lesson.value?.phrase != null) { recite(text); return }
         val wake = WakeWord.find(text)
         val expected = armed.open
         val followUp = following.open
@@ -250,13 +260,52 @@ class JarvisService : LifecycleService() {
         when {
             talk.active -> Unit // L'oreille du téléphone ne sert alors qu'à lui couper la parole.
             wake != null && wake.isBlank() -> arm()
-            wake != null -> handle(wake, audio)
-            expected -> handle(text, audio)
+            wake != null -> { handle(wake, audio); learnFrom(wake) }
+            expected -> { handle(text, audio); learnFrom(text) }
             // Personne n'a dit « Jarvis » : seulement un ordre sans ambiguïté, pour ne pas obéir à la télé.
             followUp && !Echo.repeats(text, JarvisState.answer.value) && CommandParser.plan(text).all { it.command != null } -> handle(text, audio)
-            else -> if (JarvisState.phase.value == Phase.LISTENING) idle()
+            else -> { learner.ignored(text, SystemClock.elapsedRealtime()); if (JarvisState.phase.value == Phase.LISTENING) idle() }
         }
     }
+
+    // --- Apprendre la voix de l'utilisateur ---
+
+    /** Il a dû se répéter : la première fois, son « Jarvis » avait été mal écrit. On s'en souviendra. */
+    private fun learnFrom(order: String) {
+        val name = learner.understood(order, SystemClock.elapsedRealtime()) ?: return
+        learn(name)
+        Chat.add(Chat.Who.STEP, "J'avais entendu « $name » au lieu de « Jarvis » : la prochaine fois, je saurai que c'est moi")
+    }
+
+    private fun learn(name: String) { settings.heardNames = (settings.heardNames + name).toList().takeLast(MAX_NAMES).toSet() }
+
+    /** Quelques phrases à lire, sans rien exécuter. */
+    private fun teach() {
+        cancelWork()
+        if (JarvisState.phase.value != Phase.LOADING) idle()
+        JarvisState.lesson.value = Lesson()
+        waitForReader()
+    }
+
+    private fun recite(text: String) {
+        val lesson = JarvisState.lesson.value ?: return
+        val next = lesson.copy(step = lesson.step + 1, misses = 0, heard = null)
+        JarvisState.lesson.value = when (val heard = NameLearner.lesson(lesson.phrase ?: return, text)) {
+            NameLearner.Heard.Well -> next.copy(recognized = lesson.recognized + 1)
+            is NameLearner.Heard.Learned -> { learn(heard.name); next.copy(learned = lesson.learned + heard.name) }
+            // Au troisième essai, on passe à la suite.
+            NameLearner.Heard.Badly -> if (lesson.misses == 2) next else lesson.copy(misses = lesson.misses + 1, heard = text)
+        }
+        if (JarvisState.lesson.value?.misses == 0) chime(Chime.Kind.DONE)
+        if (JarvisState.lesson.value?.phrase == null) lessonJob?.cancel() else waitForReader()
+    }
+
+    private fun waitForReader() {
+        lessonJob?.cancel()
+        lessonJob = lifecycleScope.launch { delay(READER_MS); endLesson() }
+    }
+
+    private fun endLesson() { lessonJob?.cancel(); JarvisState.lesson.value = null }
 
     /** « Jarvis » ou « stop » pendant qu'il parle. */
     @VisibleForTesting internal fun onCut(cut: Echo.Cut) {
@@ -806,6 +855,7 @@ class JarvisService : LifecycleService() {
 
     private fun shutDown() {
         cancelWork()
+        endLesson()
         bubble(null)
         focus.release()
         JarvisState.running.value = false
@@ -823,6 +873,7 @@ class JarvisService : LifecycleService() {
         voice.release()
         focus.release()
         PhoneControlService.instance?.run { hideBubble(); glow(false) }
+        JarvisState.lesson.value = null
         JarvisState.running.value = false
         JarvisState.eyes.value = EyesMode.OFF
         JarvisState.phase.value = Phase.OFF
@@ -839,6 +890,8 @@ class JarvisService : LifecycleService() {
         const val ACTION_YES = "yes"
         const val ACTION_NO = "no"
         const val ACTION_REMIND = "remind"
+        const val ACTION_LESSON = "lesson"
+        const val ACTION_LESSON_OVER = "lessonOver"
         /** Fait entendre la voix choisie. */
         const val ACTION_SAMPLE = "sample"
         const val ACTION_LISTEN = "listen"
@@ -854,6 +907,9 @@ class JarvisService : LifecycleService() {
             { service, onGesture, onHold -> CameraEyes(service, service, onGesture, onHold) }
 
         private const val FOLLOW_MS = 6_000L
+        /** Personne ne lit plus : l'entraînement s'arrête, pour que Jarvis réponde de nouveau. */
+        private const val READER_MS = 60_000L
+        private const val MAX_NAMES = 20
 
         /** Une ou deux images ratées ne coupent pas le mouvement ; au-delà, la main est baissée. */
         private const val HOLD_MS = 200L

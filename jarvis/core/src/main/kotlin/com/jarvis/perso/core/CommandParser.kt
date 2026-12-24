@@ -7,36 +7,43 @@ object CommandParser {
     private val POLITE_END = Regex("(?: (?:s il te plait|s il vous plait|stp|merci|jarvis|jarvi|jarvie))+$")
 
     /** Pour chaque verbe d'ordre, les formes que l'on dit ou que la transcription écrit à sa place. */
-    private val INFINITIVES = mapOf(
-        "ouvrir" to "ouvre", "lancer" to "lance", "mettre" to "mets", "envoyer" to "envoie", "appeler" to "appelle", "cliquer" to "clique", "appuyer" to "appuie",
-        "chercher" to "cherche", "rechercher" to "recherche", "ecrire" to "ecris", "lire" to "lis", "allumer" to "allume", "eteindre" to "eteins", "aller" to "va",
-        "repondre" to "reponds", "activer" to "active", "desactiver" to "desactive", "baisser" to "baisse", "monter" to "monte", "remonter" to "remonte",
-        "augmenter" to "augmente", "diminuer" to "diminue", "descendre" to "descends", "regarder" to "regarde", "prendre" to "prends", "scroller" to "scrolle",
-        "passer" to "passe", "retourner" to "retourne", "revenir" to "reviens", "fermer" to "ferme", "couper" to "coupe", "jouer" to "joue", "montrer" to "montre",
-        "afficher" to "affiche", "verrouiller" to "verrouille", "raccrocher" to "raccroche", "decrocher" to "decroche", "arreter" to "arrete", "faire" to "fais",
-        "swiper" to "swipe", "quitter" to "quitte", "reprendre" to "reprends", "ecouter" to "ecoute", "supprimer" to "supprime", "ajouter" to "ajoute", "valider" to "valide",
+    /** Verbes en « -er » qui peuvent commencer un ordre, même au milieu d'une phrase. */
+    private val STARTERS = words(
+        "lance envoie appelle clique appuie cherche recherche allume active desactive baisse monte remonte augmente diminue regarde scrolle passe retourne ferme coupe joue montre affiche " +
+            "verrouille raccroche decroche arrete swipe quitte ecoute supprime ajoute valide",
     )
-    private val SCROLL_FORMS = listOf("scroll", "scrolls", "scrol", "scrole", "scroles", "scrolles", "scrollez", "sroll", "skroll", "skrol", "scrool", "scrollait", "scrolla", "swroll", "srolle", "scoll", "scrolling")
-    /** « Réveillez-moi », « amenez-moi » : la petite oreille vouvoie souvent. */
-    private val POLITE_FORMS = mapOf(
-        "reveillez" to "reveille", "rappelez" to "rappelle", "emmenez" to "emmene", "amenez" to "amene", "raccrochez" to "raccroche", "decrochez" to "decroche", "verrouillez" to "verrouille",
-        "retenez" to "retiens", "arretez" to "arrete", "regardez" to "regarde", "faites" to "fais", "remettez" to "remets", "augmentez" to "augmente", "diminuez" to "diminue",
-        "remontez" to "remonte", "revenez" to "reviens", "validez" to "valide", "affichez" to "affiche", "montrez" to "montre", "desactivez" to "desactive", "ecrivez" to "ecris",
-        "raccrochait" to "raccroche", "raccroches" to "raccroche", "decroches" to "decroche", "decrochait" to "decroche",
+    /** Ceux-ci ne coupent pas une phrase en deux. */
+    private val OTHER_VERBS = words(
+        "reveille rappelle emmene amene donne annule efface enleve oublie note memorise relance continue recommence termine refuse accepte bloque navigue trouve tape defile demarre hausse compose guide selectionne",
     )
-    private val OTHER_FORMS = mapOf(
-        "ouvres" to "ouvre", "ouvrez" to "ouvre", "ouvrit" to "ouvre", "ouvrira" to "ouvre", "ouvrirait" to "ouvre", "lances" to "lance", "lancez" to "lance",
-        "met" to "mets", "mettez" to "mets", "mais" to "mets", "envoies" to "envoie", "envoi" to "envoie", "envoyez" to "envoie", "appelles" to "appelle", "appelez" to "appelle",
-        "cliques" to "clique", "cliquez" to "clique", "appuies" to "appuie", "appuyez" to "appuie", "cherches" to "cherche", "cherchez" to "cherche",
-        "lit" to "lis", "lisez" to "lis", "allumes" to "allume", "allumez" to "allume", "eteint" to "eteins", "etait" to "eteins", "etais" to "eteins", "etend" to "eteins", "etends" to "eteins", "eteignez" to "eteins", "vas" to "va", "allez" to "va",
-        "besse" to "baisse", "couvre" to "ouvre", "couvres" to "ouvre", "couvrir" to "ouvre", "baisses" to "baisse", "baissez" to "baisse", "montes" to "monte", "montez" to "monte", "descend" to "descends", "descendez" to "descends",
-        "prend" to "prends", "prenez" to "prends", "passes" to "passe", "passez" to "passe", "retournes" to "retourne", "retournez" to "retourne",
-        "fermes" to "ferme", "coupes" to "coupe", "joues" to "joue", "actives" to "active", "activez" to "active", "fait" to "fais", "quittes" to "quitte",
-    ) + SCROLL_FORMS.associateWith { "scrolle" } + POLITE_FORMS
-    private val VERBS = INFINITIVES.values.toSet() + OTHER_FORMS.keys - setOf("mais", "fait") + setOf("dis", "defile", "swipe", "emmene", "navigue", "trouve", "tape")
+    private fun words(list: String) = list.split(' ')
+
+    private val INFINITIVES: Map<String, String> = STARTERS.associateBy { it + "r" } + mapOf(
+        "ouvrir" to "ouvre", "mettre" to "mets", "envoyer" to "envoie", "appeler" to "appelle", "appuyer" to "appuie", "ecrire" to "ecris", "lire" to "lis", "eteindre" to "eteins", "aller" to "va",
+        "repondre" to "reponds", "descendre" to "descends", "prendre" to "prends", "reprendre" to "reprends", "revenir" to "reviens", "faire" to "fais",
+    )
+    private val SCROLL_FORMS = listOf("scroll", "scrolls", "scrol", "scrole", "scroles", "scrollait", "scrolla", "sroll", "skroll", "skrol", "scrool", "swroll", "srolle", "scoll", "scrolling")
+
+    /** « Lances », « lancent » et « lancez » se prononcent presque comme « lance » : l'oreille écrit l'un pour l'autre. */
+    private fun soundsLike(verbs: List<String>) = verbs.flatMap { verb -> listOf("s", "nt", "z").map { verb + it to verb } }
+
+    private val STARTER_FORMS: Map<String, String> = soundsLike(STARTERS + "ouvre").toMap() + mapOf(
+        "ouvrit" to "ouvre", "ouvrira" to "ouvre", "ouvrirait" to "ouvre", "couvre" to "ouvre", "couvres" to "ouvre", "couvrir" to "ouvre", "besse" to "baisse",
+        "met" to "mets", "mettez" to "mets", "mais" to "mets", "envoi" to "envoie", "envoyez" to "envoie", "appelez" to "appelle", "appuyez" to "appuie",
+        "lit" to "lis", "lisez" to "lis", "ecrivez" to "ecris", "vas" to "va", "allez" to "va", "fait" to "fais", "faites" to "fais", "prend" to "prends", "prenez" to "prends",
+        "eteint" to "eteins", "etait" to "eteins", "etais" to "eteins", "etend" to "eteins", "etends" to "eteins", "eteignez" to "eteins", "reprend" to "reprends", "reprenez" to "reprends",
+        "descend" to "descends", "descendez" to "descends", "repond" to "reponds", "repondez" to "reponds", "revient" to "reviens", "revenez" to "reviens",
+        "raccrochait" to "raccroche", "decrochait" to "decroche",
+    ) + SCROLL_FORMS.associateWith { "scrolle" }
+    private val OTHER_FORMS: Map<String, String> = (soundsLike(OTHER_VERBS) + OTHER_VERBS.map { it + "r" to it }).toMap() + mapOf(
+        "rappelez" to "rappelle", "rappeler" to "rappelle", "remet" to "remets", "remettez" to "remets", "remettre" to "remets", "retient" to "retiens", "retenez" to "retiens", "retenir" to "retiens",
+        "conduit" to "conduis", "conduisez" to "conduis", "conduire" to "conduis", "reduit" to "reduis", "reduisez" to "reduis", "reduire" to "reduis", "choisit" to "choisis", "choisissez" to "choisis",
+    )
+    private val FORMS = STARTER_FORMS + OTHER_FORMS + INFINITIVES
+    private val VERBS = INFINITIVES.values.toSet() + STARTER_FORMS.keys - setOf("mais", "fait") + setOf("dis", "defile", "emmene", "navigue", "trouve", "tape")
 
     /** Verbes assez clairs pour commencer un nouvel ordre sans « et » ni pause : « ouvre Discord scrolle ». */
-    private val BARE = VERBS - setOf("dis", "fais", "faites", "tape", "ajoute", "supprime", "regarde", "regardez", "trouve", "passe", "passes", "passez", "montes", "joues", "coupes")
+    private val BARE = VERBS - setOf("dis", "fais", "faites", "tape", "trouve", "montes", "joues", "coupes") - listOf("ajoute", "supprime", "regarde", "passe").flatMap { verb -> listOf("", "s", "nt", "z").map { verb + it } }.toSet()
     private val LINKS = setOf("et", "puis", "ensuite", "apres")
     /** Ordres sans verbe : « volume à fond ». */
     private val NOUNS = setOf("volume", "son", "minuteur", "minuterie", "timer", "reveil", "alarme", "capture", "screenshot", "pause", "accueil", "musique", "chanson", "video")
@@ -64,7 +71,7 @@ object CommandParser {
 
         // « lancer de la musique », « ouvrit YouTube » : on repart du verbe tel que les règles l'attendent.
         val first = s.substringBefore(' ')
-        (INFINITIVES[first] ?: OTHER_FORMS[first])?.let { verb ->
+        FORMS[first]?.let { verb ->
             return read(if (first.length == s.length) verb else "$verb ${u.originalOf(start + first.length + 1 until end)}")
         }
 
@@ -310,12 +317,12 @@ object CommandParser {
         has(s, "(?:mets )?(?:le )?(?:volume|son) (?:a fond|au maximum|au max)") -> Command.Volume(percent = 100)
         has(s, "(?:mets |met )?(?:en )?pause|(?:mets |met )?(?:la musique |la video |le son )?en $PAUSE|(?:arrete|coupe|stoppe)(?: la)? (?:musique|video|chanson|lecture)") -> Command.MediaControl(Media.PAUSE)
         has(s, "(?:reprends|relance|continue|remets|lance|mets|joue)(?: la| de la)? (?:musique|lecture|video|chanson)|lecture|play|reprends") -> Command.MediaControl(Media.PLAY)
-        has(s, "(?:chanson|musique|piste|morceau|titre|son) suivante?|(?:passe )?(?:a )?(?:la |le )?(?:chanson|musique|piste|morceau|titre) suivante?|next") -> Command.MediaControl(Media.NEXT)
-        has(s, "(?:remets |passe a |mets )?(?:la |le )?(?:chanson|musique|piste|morceau|titre) precedente?") -> Command.MediaControl(Media.PREVIOUS)
+        has(s, "(?:passe )?(?:a )?(?:la |le )?(?:chanson|musique|piste|morceau|titre|son)s? suivante?s?|next") -> Command.MediaControl(Media.NEXT)
+        has(s, "(?:remets |passe a |mets )?(?:la |le )?(?:chanson|musique|piste|morceau|titre)s? precedente?s?") -> Command.MediaControl(Media.PREVIOUS)
         has(s, "(?:quelle heure|quel heure|qu elle heure|donne moi l heure|il est quelle heure|l heure)(?: (?:est ?(?:ce )?(?:t )?il|il est))?(?: s il te plait)?") -> Command.Time
         has(s, "(?:on est |nous sommes )?(?:quel jour|quelle date|quel jour on est|quel jour sommes nous|quelle est la date|quelle date on est|on est quel jour|donne moi la date)(?: (?:sommes nous|on est|est on))?(?: aujourd hui| ici)?") -> Command.Date
         has(s, "(?:combien|quel est|donne moi|il me reste|il reste).*\\bbatteries?|(?:niveau de )?(?:la )?batterie") -> Command.Battery
-        has(s, "(?:va |retourne |retour |reviens )?(?:a |sur )?(?:l )?(?:ecran d )?accueil|ferme (?:l appli|l application|l app|tout)|home") -> Command.Home
+        has(s, "(?:va |retourne |retour |reviens )?(?:a |sur )?(?:l )?(?:ecran d )?accueil(?:s|le|les|lir|li|lent)?(?: et)?|ferme (?:l appli|l application|l app|tout)|home") -> Command.Home
         has(s, "retour|reviens|(?:fais |va |reviens |retourne |(?:le )?tourne )(?:en arriere|retour)|page precedente|precedent") -> Command.Back
         has(s, "(?:montre |affiche |ouvre )?(?:moi )?(?:les )?(?:applis|applications|apps) (?:recentes|ouvertes)|multitache") -> Command.Recents
         has(s, "(?:lis|lit|montre|affiche|ouvre|donne)(?: moi)? (?:mes |les )?(?:notifications?|notifs?)|(?:j ai|est ce que j ai) (?:des )?(?:notifications?|notifs?)|(?:mes )?notifications") -> Command.ReadNotifications
@@ -330,7 +337,7 @@ object CommandParser {
         has(s, "(?:desactive|eteins|eteint|coupe|arrete|ferme)(?: moi)? (?:la |ma )?camera") -> Command.CameraOff
         has(s, "(?:desactive|eteins|eteint|coupe|arrete|ferme)(?: moi)? (?:les |le )?(?:gestes?|controle par gestes?|mode gestes?)") -> Command.Gestures(false)
         has(s, "(?:scrolle|swipe)(?: (?:la page|l ecran|un peu))* (?:vers le haut|en haut|plus haut)") -> Command.Scroll(Direction.UP)
-        has(s, "(?:video |page )?suivante?|(?:passe |mets )?(?:a )?la (?:video )?suivante|(?:scrolle|swipe)$SCROLL_END|fais defiler les videos") -> Command.Swipe(Direction.UP)
+        has(s, "(?:(?:une )?(?:videos?|ideo|l idee|page) )?suivante?s?|(?:passe |mets )?(?:a )?la (?:videos? )?suivante?s?|(?:scrolle|swipe)$SCROLL_END|fais defiler les videos") -> Command.Swipe(Direction.UP)
         has(s, "video precedente|remets la video (?:precedente|d avant)") -> Command.Swipe(Direction.DOWN)
         has(s, "(?:descends?|defile|fais defiler|va|descendre)(?: (?:la page|l ecran))?(?: (?:vers le bas|en bas|plus bas|un peu))?|plus bas|en bas") && s != "va" -> Command.Scroll(Direction.DOWN)
         has(s, "(?:monte|remonte|defile|fais defiler|va|remonter)(?: (?:la page|l ecran))?(?: (?:vers le haut|en haut|plus haut|un peu))?|plus haut|en haut") && s != "va" -> Command.Scroll(Direction.UP)
@@ -360,11 +367,11 @@ object CommandParser {
         regex("(?:volume|son)(?: \\w+)? (?:a |de )?(\\d+)(?: (?:pour 100|pourcent))?$").find(s)
             ?.let { return Command.Volume(percent = it.groupValues[1].toInt().coerceIn(0, 100)) }
 
-        if (regex("\\b(?:minuteurs?|uniteur|minute heure|minuterie|compte a rebours|timer|chrono)\\b").containsMatchIn(s)) return duration(s)?.let { Command.Timer(it) }
+        if (regex("\\b(?:minuteurs?|(?:min|un|men|mun)[ie]teurs?|minute heure|minuterie|compte a rebours|timer|chrono)\\b").containsMatchIn(s)) return duration(s)?.let { Command.Timer(it) }
         val wantsAlarm = regex("\\b(?:reveil|reveille|alarme|reveiller)\\b").containsMatchIn(s)
         if (wantsAlarm) {
             regex("\\bdans \\d").find(s)?.let { return duration(s)?.let { d -> Command.Timer(d) } }
-            return clock(s)
+            return clock(s.replace(regex("\\ba (?:cette?|ces) heures?\\b"), "a 7 heures")) // « Sept heures » s'écrit souvent « cette heure ».
         }
         return null
     }
@@ -410,7 +417,7 @@ object CommandParser {
     }
 
     private fun look(s: String, original: String): Command? {
-        val sees = regex("(?:qu est ce que tu vois|que vois tu|tu vois quoi|regarde (?:ca|ce|cette|devant|autour|avec la camera)|c est quoi (?:ca|cet objet|ce truc)|qu est ce que c est (?:que )?(?:ca)?$|decris ce que tu vois|lis ce (?:texte|papier|document|panneau)|qu est ce que je tiens|qu est ce que j ai dans la main)")
+        val sees = regex("(?:qu est ce que tu (?:vois|voit|voix|bois)$|qu est ce que tu vois|que vois tu|tu vois quoi|regarde (?:ca|ce|cette|devant|autour|avec la camera)|c est quoi (?:ca|cet objet|ce truc)|qu est ce que c est (?:que )?(?:ca)?$|decris ce que tu vois|lis ce (?:texte|papier|document|panneau)|qu est ce que je tiens|qu est ce que j ai dans la main)")
         if (!sees.containsMatchIn(s)) return null
         val front = regex("(?:regarde moi|j ai dans la main|je tiens|camera avant|mon visage)").containsMatchIn(s)
         return Command.Look(original, front)

@@ -18,13 +18,21 @@ internal object Slips {
         "$START$WAKE_UP[ -]moi$END" to "réveille-moi",
         "$START(une?|le|mon) $WAKE_UP" to "$1 réveil",
         "^mess?un$END" to "mets un",
-        "^(?:disai[st]|dises?|dis et|dites) (?=(?:à|au) )" to "dis ",
+        "^(?:disai[st]|disent|dises?|dire|dis et|dites) (?=(?:à|au) )" to "dis ",
+        "^(?:disai[st]|disent|dises?|dire|dis|dites) (?!ce |moi |lui |leur |nous |toi )(?=(?:ma |mon )?\\p{L}+ qu(?:e |['’]))" to "dis à ",
+        // « Mets un », « mets du », « mets la » : le verbe se perd dans le « s » de « Jarvis ».
+        "^(?:n[ée]e?s?|et|est|m['’]est|même|mai|mes|mère) (?=(?:un|une|du|de la|la|le) )" to "mets ",
+        "^(?:que|re|le|je) prends? (?=la (?:musique|vidéo|chanson|lecture)$)" to "reprends ",
+        "^(?:ou|où) (?=(?:(?-i:\\p{Lu})|t[ée]l[ée]gram))" to "ouvre ",
         "$START(?:rappel(?:le|les|er)?|r[ée]veille[rz]?|(?:em|a)m[èe]ne[rz]?) et moi$END" to "rappelle-moi",
         "^(?:[aà][ -]t[ -]elle|à celles?|à pelle|appel) (?=\\p{L})" to "appelle ",
         "^((?:em|a)m[èe]ne[rz]?[ -]moi) (?=(?-i:\\p{Lu}))" to "$1 à ",
         "^comm?e(?:nt)? (?:il )?me reste$END" to "combien il me reste",
-        "$START(monte|baisse|coupe|augmente|mets?) leçons?$END" to "$1 le son",
+        "$START(monte|baisse|coupe|augmente|mets?) (?:et )?(?:leçons?|(?:le|ce|au|du) (?:son|sang|sens|cent|centre|signe|songe))$END" to "$1 le son",
+        "$START(descends?|remonte|monte) la (?:tâche|pâte|pêche|plage|cage|paix|patte|place)$END" to "$1 la page",
+        "$START(?:l['’]écueil|la cueill\\p{L}*)" to "l'accueil",
         "^(?:mente|montre|monde|montant) (?=le (?:son|volume)$END)" to "monte ",
+        "^(?:mon|montre|mente) (?:leçons?|l['’]esson|esson)$" to "monte le son",
         "^(?:(?:vie|vis|vit|y|lie?|lits?|dis|il y a|et|ligne|non|une?|ni|mais) ){1,2}(?:mes )?(?=notif\\p{L}*$)" to "lis mes ",
         "^(?:sait|c['’]est|ces|ses) ce que (?=tu (?:peux|pourrais)$END)" to "est-ce que ",
         "^(?:ma|la) (?=musique en p)" to "mets la ",
@@ -32,6 +40,8 @@ internal object Slips {
         "^dans (?=(?-i:\\p{Lu})\\p{L}+$)" to "lance ",
         "^(?:semaine|s['’]emmène|en (?:même|mène)|même)[ -]moi(?:ns?)?$END" to "emmène-moi",
         "^(?:état|étain|étaient|étang) (?:à )?(?=la (?:lampe|lumière|torche))" to "éteins ",
+        // Un petit mot en trop à la fin : un souffle, ou le début d'un mot jamais dit.
+        " (?:et|en|de|à|le|la|un|il|on|que)$" to "",
     ).map { (heard, said) -> Regex(heard, RegexOption.IGNORE_CASE) to said }
 
     /** La phrase corrigée, ou null s'il n'y a rien à corriger. */

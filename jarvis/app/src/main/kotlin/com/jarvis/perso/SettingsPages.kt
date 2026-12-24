@@ -18,6 +18,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
@@ -47,6 +48,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.jarvis.perso.core.CommandParser
 import com.jarvis.perso.core.EyesMode
+import com.jarvis.perso.core.NameLearner
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.cancel
@@ -166,12 +168,13 @@ fun VoicePage(nav: Nav) = Page("Sa voix", nav.back) {
 // --- Écoute ---
 
 @Composable
-fun EarPage(nav: Nav) = Page("Son écoute", nav.back) {
+fun EarPage(ready: Ready, nav: Nav) = Page("Son écoute", nav.back) {
     val settings = LocalSettings.current
     val far by setting { hearFar }
     val follow by setting { followUp }
     val cut by setting { interruptible }
     val duck by setting { duck }
+    LessonPanel(ready, nav)
     PackCard(
         Pack.EAR, "Écoute précise", "Pour que Jarvis se trompe beaucoup moins sur les mots. À télécharger une seule fois en Wi-Fi : 490 Mo, et 1,5 Go libres pendant l'installation. Ensuite, ta voix reste sur le téléphone.",
         "Installée. Jarvis réécoute chaque demande avec un moteur bien plus précis, sans Internet.",
@@ -181,6 +184,54 @@ fun EarPage(nav: Nav) = Page("Son écoute", nav.back) {
         Toggle("Enchaîner les ordres", "Pendant 6 secondes après sa réponse, pas besoin de redire « Jarvis ».", follow) { settings.followUp = it }
         Toggle("Pouvoir lui couper la parole", "Dis « stop » ou « Jarvis » pendant qu'il parle.", cut) { settings.interruptible = it }
         Toggle("Baisser la musique", "Le temps que vous vous parliez.", duck) { settings.duck = it }
+    }
+}
+
+/** L'utilisateur lit quelques phrases, et Jarvis retient sa façon de dire « Jarvis ». */
+@Composable
+private fun LessonPanel(ready: Ready, nav: Nav) = Panel {
+    val context = LocalContext.current
+    val settings = LocalSettings.current
+    val lesson by JarvisState.lesson.collectAsStateWithLifecycle()
+    val phase by JarvisState.phase.collectAsStateWithLifecycle()
+    val names by setting { heardNames }
+    val count = NameLearner.LESSON.size
+    fun start() = if (ready.microphone) JarvisService.send(context, JarvisService.ACTION_LESSON) else nav.askPermissions()
+    fun stop() { if (JarvisState.lesson.value != null) JarvisService.send(context, JarvisService.ACTION_LESSON_OVER) }
+    DisposableEffect(Unit) { onDispose { stop() } }
+
+    Strong("Reconnaître ta voix")
+    val now = lesson
+    val phrase = now?.phrase
+    when {
+        now == null -> {
+            Hint("Il ne réagit pas toujours quand tu l'appelles ? Lis-lui $count petites phrases : il retient ta façon de dire « Jarvis ».")
+            MainButton("Commencer") { start() }
+        }
+        phase == JarvisState.Phase.LOADING -> Hint("Une seconde, il ouvre l'oreille…")
+        phrase != null -> {
+            LinearProgressIndicator({ now.step / count.toFloat() }, Modifier.fillMaxWidth(), trackColor = MaterialTheme.colorScheme.outlineVariant, drawStopIndicator = {})
+            Hint("Dis à voix haute, d'une seule traite :")
+            Text("« $phrase »", color = MaterialTheme.colorScheme.primary, fontSize = 21.sp, lineHeight = 28.sp, fontWeight = FontWeight.SemiBold)
+            Hint(now.heard?.let { "Il a entendu « $it ». Redis-la, un peu plus près du téléphone." } ?: "Phrase ${now.step + 1} sur $count. Rien ne sera exécuté.")
+            SideButton("Arrêter") { stop() }
+        }
+        else -> {
+            Hint(
+                when {
+                    now.learned.isNotEmpty() -> "C'est fini. Il a retenu ta façon de dire « Jarvis »."
+                    now.recognized >= count - 1 -> "C'est fini. Il te reconnaît déjà très bien."
+                    now.recognized > 0 -> "C'est fini. Il t'a reconnu ${now.recognized} fois sur $count."
+                    else -> "Il t'a mal entendu. Recommence plus près du téléphone, sans bruit autour."
+                },
+            )
+            SideButton("Recommencer") { start() }
+        }
+    }
+    if (names.isNotEmpty() && phrase == null) {
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        Hint("Suivi d'un ordre clair, tout ceci veut dire « Jarvis » pour lui : " + names.sorted().joinToString(", ") { "« $it »" } + ".")
+        SideButton("Oublier") { settings.heardNames = emptySet() }
     }
 }
 

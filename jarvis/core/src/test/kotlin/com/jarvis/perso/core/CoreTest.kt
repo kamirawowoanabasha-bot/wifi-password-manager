@@ -41,7 +41,8 @@ class CoreTest {
             "Gerbis ouvre les paramètres" to "ouvre les paramètres", "Gerville ouvre les paramètres" to "ouvre les paramètres", "Gerdis, baisse le volume" to "baisse le volume",
             "Jabis ouvre Instagram" to "ouvre Instagram", "Jarbisme ouvre Instagram" to "ouvre Instagram", "Jariste allume la lampe" to "allume la lampe",
             "J’ai envie vidéo suivante" to "vidéo suivante", "J’ai envie, retourne en arrière" to "retourne en arrière", "J’avais raccroche" to "raccroche", "J’envie, rappelle-moi dans dix minutes de sortir" to "rappelle-moi dans dix minutes de sortir",
-            "Service quelle heure est-il?" to "quelle heure est-il", "Jarry allume la lumière" to "allume la lumière", "Zarbie ouvre YouTube" to "ouvre YouTube", "Gervy s’ouvre Netflix" to "s’ouvre Netflix",
+            "Service quelle heure est-il?" to "quelle heure est-il", "Jarry allume la lumière" to "allume la lumière", "Zarbie ouvre YouTube" to "ouvre YouTube", "Jarus ouvre YouTube" to "ouvre YouTube", "J’arry vidéo suivante" to "vidéo suivante", "Lardi, remonte la page" to "remonte la page", "L’arbie baisse le son" to "baisse le son",
+            "Vervice monte le son" to "monte le son", "Harrive baisse le volume" to "baisse le volume", "Leur vie, quelle heure est-il?" to "quelle heure est-il", "Gervy s’ouvre Netflix" to "s’ouvre Netflix",
         )
         val wrong = heard.filter { (k, v) -> WakeWord.find(k)?.trimEnd('?', '.') != v }.map { "« ${it.key} » → ${WakeWord.find(it.key)}" }
         assertTrue(wrong.toString(), wrong.isEmpty())
@@ -56,7 +57,7 @@ class CoreTest {
             "La java", "Je rêve", "J'avance", "Le service arrive",
             "J'avais allumé la lumière du couloir", "J'avais fait une photo", "J'avais mis un réveil", "J'avais ouvert la fenêtre", "J'avais éteint la lumière", "J'ai envie de regarder un film", "J'ai envie d'ouvrir la fenêtre",
             "La vie ouvre des portes", "Je vis à Lyon depuis deux ans", "Service après-vente, bonjour", "Service !", "Jarre", "Gardien, ouvre la porte", "Garni", "J'arrive, baisse le son", "J'arrive, quelle heure est-il ?",
-            "Harry, ouvre la porte", "Chérie, baisse le son", "Hervé, baisse la musique", "Gérard, ouvre la porte", "Jérémy, mets la musique", "Gervais, ouvre la porte", "Jerry, éteins la lumière", "Charly !", "Charlie !", "Jordi, appelle maman", "Jardin, lance la partie sans moi",
+            "Harry, ouvre la porte", "Chérie, baisse le son", "Hervé, baisse la musique", "Gérard, ouvre la porte", "Jérémy, mets la musique", "Gervais, ouvre la porte", "Jerry, éteins la lumière", "Charly !", "Charlie !", "Jordi, appelle maman", "Jardin, lance la partie sans moi", "L'arbitre lance le match", "Je révise, baisse le son", "Je gérais", "Leur vie est belle", "Vers dix heures", "J'arrête, baisse le son", "Verdict : il a perdu",
         ).forEach { assertNull(it, WakeWord.find(it)) }
     }
 
@@ -233,9 +234,35 @@ class CoreTest {
         "baisse sa luminosité" to OpenSettings(SettingsPage.DISPLAY), "active le blues" to OpenSettings(SettingsPage.BLUETOOTH),
         "dans Snapchat" to OpenApp("Snapchat"), "ouvrement Gmail" to OpenApp("Gmail"),
         "fait une capture d’écrin" to Screenshot, "état à la lampe" to Torch(false),
+        "baisse le sang" to Volume(delta = -2), "monte et le son" to Volume(delta = 2), "descend la tâche" to Scroll(Direction.DOWN), "va à l’accueillir" to Home, "va à l’accueil et" to Home,
+        "où Facebook" to OpenApp("Facebook"), "ou télégram" to OpenApp("télégram"), "que prend la musique" to MediaControl(Media.PLAY),
+        "est un minuteur de vingt minutes" to Timer(1200), "né du jazz sur YouTube" to PlayOn("du jazz", "youtube"), "mets un miniteur de trois minutes" to Timer(180),
+        "réveille-moi à cette heure" to Alarm(7, 0), "chanson précédentes" to MediaControl(Media.PREVIOUS), "l’idée suivante" to Swipe(Direction.UP),
+        "disent maman que je rentre dans une heure" to SendMessage(Channel.SMS, "maman", "je rentre dans une heure"),
         // Une vraie phrase reste une vraie phrase.
         "dans la rue" to null, "mes pauses sont trop courtes" to null, "raconte-moi une histoire" to null,
     )
+
+    /** « Reprend », « reprends » et « reprenez » se prononcent presque pareil : l'oreille choisit au hasard. */
+    @Test fun `un verbe est compris sous toutes ses orthographes`() {
+        val same = mapOf(
+            "reprends la musique" to "reprend reprenez reprendre", "conduis-moi à la pharmacie" to "conduit conduisez conduire", "mets un minuteur de trois minutes" to "met mettez mettre",
+            "fais une capture d'écran" to "fait faites faire", "descends la page" to "descend descendez descendre", "remonte la page" to "remontes remontent remontez remonter",
+            "éteins la lumière" to "éteint éteignez éteindre était étends", "réponds" to "répond répondez répondre", "retiens que le code est douze" to "retient retenez retenir",
+            "reviens en arrière" to "revient revenez revenir", "remets la musique" to "remet remettez remettre", "lis mes notifications" to "lit lisez lire", "va à l'accueil" to "vas allez aller",
+            "prends une photo" to "prend prenez prendre", "baisse le son" to "baisses baissent baissez baisser", "ouvre Discord" to "ouvres ouvrent ouvrez ouvrir", "lance Spotify" to "lances lancent lancez lancer",
+            "appelle maman" to "appelles appellent appelez appeler", "envoie un message à Paul pour dire bonjour" to "envoies envoient envoyez envoyer", "rappelle-moi dans dix minutes de sortir" to "rappelles rappellent rappelez rappeler",
+            "réveille-moi à sept heures" to "réveilles réveillent réveillez réveiller", "cherche un restaurant" to "cherches cherchent cherchez chercher", "coupe le son" to "coupes coupent coupez couper",
+            "active les gestes" to "actives activent activez activer", "verrouille l'écran" to "verrouilles verrouillent verrouillez verrouiller", "raccroche" to "raccroches raccrochent raccrochez raccrocher",
+            "décroche" to "décroches décrochent décrochez décrocher", "emmène-moi à la gare" to "emmènes emmènent emmenez emmener", "allume la lampe" to "allumes allument allumez allumer",
+        )
+        same.forEach { (order, others) ->
+            val meant = CommandParser.parse(order); assertTrue(order, meant != null)
+            others.split(' ').forEach { verb -> val said = order.replaceFirst(Regex("^[\\p{L}]+"), verb); assertEquals(said, meant, CommandParser.parse(said)) }
+        }
+        assertEquals(listOf(Screenshot, OpenApp("WhatsApp")), CommandParser.plan("fait une capture d'écran et ouvre WhatsApp").map { it.command })
+        assertEquals(listOf(OpenApp("Spotify"), MediaControl(Media.PLAY)), CommandParser.plan("ouvre Spotify et reprend la musique").map { it.command })
+    }
 
     @Test fun `Chrome mal ecrit reste un navigateur`() =
         assertEquals(listOf(OpenApp("Crohme"), WebSearch("la météo de demain")), CommandParser.plan("ouvre Crohme et cherche la météo de demain").map { it.command })
@@ -253,6 +280,39 @@ class CoreTest {
         assertEquals("rien de mieux : on garde la première", "Jarvis blablabla", listen("Jarvis blablabla", "Jarvis blabla", "Jarvis"))
         assertEquals("quelle heure est-il", listen("Keller est-il", "quelle heure est-il", called = true))
         assertEquals("J'arrive baisse le son", listen("J'arrive baisse le son", "J'arrive baisse le son", tries = 1)); assertEquals(1, tried.size)
+    }
+
+    @Test fun `retient la facon dont cet utilisateur dit « Jarvis »`() {
+        try {
+            assertEquals("J’arrive" to "vidéo suivante.", WakeWord.split("J’arrive vidéo suivante."))
+            assertEquals("Lundi" to "l’idée suivante.", WakeWord.split("Lundi, l’idée suivante."))
+            assertEquals("Aujourd’hui" to "baisse le volume", WakeWord.split("Aujourd’hui baisse le volume"))
+            // Rien à retenir : pas d'ordre, un ordre sans nom, un mot de liaison ou un nom trop court.
+            listOf("On regarde la télé ce soir", "Tu peux baisser le son ?", "Attends, baisse le son", "Il baisse le son", "J'avais baissé le son", "ouvre YouTube").forEach { assertEquals(it, null, WakeWord.split(it)) }
+
+            val learner = NameLearner()
+            learner.ignored("J’arrive vidéo suivante", 0)
+            assertEquals("un autre ordre", null, learner.understood("volume à fond", 5_000))
+            assertEquals("J’arrive", learner.understood("vidéo suivante", 6_000))
+            assertEquals("une seule fois", null, learner.understood("vidéo suivante", 7_000))
+            learner.ignored("J’arrive vidéo suivante", 10_000)
+            assertEquals("trop tard", null, learner.understood("vidéo suivante", 40_000))
+            repeat(2) { n -> learner.ignored("Karim, baisse le son", 50_000L + n); assertEquals("un prénom sans rapport attend une deuxième fois", if (n == 0) null else "Karim", learner.understood("baisse le son", 51_000L + n)) }
+
+            assertEquals(null, WakeWord.find("J’arrive vidéo suivante"))
+            WakeWord.learned = setOf("J’arrive", "La rue")
+            assertEquals("vidéo suivante", WakeWord.find("J’arrive vidéo suivante"))
+            assertEquals("quelle heure est-il", WakeWord.find("La rue, quelle heure est-il?")?.trimEnd('?'))
+            listOf("J'arrive", "J'arrive dans cinq minutes", "J'arrive, lance la partie sans moi", "J'arrive, j'ai fini", "La rue est belle", "Bon, j'arrive").forEach { assertEquals(it, null, WakeWord.find(it)) }
+        } finally { WakeWord.learned = emptySet() }
+    }
+
+    @Test fun `la lecon distingue ce qui est compris, appris et rate`() {
+        val clock = NameLearner.LESSON.first()
+        assertTrue(NameLearner.LESSON.all { NameLearner.lesson(it, it) == NameLearner.Heard.Well })
+        assertEquals(NameLearner.Heard.Well, NameLearner.lesson(clock, "Gervice quelle heure est-il?"))
+        assertEquals(NameLearner.Heard.Learned("Lundi"), NameLearner.lesson(clock, "Lundi, quelle heure est-il?"))
+        listOf("Jarvis", "Lundi, baisse le son", "On mange quoi ?", "quelle heure est-il", "").forEach { assertEquals(it, NameLearner.Heard.Badly, NameLearner.lesson(clock, it)) }
     }
 
     @Test fun `une question suffit quand une IA peut y repondre`() {

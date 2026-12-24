@@ -132,7 +132,7 @@ fun App(refresh: Int, onChanged: () -> Unit) {
                     Place.HELP -> HelpPage(ready, nav)
                     Place.SETUP -> SetupPage(ready, nav)
                     Place.VOICE -> VoicePage(nav)
-                    Place.EAR -> EarPage(nav)
+                    Place.EAR -> EarPage(ready, nav)
                     Place.LIVE -> LivePage(ready, nav)
                     Place.BRAIN -> BrainPage(ready, nav)
                     Place.MEMORY -> MemoryPage(nav)

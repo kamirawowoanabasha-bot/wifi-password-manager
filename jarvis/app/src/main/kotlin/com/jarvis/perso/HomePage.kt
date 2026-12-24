@@ -142,11 +142,13 @@ private fun NewsCard(nav: Nav) {
     val natural by Pack.VOICE.status.collectAsStateWithLifecycle()
     if (seen >= NEWS) return
     Panel {
-        Strong("Nouveau dans Jarvis 2.0")
-        Hint("Touche l'orbe et discute avec lui comme au téléphone, sans redire son nom. Il peut aussi retenir ce que tu lui dis, te faire des rappels et apprendre des routines.")
+        Strong("Nouveau dans Jarvis 2.1")
+        Hint("Il comprend bien mieux ce que tu dis. Et s'il ne réagit pas toujours à son nom, apprends-lui ta voix : cinq petites phrases à lire.")
+        SideButton("Lui apprendre ma voix") { nav.open(Place.EAR) }
+        if (seen < 20) Hint("Tu peux aussi toucher l'orbe et discuter avec lui comme au téléphone, lui faire retenir des choses, et lui demander des rappels ou des routines.")
         if (natural == PackStore.Status.Absent) SideButton("Lui donner une voix naturelle") { nav.open(Place.VOICE) }
         MainButton("J'ai compris") { settings.newsSeen = NEWS }
     }
 }
 
-const val NEWS = 20
+const val NEWS = 21

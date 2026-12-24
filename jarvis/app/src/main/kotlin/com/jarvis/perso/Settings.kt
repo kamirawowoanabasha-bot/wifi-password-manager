@@ -90,6 +90,10 @@ class Settings(context: Context) {
     var hearFar: Boolean by flag("far", true)
     /** Baisse la musique pendant qu'on se parle. */
     var duck: Boolean by flag("duck", true)
+    /** Ce que l'oreille écrit quand l'utilisateur dit « Jarvis » : « J'arrive », « Charlie »… */
+    var heardNames: Set<String>
+        get() = prefs.getStringSet("noms", null).orEmpty()
+        set(value) = prefs.edit { putStringSet("noms", value.toSet()) }
 
     // --- Conversation en direct ---
 

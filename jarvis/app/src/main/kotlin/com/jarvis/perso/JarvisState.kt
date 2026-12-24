@@ -7,6 +7,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import com.jarvis.perso.core.EyesMode
+import com.jarvis.perso.core.NameLearner
 import kotlinx.coroutines.flow.MutableStateFlow
 
 /** Ce que l'écran de l'application affiche. */
@@ -35,8 +36,15 @@ object JarvisState {
     val doing = MutableStateFlow("")
     /** Question à laquelle il attend « oui » ou « non ». */
     val question = MutableStateFlow<String?>(null)
+    /** Entraînement à la voix de l'utilisateur, ou null. */
+    val lesson = MutableStateFlow<Lesson?>(null)
     val heard = MutableStateFlow("")
     val answer = MutableStateFlow("")
+}
+
+/** Les phrases de [NameLearner.LESSON], lues une par une. [heard] : la dernière phrase entendue de travers. */
+data class Lesson(val step: Int = 0, val misses: Int = 0, val heard: String? = null, val recognized: Int = 0, val learned: Set<String> = emptySet()) {
+    val phrase: String? get() = NameLearner.LESSON.getOrNull(step)
 }
 
 object Notifications {

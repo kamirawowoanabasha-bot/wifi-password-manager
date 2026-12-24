@@ -46,6 +46,7 @@ class TalkTest {
         JarvisService.micEnabled = false
         JarvisService.newGemini = { object : Ai { override suspend fun ask(request: String, context: String, image: ByteArray?, hands: Hands, audio: ByteArray?): String { asked += request; return reply(request) } } }
         settings.apiKey = null
+        settings.heardNames = emptySet()
         Chat.open(app); Chat.clear()
         controller = Robolectric.buildService(JarvisService::class.java, Intent()).create().startCommand(0, 1)
         JarvisState.phase.value = Phase.WAITING // Sans micro, le chargement ne se termine pas.
@@ -111,6 +112,46 @@ class TalkTest {
         key("AIza-test")
         reads = 0; jarvis.clearest("jarvis c'est quoi la capitale du japon", again()); assertEquals(0, reads)
         reads = 0; jarvis.clearest("jarvis blabla", again("jarvis blablabla")); assertEquals(1, reads)
+    }
+
+    @Test fun `quand il faut repeter, il retient comment son nom avait ete entendu`() {
+        jarvis.onPhrase("J’arrive volume à fond", FloatArray(0)); settle(4_000)
+        assertFalse("« j'arrive » n'est pas son nom", volume == loudest)
+        jarvis.onPhrase("Jarvis volume à fond", FloatArray(0)); settle(9_000)
+        assertEquals(loudest, volume); assertEquals(setOf("J’arrive"), settings.heardNames)
+        assertTrue("il le dit dans la discussion", Chat.lines.value.last { it.who == Chat.Who.STEP }.text.contains("« J’arrive »"))
+        jarvis.onPhrase("J’arrive coupe le son", FloatArray(0)); settle(9_000)
+        assertEquals("la fois d'après, il comprend", 0, volume)
+        jarvis.onPhrase("J’arrive dans cinq minutes", FloatArray(0)); settle(100)
+        assertEquals("mais il ne se réveille pas pour rien", Phase.WAITING, JarvisState.phase.value)
+        settings.heardNames = emptySet()
+        jarvis.onPhrase("J’arrive volume à fond", FloatArray(0)); settle(9_000)
+        assertEquals("oublié", 0, volume)
+    }
+
+    @Test fun `la lecon ecoute sans rien executer`() {
+        val before = volume
+        JarvisState.answer.value = ""
+        send(JarvisService.ACTION_LESSON)
+        val lesson = { JarvisState.lesson.value!! }
+        assertEquals("Jarvis, quelle heure est-il ?", lesson().phrase)
+        jarvis.onPhrase("Jarvis quelle heure est-il?", FloatArray(0)); settle(100)
+        assertEquals(1, lesson().step); assertEquals(1, lesson().recognized); assertEquals("rien n'est exécuté", "", JarvisState.answer.value)
+        jarvis.onPhrase("il fait beau", FloatArray(0)); settle(100)
+        assertEquals("on redemande la même", 1, lesson().step); assertEquals("il fait beau", lesson().heard)
+        repeat(2) { jarvis.onPhrase("il fait beau", FloatArray(0)); settle(100) }
+        assertEquals("au troisième essai raté, on passe à la suite", 2, lesson().step)
+        jarvis.onPhrase("Lundi monte le son", FloatArray(0)); settle(100)
+        assertEquals(setOf("Lundi"), lesson().learned); assertEquals(setOf("Lundi"), settings.heardNames)
+        jarvis.onPhrase("Jarvis vidéo suivante", FloatArray(0)); jarvis.onPhrase("Jarvis baisse la luminosité", FloatArray(0)); settle(100)
+        assertEquals("fini", null, lesson().phrase); assertEquals(3, lesson().recognized); assertEquals(before, volume)
+        // Le bilan est encore affiché, mais Jarvis obéit de nouveau.
+        jarvis.onPhrase("Lundi, volume à fond", FloatArray(0)); settle(9_000)
+        assertEquals(loudest, volume)
+        send(JarvisService.ACTION_LESSON_OVER); assertEquals(null, JarvisState.lesson.value)
+        // Si plus personne ne lit, l'entraînement s'arrête tout seul.
+        send(JarvisService.ACTION_LESSON); settle(61_000); assertEquals(null, JarvisState.lesson.value)
+        settings.heardNames = emptySet()
     }
 
     @Test fun `stop et Jarvis lui coupent la parole`() {

@@ -14,7 +14,7 @@ object WakeWord {
     private val FALSE_FRIENDS = setOf(
         "arrive", "arrives", "arriver", "arrivee", "avis", "j avis", "j avise", "servi", "suivi", "ravi", "ravie",
         "je vis", "je vie", "j ai vu", "jamais", "jardin", "java", "gravi", "l avis", "a vie", "survie", "charlie", "charli",
-        "jerry", "gerry", "geri", "gervais", "gervaise", "jardins", "jardinier", "jardiniere",
+        "jerry", "gerry", "geri", "gervais", "gervaise", "gerai", "gerais", "gerait", "gerie", "jardins", "jardinier", "jardiniere",
     )
 
     /**
@@ -22,18 +22,32 @@ object WakeWord {
      * personne ne dit « j'ai envie ouvre YouTube ».
      */
     private val SOUND_ALIKES = setOf(
-        "j invite", "je revis", "je revise", "j ai revu", "je m invite", "service", "j ai envie", "j envie", "j avais", "j invis", "je vis", "j ai vis", "j ai revi",
+        "j invite", "je revis", "j avis", "leur vie", "j ai revu", "je m invite", "service", "j ai envie", "j envie", "j avais", "j invis", "je vis", "j ai vis", "j ai revi",
         "j ai revis", "j en revis", "l arvie", "l art vie", "l invite", "je ris", "servi", "jarry", "jarre", "jardin", "la revie",
     )
 
-    /** « Darvi », « Zarbie », « Jariste », « Jardisme »… : mêmes conditions. */
-    private const val NEARLY = "[dstz]ar+[vb]+[iy]e?s?|(?:d?j[ae]|ge)r+[a-z]?i[a-z]*"
+    /** Mêmes conditions. */
+    private const val NEARLY =
+        "(?:d?j[ae]|ge)r+[a-z]?i[a-z]*|jar[a-z]{1,4}|j ar(?:r[iy]s?|[bdglv][a-z]*)|" + // Jariste, Jardisme, Jarus, Jarde, J'arry, J'arbie
+            "[cdstz]ar+[vb]+[iy][a-z]{0,2}|ver[bdv][iy][a-z]{0,3}|harriv[a-z]*|jord(?:is|vis?)|" + // Darvi, Zarbie, Vervice, Harrive, Jordis
+            "l ?ar(?:t )?[bdv][iy](?!tr)[a-z]*" // Lardi, L'arbie, L'art vite
+
+    /** Ce que la petite oreille écrit quand cet utilisateur-là dit « Jarvis » : voir [NameLearner]. Mêmes conditions. */
+    @Volatile var learned: Set<String> = emptySet()
+        set(value) { field = value.map(::normalize).toSet() }
+
+    /** Dits juste avant un ordre donné à quelqu'un d'autre : ils ne deviennent jamais son nom. */
+    private val PLAIN = setOf("maman", "papa", "tiens", "attends", "attend", "arrete", "allez", "donc", "ensuite", "enfin", "voila", "merci", "pardon", "cherie", "cheri", "mon coeur", "quelqu un", "quelqu un peut")
 
     /** « J'avais allumé la lumière » n'est pas un ordre. */
-    private const val PARTICIPLE = "^(?:\\S*(?:é|ée|és|ées|ert|erte|int|inte)|fait|faite|mis|mise|pris|prise|lu|vu|dit|écrit|descendu)$"
+    private const val PARTICIPLE = "^(?:[\\p{L}-]*(?:é|ée|és|ées|ert|erte|int|inte|mis|mise|pris|prise|uit|uite|crit|crite)|fait|faite|lu|vu|dit|descendu|répondu)$"
+
+    /** « Jarvis, stop » s'entend « Gerbistop » ou « J'avistop ». */
+    private const val STOPPED = "^((?:[dj]|g(?=e))['’ ]?[ae]r?[vb]i)(?:s?|e) ?s?top$"
 
     /** Renvoie null si le nom est absent, sinon la suite de la phrase (vide si rien ne suit). */
     fun find(text: String): String? {
+        if (regex(STOPPED).containsMatchIn(text.trim().trimEnd('.', '!', ' ').lowercase())) return "stop"
         val utterance = Utterance(text)
         val words = utterance.norm.split(' ').filter { it.isNotEmpty() }
         var offset = 0
@@ -48,13 +62,16 @@ object WakeWord {
             lengths.firstOrNull { it <= 2 && matches(candidate(i, it), i, called = i > 0 && it == 1 && words[i - 1] in CALLS) }?.let { return rest(i, it) }
             if (i == 0 || i == 1 && words[0] in HEARD_CALLS) lengths.firstOrNull { sounds(candidate(i, it), rest(i, it), first = i == 0) }?.let { return rest(i, it) }
         }
-        return null
+        if (learned.isEmpty()) return null
+        return (1..minOf(3, words.size - 1)).firstOrNull { words.take(it).joinToString(" ") in learned && ordered(rest(0, it)) }?.let { rest(0, it) }
     }
 
     /** Un nom approximatif suffit s'il est tout ce qui est dit (« Gerdis ! »), ou si un ordre suit aussitôt (« Jarly, ouvre YouTube »). */
     private fun sounds(candidate: String, rest: String, first: Boolean): Boolean =
         ' ' !in candidate && almost(candidate) && (rest.isEmpty() || CommandParser.looksLikeOrder(rest)) ||
-            first && (candidate in SOUND_ALIKES || regex(NEARLY).matches(candidate) && candidate !in FALSE_FRIENDS) && !regex(PARTICIPLE).matches(rest.lowercase().substringBefore(' ')) && firm(rest)
+            first && (candidate in SOUND_ALIKES || regex(NEARLY).matches(candidate) && candidate !in FALSE_FRIENDS) && ordered(rest)
+
+    private fun ordered(rest: String) = !regex(PARTICIPLE).matches(rest.lowercase().substringBefore(' ')) && firm(rest)
 
     /** Un ordre sans ambiguïté : « lance la partie sans moi » n'ouvre aucune application. */
     private fun firm(text: String): Boolean = when (val command = CommandParser.plan(text).first().command) {
@@ -75,10 +92,15 @@ object WakeWord {
         }
     }
 
-    /** Un ordre clair suit un ou deux mots sans rapport, comme « Aujourd'hui baisse le volume » : c'était peut-être son nom. */
-    fun perhaps(text: String): Boolean {
+    /** Un ordre clair suit un à trois mots sans rapport, comme « Aujourd'hui baisse le volume » : c'était peut-être son nom. */
+    fun perhaps(text: String): Boolean = split(text) != null
+
+    /** « J'arrive, vidéo suivante » : ce qui précède l'ordre, là où l'on attendait « Jarvis », puis l'ordre. */
+    internal fun split(text: String): Pair<String, String>? {
         val words = regex("[\\p{L}\\p{M}\\p{N}]+").findAll(text).toList()
-        return words.size in 2..LONG && (1..3).any { words.size > it && CommandParser.isOrder(text.substring(words[it].range.first)) }
+        if (words.size !in 2..LONG || CommandParser.isOrder(text)) return null // « Tu peux baisser le son ? » n'appelle personne.
+        return (1..minOf(3, words.size - 1)).map { text.substring(words[0].range.first, words[it - 1].range.last + 1) to text.substring(words[it].range.first) }
+            .firstOrNull { (name, order) -> ordered(order) && name.count(Char::isLetter) >= 4 && normalize(name) !in PLAIN }
     }
 
     private const val LONG = 16

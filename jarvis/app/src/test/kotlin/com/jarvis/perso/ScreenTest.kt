@@ -166,6 +166,24 @@ class ScreenTest {
         Pack.VOICE.state.value = PackStore.Status.Absent
     }
 
+    @Test fun `apprendre ma voix`() {
+        installed()
+        settings.heardNames = setOf("J’arrive", "Leur vie")
+        open {
+            tab("Réglages"); tap("Son écoute"); shot("60-voix-debut")
+            rule.onNodeWithText("Commencer").assertExists()
+            JarvisState.phase.value = Phase.WAITING
+            JarvisState.lesson.value = Lesson(step = 1, misses = 1, heard = "Service ou YouTube", recognized = 1)
+            rule.waitForIdle(); shot("61-voix-lecture")
+            rule.onNodeWithText("« Jarvis, ouvre YouTube »").assertExists()
+            JarvisState.lesson.value = Lesson(step = 5, recognized = 4, learned = setOf("J’arrive"))
+            rule.waitForIdle(); shot("62-voix-fin")
+            rule.onNodeWithText("C'est fini. Il a retenu ta façon de dire « Jarvis ».").assertExists()
+            JarvisState.lesson.value = null
+            tap("Oublier"); assertEquals(emptySet<String>(), settings.heardNames)
+        }
+    }
+
     /** Ce qu'on voit quand Jarvis travaille pendant qu'une autre application, ici toute blanche, est ouverte. */
     @Test fun `la bulle et la lueur par-dessus les autres applications`() {
         val control = Robolectric.setupService(PhoneControlService::class.java)
