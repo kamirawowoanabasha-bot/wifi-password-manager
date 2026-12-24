@@ -32,6 +32,8 @@ class Finder(
 
     /** L'application que l'ordre précédent vient de lancer. */
     private var opening: String? = null
+    /** Celle qu'elle doit recouvrir. */
+    private var under: String? = null
     /** Ce que montrait l'écran au moment du dernier geste. Tant qu'il n'a pas changé, la page suivante n'est pas arrivée. */
     private var leaving: Set<String>? = null
     private var movedAt = 0L
@@ -56,7 +58,7 @@ class Finder(
     fun front(): String? = opening ?: service().screen().packageName
 
     /** Une application vient d'être lancée. */
-    fun launched(app: String?) { opening = app; leaving = null; movedAt = now(); doorway = true; pressed = null; road = app?.let(::Road); relaunched = false }
+    fun launched(app: String?) { opening = app; under = PhoneControlService.instance?.front(); leaving = null; movedAt = now(); doorway = true; pressed = null; road = app?.let(::Road); relaunched = false }
 
     /** Un geste va changer la page. */
     fun moving(screen: Screen, doorway: Boolean = false) { road = null; leave(screen, doorway) }
@@ -75,8 +77,8 @@ class Finder(
 
     private fun ready(screen: Screen, reactMs: Long): Boolean {
         opening?.let { app ->
-            // Certaines applications s'affichent sous un autre nom : passé un délai, ce qui est à l'écran suffit.
-            if (screen.packageName != app && now() - movedAt < 7_000) return false
+            // Certaines applications s'affichent sous un autre nom : passé un délai, ce qui est à l'écran suffit. Si c'est toujours l'ancienne, elle démarre encore.
+            if (screen.packageName != app && now() - movedAt < (if (screen.packageName == under) 15_000 else 7_000)) return false
             opening = null
         }
         val before = leaving ?: return true
@@ -85,24 +87,34 @@ class Finder(
         return true
     }
 
+    /** Le temps passé à chercher. Quand le téléphone rame, un seul regard prend des secondes : elles ne comptent pas en entier, sinon il perdrait patience sans avoir rien vu. */
+    private inner class Patience {
+        var time = 0L
+            private set
+        private var clock = now()
+        fun spend(most: Long = Long.MAX_VALUE): Long { val now = now(); time += minOf(now - clock, most); clock = now; return time }
+    }
+
     /** Regarde l'écran plusieurs fois par seconde, jusqu'à ce que [look] trouve. Elle reçoit aussi depuis combien de temps plus rien ne bouge. */
     private suspend fun <T : Any> watch(what: String, limitMs: Long, reactMs: Long = 1_000, look: suspend (Screen, Long) -> T?): T? {
-        val start = now()
+        val patience = Patience()
         var mark = 0
-        var still = start
-        var arrived = 0L
+        var still = 0L
+        var arrived = -1L
         var told = false
         while (true) {
             val screen = service().screen()
-            if (screen.signature != mark || screen.loading) { mark = screen.signature; still = now() }
+            val time = patience.spend(SLOW_LOOK_MS)
+            if (screen.signature != mark || screen.loading) { mark = screen.signature; still = time }
             if (ready(screen, reactMs)) {
-                if (arrived == 0L) arrived = now()
-                // Une vidéo ou une animation bouge sans cesse : au bout de trois secondes, la page est quand même là.
-                look(screen, maxOf(now() - still, now() - arrived - 3_000))?.let { return it }
+                if (arrived < 0) arrived = time
+                // Une vidéo ou une animation bouge sans cesse : au bout de trois secondes, la page est quand même là. Une page vide, elle, attend sans doute le réseau.
+                look(screen, maxOf(time - still, time - arrived - if (screen.blank) 8_000 else 3_000))?.let { return it }
+                // Défiler, ou poser une question, prend du temps pour de vrai.
+                patience.spend()
             }
-            val waited = now() - start
-            if (waited >= limitMs) return null
-            if (!told && waited >= 1_500) { told = true; tell("J'attends « $what »…", false) }
+            if (patience.time >= limitMs) return null
+            if (!told && patience.time >= 1_500) { told = true; tell("J'attends « $what »…", false) }
             delay(LOOK_MS)
         }
     }
@@ -309,11 +321,11 @@ class Finder(
 
     /** Fait défiler pour trouver : jusqu'en bas, puis en remontant jusqu'en haut. */
     private suspend fun <T : Any> search(what: String, capMs: Long, look: (Screen) -> T?): T? {
-        val end = now() + capMs
+        val patience = Patience()
         var screen = service().screen()
         if (screen.scroller == null) return null
         tell("Je fais défiler pour trouver « $what »…", false)
-        for (down in listOf(true, false)) while (now() < end) {
+        for (down in listOf(true, false)) while (patience.spend(SLOW_TURN_MS) < capMs) {
             screen = advance(screen, down) ?: break
             look(screen)?.let { return it }
         }
@@ -334,11 +346,14 @@ class Finder(
         if (!moved) return null
         val start = now()
         var last = screen
-        while (now() - start < 1_800) {
+        // Au moins trois regards, même quand le téléphone rame : la liste n'a peut-être pas encore bougé.
+        var looks = 0
+        while (looks < 3 || now() - start < 1_800) {
             delay(TURN_MS)
             val next = control.screen()
+            looks++
             if (next.texts == last.texts && next.texts != screen.texts) return next
-            if (now() - start > 800 && next.signature == screen.signature) return null
+            if (looks >= 3 && now() - start > 800 && next.signature == screen.signature) return null
             last = next
         }
         return last.takeIf { it.signature != screen.signature }
@@ -437,6 +452,8 @@ class Finder(
 
     private companion object {
         const val LOOK_MS = 120L
+        const val SLOW_LOOK_MS = 500L
+        const val SLOW_TURN_MS = 2_000L
         const val TURN_MS = 100L
         const val LAZY_MS = 900L
         const val OPENING_MS = 20_000L

@@ -5,6 +5,8 @@ import android.app.Application
 import android.content.Intent
 import android.graphics.Rect
 import android.media.AudioManager
+import android.os.SystemClock
+import android.view.MotionEvent
 import android.view.WindowManager
 import androidx.test.core.app.ApplicationProvider
 import com.jarvis.perso.FakePhone.Field
@@ -17,6 +19,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -28,7 +31,9 @@ import org.robolectric.android.controller.ServiceController
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadow.api.Shadow
+import org.robolectric.shadows.ShadowSystemClock
 import org.robolectric.shadows.ShadowWindowManagerImpl
+import java.time.Duration
 
 /** « Regarde-moi faire » : un doigt imité montre des gestes à travers la vitre, puis Jarvis les refait seul. */
 @RunWith(RobolectricTestRunner::class)
@@ -45,8 +50,10 @@ class ShowTest {
 
     private val played = mutableListOf<String>()
     private var opening = 2_500L
-    private fun tabs() = listOf<Pair<String, () -> Unit>>("Accueil" to ::home, "Rechercher" to { search() }, "Bibliothèque" to ::library).mapIndexed { i, (label, open) -> Key(label, Rect(i * 360, 2110, i * 360 + 360, 2250)) { phone.later(300) { open() } } }
-    private fun music(name: String, lines: List<Line>, vararg keys: Key, fields: List<Field> = emptyList()) = phone.show(Page(MUSIC, name, lines, keys.toList() + tabs(), fields = fields))
+    /** Le temps que chaque onglet reste vide, quand le réseau est lent. */
+    private var empty = 0L
+    private fun tabs() = listOf<Pair<String, () -> Unit>>("Accueil" to ::home, "Rechercher" to { search() }, "Bibliothèque" to ::library).mapIndexed { i, (label, open) -> Key(label, Rect(i * 360, 2110, i * 360 + 360, 2250)) { phone.later(300) { if (empty > 0) { music("chargement", emptyList()); phone.later(empty) { open() } } else open() } } }
+    private fun music(name: String, lines: List<Line>, vararg keys: Key, fields: List<Field> = emptyList()): Unit = phone.show(Page(MUSIC, name, lines, keys.toList() + tabs(), fields = fields))
     private fun home(): Unit = music("accueil Spotify", List(5) { Line("Mix $it", height = 700, clickable = false) })
     private fun library(): Unit = music("bibliothèque", List(14) { Line("Playlist numéro $it", "Playlist · Moi") } + Line("Akimbo", "Playlist · Moi") { phone.later(900) { playlist() } } + List(6) { Line("Album $it", "Album") })
     private fun playlist(): Unit = music("Akimbo", List(30) { i -> Line(if (i == 22) "Bottega" else "Son $i", "Ninho", menu = true) { played += if (i == 22) "Bottega" else "Son $i" } }, Key("Retour", Rect(0, 80, 150, 200)) { library() })
@@ -96,6 +103,7 @@ class ShowTest {
     @After fun stop() {
         controller.destroy(); phone.release()
         assertNull("aucune vitre ne reste", phone.control.pane)
+        if (phone.slowness <= 60) assertEquals("aucun geste arrêté par la vitre", 0, phone.stopped)
         Routines(app).apply { all.forEach(::remove) }; Learned(app).clear(); Memory(app).clear(); Chat.clear()
     }
 
@@ -155,6 +163,45 @@ class ShowTest {
         assertEquals("la dernière application compte", "ouvre « Spotify »", kept.first())
         assertEquals(kept.toString(), 1, kept.count { "Akimbo" in it })
         assertTrue(kept.toString(), kept.none { it == "retour" })
+        replay("ma playlist")
+        assertEquals("Akimbo", phone.page.name)
+    }
+
+    @Test fun `un telephone lent a ouvrir la vitre`() {
+        // Les premiers gestes de Jarvis s'arrêtent sur sa propre vitre : il les refait, sans les prendre pour ceux de l'utilisateur.
+        phone.slowness = 300
+        teach("ma playlist")
+        touch("Spotify", "accueil Spotify"); touch("Bibliothèque", "bibliothèque")
+        phone.drag(540 to 1700, 540 to 600); phone.run(2_500)
+        assertTrue("la vitre a arrêté des gestes", phone.stopped >= 2); assertEquals("un seul défilement", listOf(Direction.UP), phone.slides)
+        touch("Akimbo", "Akimbo")
+        val before = phone.stopped
+        phone.drag(540 to 1700, 540 to 600); phone.run(2_500)
+        assertEquals("il a compris le temps qu'il faut", before, phone.stopped); assertEquals(2, phone.slides.size)
+        finish()
+        assertEquals(listOf("ouvre « Spotify »", "clique sur « Bibliothèque »", "clique sur « Akimbo »", "descends"), orders("ma playlist"))
+    }
+
+    @Test fun `un glissement eclair reste un glissement`() {
+        teach("ma musique")
+        touch("Spotify", "accueil Spotify"); touch("Bibliothèque", "bibliothèque")
+        // Android n'en montre que le début et la fin.
+        val glass = phone.control.pane!!
+        fun send(action: Int, y: Float) = SystemClock.uptimeMillis().let { MotionEvent.obtain(it, it, action, 540f, y, 0) }.let { glass.dispatchTouchEvent(it); it.recycle() }
+        send(MotionEvent.ACTION_DOWN, 1_700f); phone.run(60); send(MotionEvent.ACTION_UP, 600f); phone.run(1_000)
+        assertEquals(listOf(Direction.UP), phone.slides)
+        touch("Akimbo", "Akimbo"); finish()
+        assertEquals(listOf("ouvre « Spotify »", "clique sur « Bibliothèque »", "clique sur « Akimbo »"), orders("ma musique"))
+    }
+
+    @Test fun `une page vide entre deux pages n'est pas un retour`() {
+        empty = 1_500
+        teach("ma playlist")
+        touch("Spotify", "accueil Spotify")
+        touch("Rechercher", "recherche"); touch("Accueil", "accueil Spotify"); touch("Bibliothèque", "bibliothèque")
+        up(); touch("Akimbo", "Akimbo")
+        finish()
+        assertEquals(listOf("ouvre « Spotify »", "clique sur « Rechercher »", "clique sur « Accueil »", "clique sur « Bibliothèque »", "clique sur « Akimbo »"), orders("ma playlist"))
         replay("ma playlist")
         assertEquals("Akimbo", phone.page.name)
     }
@@ -306,7 +353,26 @@ class ShowTest {
         // Plus personne ne s'en occupe : elle s'enlève.
         controller.get().let { service -> JarvisService::class.java.getDeclaredField("showing").apply { isAccessible = true }.get(service) }.let { showing -> showing!!.javaClass.getDeclaredMethod("getWatcher").apply { isAccessible = true }.invoke(showing) as Watcher }
             .let { watcher -> Watcher::class.java.getDeclaredField("job").apply { isAccessible = true }.get(watcher) as kotlinx.coroutines.Job }.cancel()
-        phone.run(5_000); assertNull(phone.control.pane)
+        phone.run(6_000); assertNull(phone.control.pane)
+    }
+
+    @Test fun `un gros ralentissement ne casse pas la lecon`() {
+        teach("ma musique")
+        touch("Spotify", "accueil Spotify")
+        val pane = phone.control.pane
+        // L'application met six secondes à répondre, pendant que Jarvis lit l'écran.
+        var at = -1L; var stuck = false
+        PhoneControlService.now = {
+            val time = SystemClock.uptimeMillis()
+            if (time == at && !stuck) { stuck = true; ShadowSystemClock.advanceBy(Duration.ofSeconds(6)) }
+            at = time
+            SystemClock.uptimeMillis()
+        }
+        phone.run(1_000) { stuck }; phone.run(300)
+        assertTrue(stuck); assertSame("la même vitre", pane, phone.control.pane)
+        touch("Bibliothèque", "bibliothèque")
+        finish()
+        assertEquals(listOf("ouvre « Spotify »", "clique sur « Bibliothèque »"), orders("ma musique"))
     }
 
     @Test fun `une question qui ne revient pas a chaque fois`() {

@@ -87,6 +87,8 @@ class Overlay(private val service: AccessibilityService) {
         var start = Point()
         var moving = false
         view.setOnTouchListener { _, event ->
+            // Un geste de Jarvis pour l'application, juste derrière : ce n'est pas un appui sur la bulle.
+            if (event.flags and Pane.FROM_SERVICE != 0) { if (event.actionMasked == MotionEvent.ACTION_DOWN) caught++; return@setOnTouchListener true }
             val (dx, dy) = event.rawX - from.x to event.rawY - from.y
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> { from = PointF(event.rawX, event.rawY); start = Point(place); moving = false }
@@ -112,11 +114,11 @@ class Overlay(private val service: AccessibilityService) {
      * Elle laisse libres les barres du haut et du bas : on peut toujours revenir en arrière ou à l'accueil.
      */
     fun pane(fingers: Fingers?) {
-        clock.removeCallbacks(shut); clock.removeCallbacks(forgotten)
+        clock.removeCallbacks(shut); clock.removeCallbacks(forgotten); late = false
         pane?.let { runCatching { windows.removeViewImmediate(it) } }
         pane = null
         if (fingers == null) { place = Point(0, 0); return }
-        val view = Pane(service, Settings(service).accent.argb.toInt(), fingers)
+        val view = Pane(service, Settings(service).accent.argb.toInt(), fingers) { caught++ }
         val area = room(null)
         val params = params(area.width(), area.height(), touchable = true).apply {
             gravity = Gravity.TOP or Gravity.START; x = area.left; y = area.top
@@ -133,7 +135,7 @@ class Overlay(private val service: AccessibilityService) {
     /** Recadre la vitre : le clavier, dont le haut est à [keyboard], doit rester libre. */
     fun fit(keyboard: Int?) {
         val view = pane ?: return
-        clock.removeCallbacks(forgotten); clock.postDelayed(forgotten, ALONE_MS)
+        clock.removeCallbacks(forgotten); clock.postDelayed(forgotten, ALONE_MS); late = false
         val area = room(keyboard)
         val params = view.layoutParams as? WindowManager.LayoutParams ?: return
         if (params.x == area.left && params.y == area.top && params.width == area.width() && params.height == area.height()) return
@@ -149,6 +151,10 @@ class Overlay(private val service: AccessibilityService) {
         return area
     }
 
+    /** Combien de gestes de Jarvis se sont arrêtés sur ses propres fenêtres : Android ne les avait pas encore ouvertes. */
+    var caught = 0
+        private set
+
     /** Laisse passer un geste de Jarvis sous ses propres fenêtres, pendant [ms] au plus : [close] y met fin plus tôt. Vrai s'il y en avait une à cet endroit. */
     fun letThrough(x: Float, y: Float, ms: Long = 500): Boolean {
         fun over(view: View): Boolean {
@@ -156,7 +162,7 @@ class Overlay(private val service: AccessibilityService) {
             return x >= corner[0] && x <= corner[0] + view.width && y >= corner[1] && y <= corner[1] + view.height
         }
         close()
-        opened = listOfNotNull(pane?.also { it.open = true }, bubble?.takeIf(::over))
+        opened = listOfNotNull(pane?.also { it.open = true; it.own = PointF(x, y) }, bubble?.takeIf(::over))
         opened.forEach { pass(it, true) }
         if (opened.isNotEmpty()) clock.postDelayed(shut, ms)
         return opened.isNotEmpty()
@@ -165,15 +171,21 @@ class Overlay(private val service: AccessibilityService) {
     /** Le geste est passé : ses fenêtres reprennent les doigts. */
     fun close() {
         clock.removeCallbacks(shut)
-        opened.forEach { if (it is Pane) it.open = false; pass(it, false) }
+        opened.forEach { if (it is Pane) { it.open = false; it.closedAt = SystemClock.uptimeMillis() }; pass(it, false) }
         opened = emptyList()
     }
 
     private var opened = emptyList<View>()
     private val clock = Handler(Looper.getMainLooper())
     private val shut = Runnable(::close)
-    /** Plus personne ne s'occupe de la vitre. Elle ne doit jamais rester seule : l'écran ne répondrait plus. */
-    private val forgotten = Runnable { pane(null) }
+    /**
+     * Plus personne ne s'occupe de la vitre. Elle ne doit jamais rester seule : l'écran ne répondrait plus.
+     * Quand le téléphone est resté bloqué, ce rappel passe avant la leçon, qui n'a pas pu reprendre : il lui laisse une dernière chance.
+     */
+    private val forgotten = object : Runnable {
+        override fun run() { if (late) pane(null) else { late = true; clock.postDelayed(this, LAST_CHANCE_MS) } }
+    }
+    private var late = false
 
     private fun pass(view: View, on: Boolean) = runCatching {
         val params = view.layoutParams as WindowManager.LayoutParams
@@ -209,7 +221,7 @@ class Overlay(private val service: AccessibilityService) {
 
     fun release() { pane(null); hide(); glow(false) }
 
-    private companion object { const val ALONE_MS = 4_000L }
+    private companion object { const val ALONE_MS = 4_000L; const val LAST_CHANCE_MS = 1_000L }
 }
 
 /** Ce que font les doigts sur la vitre. Les places sont celles de l'écran. */
@@ -226,9 +238,12 @@ interface Fingers {
 
 /** Une vitre transparente devant une application. Un rond montre où Jarvis a vu le doigt, le temps que l'application réagisse. */
 @SuppressLint("ViewConstructor")
-internal class Pane(context: Context, private val accent: Int, private val fingers: Fingers) : View(context) {
+internal class Pane(context: Context, private val accent: Int, private val fingers: Fingers, private val caught: () -> Unit) : View(context) {
     /** Jarvis fait passer son propre geste : ce qui arrive ici pendant ce temps ne vient pas de l'utilisateur. */
     var open = false
+    /** Où commence ce geste. */
+    var own: PointF? = null
+    var closedAt = 0L
     private val slop = ViewConfiguration.get(context).scaledTouchSlop
     private val path = mutableListOf<PointF>()
     private val times = mutableListOf<Long>()
@@ -248,7 +263,9 @@ internal class Pane(context: Context, private val accent: Int, private val finge
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 path.clear(); times.clear()
-                started = !open; moved = false; held = false
+                val own = isOwn(event)
+                if (own) caught()
+                started = !open && !own; moved = false; held = false
                 if (!started) return true
                 add(event.rawX, event.rawY, event.eventTime)
                 postDelayed(hold, ViewConfiguration.getLongPressTimeout().toLong())
@@ -265,6 +282,8 @@ internal class Pane(context: Context, private val accent: Int, private val finge
                 add(event.rawX, event.rawY, event.eventTime)
                 val (first, last) = path.first() to path.last()
                 val ms = times.last() - times.first()
+                // Un glissement éclair, dont Android n'a montré que le début et la fin.
+                if (!held && hypot(last.x - first.x, last.y - first.y) > slop) moved = true
                 drop()
                 if (!moved) fingers.tap(first.x, first.y, long = held)
                 else fingers.drag(path.toList(), ms, still = times.indices.last { times[it] <= times.last() - STILL_MS || it == 0 }.let { hypot(last.x - path[it].x, last.y - path[it].y) < slop })
@@ -276,6 +295,10 @@ internal class Pane(context: Context, private val accent: Int, private val finge
     }
 
     private fun drop() { started = false; removeCallbacks(hold) }
+
+    /** Le geste de Jarvis lui-même. Le prendre pour celui de l'utilisateur le referait sans fin. */
+    private fun isOwn(event: MotionEvent): Boolean = event.flags and FROM_SERVICE != 0 ||
+        own?.let { hypot(event.rawX - it.x, event.rawY - it.y) < 1f && (open || SystemClock.uptimeMillis() - closedAt < LATE_MS) } == true
 
     private fun add(x: Float, y: Float, at: Long) {
         path += PointF(x, y); times += at
@@ -295,7 +318,13 @@ internal class Pane(context: Context, private val accent: Int, private val finge
         postInvalidateOnAnimation()
     }
 
-    private companion object { const val FADE_MS = 450f; const val STILL_MS = 70L }
+    companion object {
+        private const val FADE_MS = 450f
+        private const val STILL_MS = 70L
+        private const val LATE_MS = 400L
+        /** La marque qu'Android met sur les gestes des services d'accessibilité. */
+        const val FROM_SERVICE = 0x800
+    }
 }
 
 /** Une vue qui bouge tant qu'elle est à l'écran, au rythme de la voix. */

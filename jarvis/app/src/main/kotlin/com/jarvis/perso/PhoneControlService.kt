@@ -8,6 +8,8 @@ import android.graphics.PointF
 import android.graphics.Rect
 import android.graphics.Region
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.view.Display
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
@@ -136,10 +138,13 @@ class Screen(val packageName: String?, val elements: List<Element>, val roots: L
         page.firstNotNullOfOrNull(::walk)
     }
 
-    /** Un rond qui tourne : la page n'est pas finie. */
+    /** Encore rien à lire entre le haut et le bas de l'écran. */
+    val blank: Boolean by lazy { elements.none { (it.box.top + it.box.bottom) / 2 in height * 18 / 100..height * 80 / 100 && !inPlayer(it) && !WAIT.matches(normalize(it.label)) } }
+
+    /** La page n'est pas finie : elle est vide, ou un rond y tourne. */
     val loading: Boolean by lazy {
         fun turns(node: Node): Boolean = node.visible && ("ProgressBar" in node.type && node.info.rangeInfo == null && node.box.height * 4 > node.box.width || node.inside.any(::turns))
-        page.any(::turns)
+        blank || page.any(::turns)
     }
 
     /**
@@ -202,6 +207,7 @@ class Screen(val packageName: String?, val elements: List<Element>, val roots: L
 
     private companion object {
         val COUNTER = Regex("[\\d\\s:.,/%+-]+")
+        val WAIT = Regex("(?:chargement|loading|patiente|patientez|veuillez patienter|un instant|please wait)(?: .{0,30})?")
         val PLAYER = Regex("(?i)now_?playing|mini_?player|player_?bar|playback_?bar")
         val PLAY = Regex("(?:lecture|lire|pause|play|mettre en pause|reprendre|mettre la lecture en pause|arreter la lecture)(?: .{0,40})?")
     }
@@ -297,23 +303,54 @@ class PhoneControlService : AccessibilityService() {
     /** Touche [box] du doigt, en plein milieu. */
     fun touch(box: Box, ms: Long = TAP_MS): Boolean = !box.empty && finger((box.left + box.right) / 2f, (box.top + box.bottom) / 2f, ms)
 
+    /** Le temps qu'Android met à laisser passer un geste sous une fenêtre de Jarvis. Il s'allonge si un geste s'y est arrêté : le téléphone est occupé. */
+    private var through = THROUGH_MS
+    private var gestures = 0
+    private val clock = Handler(Looper.getMainLooper())
+
+    /** Le geste parti quand la vitre avait vu passer [before] s'y est arrêté lui aussi : il faut le refaire, en attendant davantage. */
+    private fun stopped(before: Int): Boolean {
+        if (overlay.caught == before) return false
+        through = minOf(through * 2, SLOWEST_MS)
+        return true
+    }
+
     /** Un vrai appui du doigt à cet endroit, sous les fenêtres de Jarvis s'il y en a. */
-    fun finger(x: Float, y: Float, ms: Long = TAP_MS): Boolean {
-        val wait = if (overlay.letThrough(x, y, THROUGH_MS + ms + 200)) THROUGH_MS else 0L
-        return dispatchGesture(GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(Path().apply { moveTo(x, y) }, wait, ms)).build(), passed, null)
+    fun finger(x: Float, y: Float, ms: Long = TAP_MS): Boolean = finger(x, y, ms, TRIES)
+
+    private fun finger(x: Float, y: Float, ms: Long, tries: Int): Boolean {
+        val under = overlay.letThrough(x, y, through + ms + LATE_MS)
+        val (before, turn) = overlay.caught to ++gestures
+        val stroke = GestureDescription.StrokeDescription(Path().apply { moveTo(x, y) }, if (under) through else 0, ms)
+        return dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), object : GestureResultCallback() {
+            override fun onCompleted(gesture: GestureDescription?) {
+                if (turn == gestures) overlay.close()
+                // La vitre n'apprend qu'un peu plus tard que le geste s'est arrêté sur elle.
+                if (under && tries > 1) clock.postDelayed({ if (turn == gestures && stopped(before)) finger(x, y, ms, tries - 1) }, through)
+            }
+            override fun onCancelled(gesture: GestureDescription?) { if (turn == gestures) overlay.close() }
+        }, null)
     }
 
     /** Refait un geste de l'utilisateur, à la même vitesse. [still] : il s'est arrêté avant de lever le doigt, donc sans élan. */
     suspend fun replay(path: List<PointF>, ms: Long, still: Boolean): Boolean {
         val first = path.firstOrNull() ?: return false
         val time = ms.coerceIn(40, if (still) 600 else 400)
-        if (overlay.letThrough(first.x, first.y, THROUGH_MS + time + 600)) delay(THROUGH_MS)
         val line = Path().apply { moveTo(first.x, first.y); path.drop(1).forEach { lineTo(it.x.coerceAtLeast(0f), it.y.coerceAtLeast(0f)) } }
-        val stroke = GestureDescription.StrokeDescription(line, 0, time, still)
-        try {
-            if (!perform(stroke)) return false
-            return !still || path.last().let { end -> perform(stroke.continueStroke(Path().apply { moveTo(end.x, end.y); lineTo(end.x, end.y + 1) }, 0, 150, false)) }
-        } finally { overlay.close() }
+        val turn = ++gestures
+        repeat(TRIES) {
+            val before = overlay.caught
+            val under = overlay.letThrough(first.x, first.y, through + time + LATE_MS)
+            if (under) delay(through)
+            val stroke = GestureDescription.StrokeDescription(line, 0, time, still)
+            val done = try {
+                perform(stroke) && (!still || path.last().let { end -> perform(stroke.continueStroke(Path().apply { moveTo(end.x, end.y); lineTo(end.x, end.y + 1) }, 0, 150, false)) })
+            } finally { if (turn == gestures) overlay.close() }
+            if (!done || !under) return done
+            delay(through)
+            if (turn != gestures || !stopped(before)) return true
+        }
+        return false
     }
 
     /** La fenêtre qui reçoit un appui en [x], [y], sans compter celles de Jarvis. */
@@ -369,12 +406,6 @@ class PhoneControlService : AccessibilityService() {
             override fun onCancelled(gesture: GestureDescription?) { if (continuation.isActive) continuation.resume(false) }
         }, null)
         if (!sent && continuation.isActive) continuation.resume(false)
-    }
-
-    /** Le geste est passé, ou un vrai doigt l'a interrompu. */
-    private val passed = object : GestureResultCallback() {
-        override fun onCompleted(gesture: GestureDescription?) = overlay.close()
-        override fun onCancelled(gesture: GestureDescription?) = overlay.close()
     }
 
     /** Glisse le doigt dans la direction donnée. [at] : à cette hauteur, en pour cent, pour aller à gauche ou à droite. */
@@ -445,7 +476,7 @@ class PhoneControlService : AccessibilityService() {
     fun glow(on: Boolean) = overlay.glow(on)
 
     /** La vitre qui voit les doigts à la place de l'application, ou null pour l'enlever. */
-    fun pane(fingers: Fingers?) = overlay.pane(fingers)
+    fun pane(fingers: Fingers?) { through = THROUGH_MS; overlay.pane(fingers) }
     internal val pane: Pane? get() = overlay.pane
     /** Garde la vitre au-dessus du clavier, et entre les barres du téléphone. */
     fun fitPane() = overlay.fit(keyboard())
@@ -457,8 +488,10 @@ class PhoneControlService : AccessibilityService() {
         private const val SLOW_MS = 700L
         private const val TAP_MS = 60L
         internal const val HOLD_MS = 750L
-        /** Le temps qu'Android laisse vraiment passer un geste sous une fenêtre de Jarvis. */
         private const val THROUGH_MS = 120L
+        private const val SLOWEST_MS = 960L
+        private const val LATE_MS = 1_000L
+        private const val TRIES = 4
         @Volatile var instance: PhoneControlService? = null
             private set
 

@@ -5,6 +5,7 @@ import android.app.Application
 import android.content.Intent
 import android.graphics.Rect
 import android.media.AudioManager
+import android.os.SystemClock
 import androidx.test.core.app.ApplicationProvider
 import com.jarvis.perso.FakePhone.Key
 import com.jarvis.perso.FakePhone.Line
@@ -22,6 +23,8 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.android.controller.ServiceController
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowSystemClock
+import java.time.Duration
 
 /** Attendre que la page charge, appuyer dès que le bouton est là, compter et faire défiler : sur une application de musique imitée, et lente. */
 @RunWith(RobolectricTestRunner::class)
@@ -158,6 +161,29 @@ class FinderTest {
         val answer = say("ouvre Spotify, clique sur bibliothèque et clique sur Zanzibar")
         assertEquals("Je ne vois pas « Zanzibar », même en faisant défiler.", answer)
         assertFalse("Zanzibar" in phone.touched)
+    }
+
+    @Test fun `sa routine ne perd pas patience devant une page vide`() {
+        // Le réseau est lent : la page reste blanche six secondes. L'application n'est pas perdue pour autant.
+        opening = 8_500; loading = 6_000
+        Routines(app).add("bébé fais-moi plaisir", "ouvre Spotify, clique sur bibliothèque, clique sur Akimbo, clique sur le son Bottega")
+        say("bébé, fais-moi plaisir")
+        assertEquals(listOf("Bibliothèque", "Akimbo", "Bottega"), phone.touched); assertEquals(listOf("Bottega"), played)
+        assertFalse("il n'a pas repris du début", Chat.lines.value.any { "depuis le début" in it.text })
+    }
+
+    @Test fun `un telephone qui rame ne lui fait pas perdre patience`() {
+        // Chaque regard à l'écran prend trois secondes, et l'application est lente aussi.
+        opening = 12_000; loading = 15_000
+        Routines(app).add("ma musique", "ouvre Spotify, clique sur bibliothèque, clique sur Akimbo, clique sur le son Bottega")
+        var at = -1L
+        PhoneControlService.now = {
+            if (SystemClock.uptimeMillis() != at) ShadowSystemClock.advanceBy(Duration.ofSeconds(3))
+            SystemClock.uptimeMillis().also { at = it }
+        }
+        say("ma musique", 900_000)
+        assertEquals("${phone.pressed} ${phone.shown} ${Chat.lines.value.map { it.text }}", listOf("Bottega"), played)
+        assertFalse("il n'a pas repris du début", Chat.lines.value.any { "depuis le début" in it.text })
     }
 
     companion object { const val SPOTIFY = "com.spotify.music" }

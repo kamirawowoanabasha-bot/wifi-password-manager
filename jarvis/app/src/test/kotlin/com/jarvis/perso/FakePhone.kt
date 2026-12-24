@@ -10,6 +10,7 @@ import android.graphics.Region
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityNodeInfo
@@ -69,6 +70,11 @@ class FakePhone(private val app: Application) {
     private var gestures = 0
     /** Depuis quand la vitre de Jarvis laisse passer les gestes. */
     private var openSince = 0L
+    /** Le temps qu'Android met à l'ouvrir pour de vrai. */
+    var slowness = 60L
+    /** Les gestes de Jarvis arrêtés par sa propre vitre. */
+    var stopped = 0
+        private set
     private val handler = Handler(Looper.getMainLooper())
     private var actions = 0
     private val clock get() = SystemClock.uptimeMillis()
@@ -132,14 +138,19 @@ class FakePhone(private val app: Application) {
     /** La vitre de Jarvis est devant, et garde les gestes pour elle. */
     private val blocked get() = pane?.let { (_, params) -> params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE == 0 } ?: false
 
-    /** Un geste de Jarvis : il doit passer sous sa propre vitre, ouverte assez tôt pour qu'Android l'ait vu. */
+    /** Un geste de Jarvis : il passe sous sa propre vitre si elle est ouverte depuis assez longtemps. Sinon, c'est elle qui le reçoit. */
     private fun pass(sent: ShadowAccessibilityService.GestureDispatch) {
         val stroke = sent.description().getStroke(0)
         val points = stroke.path.approximate(1f)
         val (from, to) = (points[1].toInt() to points[2].toInt()) to (points[points.size - 2].toInt() to points[points.size - 1].toInt())
-        later(stroke.startTime) { if (pane != null) check(!blocked && clock - openSince >= 60) { "Le geste s'arrête sur la vitre" } }
+        var caught = false
+        fun send(action: Int, x: Int, y: Int) = control.pane?.let { glass ->
+            val spot = arrayOf(MotionEvent.PointerCoords().apply { this.x = x.toFloat(); this.y = y.toFloat() })
+            MotionEvent.obtain(clock, clock, action, 1, arrayOf(MotionEvent.PointerProperties()), spot, 0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0x800).let { glass.dispatchTouchEvent(it); it.recycle() }
+        }
+        later(stroke.startTime) { if (pane != null && (blocked || clock - openSince < slowness)) { caught = true; stopped++; send(MotionEvent.ACTION_DOWN, from.first, from.second) } }
         later(stroke.startTime + stroke.duration) {
-            if (abs(from.first - to.first) + abs(from.second - to.second) > 3) slide(from, to) else if (points.size <= 6 && stroke.startTime + stroke.duration != 150L) press(from.first, from.second, long = stroke.duration >= 400)
+            if (caught) send(MotionEvent.ACTION_UP, to.first, to.second) else if (abs(from.first - to.first) + abs(from.second - to.second) > 3) slide(from, to) else if (points.size <= 6 && stroke.startTime + stroke.duration != 150L) press(from.first, from.second, long = stroke.duration >= 400)
             sent.callback()?.onCompleted(sent.description())
         }
     }
