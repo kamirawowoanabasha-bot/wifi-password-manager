@@ -36,6 +36,12 @@ class CoreTest {
             "Javis ouvre Snapchat" to "ouvre Snapchat",
             "J’invite ouvre Snapchat" to "ouvre Snapchat",
             "J’ai revu baisse le volume" to "baisse le volume",
+            // Entendu avec une vingtaine d'autres voix.
+            "Gerbis." to "", "Gervice" to "", "Jervice." to "", "Jarbi" to "", "Et j’arbie" to "", "AyGervice" to "", "Aijaris." to "", "Dijarvis." to "", "Dit Gervy." to "",
+            "Gerbis ouvre les paramètres" to "ouvre les paramètres", "Gerville ouvre les paramètres" to "ouvre les paramètres", "Gerdis, baisse le volume" to "baisse le volume",
+            "Jabis ouvre Instagram" to "ouvre Instagram", "Jarbisme ouvre Instagram" to "ouvre Instagram", "Jariste allume la lampe" to "allume la lampe",
+            "J’ai envie vidéo suivante" to "vidéo suivante", "J’ai envie, retourne en arrière" to "retourne en arrière", "J’avais raccroche" to "raccroche", "J’envie, rappelle-moi dans dix minutes de sortir" to "rappelle-moi dans dix minutes de sortir",
+            "Service quelle heure est-il?" to "quelle heure est-il", "Jarry allume la lumière" to "allume la lumière", "Zarbie ouvre YouTube" to "ouvre YouTube", "Gervy s’ouvre Netflix" to "s’ouvre Netflix",
         )
         val wrong = heard.filter { (k, v) -> WakeWord.find(k)?.trimEnd('?', '.') != v }.map { "« ${it.key} » → ${WakeWord.find(it.key)}" }
         assertTrue(wrong.toString(), wrong.isEmpty())
@@ -48,6 +54,9 @@ class CoreTest {
             "J'ai servi le café", "Jamais de la vie", "Merci, c'est gentil", "On regarde la télé ce soir", "Je veux y aller", "J'aurais voulu",
             "Charlie, ouvre la porte", "J'invite Paul et Julie samedi", "J'ai revu ce film hier", "J'invite et je cuisine", "Jardy est un nom", "J'arrive, ouvre la porte", "Jarry, l'écrivain", "Java est un langage", "Jamais, ouvre la porte",
             "La java", "Je rêve", "J'avance", "Le service arrive",
+            "J'avais allumé la lumière du couloir", "J'avais fait une photo", "J'avais mis un réveil", "J'avais ouvert la fenêtre", "J'avais éteint la lumière", "J'ai envie de regarder un film", "J'ai envie d'ouvrir la fenêtre",
+            "La vie ouvre des portes", "Je vis à Lyon depuis deux ans", "Service après-vente, bonjour", "Service !", "Jarre", "Gardien, ouvre la porte", "Garni", "J'arrive, baisse le son", "J'arrive, quelle heure est-il ?",
+            "Harry, ouvre la porte", "Chérie, baisse le son", "Hervé, baisse la musique", "Gérard, ouvre la porte", "Jérémy, mets la musique", "Gervais, ouvre la porte", "Jerry, éteins la lumière", "Charly !", "Charlie !", "Jordi, appelle maman", "Jardin, lance la partie sans moi",
         ).forEach { assertNull(it, WakeWord.find(it)) }
     }
 
@@ -199,6 +208,57 @@ class CoreTest {
     @Test fun `reecoute ce qui ressemble a son nom`() {
         listOf("Chargé, ouvre du score", "Car juste, ouvre Discord", "Jarly ouvre", "Jardie retourne", "J'ai revu baisse le volume", "J'invite ouvre Snapchat").forEach { assertTrue(it, WakeWord.maybe(it)) }
         listOf("Bonjour tout le monde", "On regarde la télé", "Tu viens manger").forEach { assertFalse(it, WakeWord.maybe(it)) }
+        assertTrue(WakeWord.perhaps("Aujourd'hui baisse la luminosité"))
+        listOf("Bonjour tout le monde", "On regarde la télé ce soir", "Oui", "").forEach { assertFalse(it, WakeWord.perhaps(it)) }
+    }
+
+    @Test fun `rattrape ce que la petite oreille ecrit souvent de travers`() = check(
+        "révèle-moi à Six heures quinze." to Alarm(6, 15),
+        "mais un révèle à sept heures trente" to Alarm(7, 30),
+        "Réveillez-moi à cinq heures et demie" to Alarm(5, 30),
+        "s’ouvre YouTube" to OpenApp("YouTube"),
+        "se retourne à l’accueil" to Home,
+        "le tourne en arrière" to Back,
+        "t’appelle Sophie." to Call("Sophie"),
+        "a-t-elle Sophie" to Call("Sophie"),
+        "disait à maman que je rentre dans une heure" to SendMessage(Channel.SMS, "maman", "je rentre dans une heure"),
+        "m’impose" to MediaControl(Media.PAUSE), "mes pauses." to MediaControl(Media.PAUSE), "m’épouse" to MediaControl(Media.PAUSE),
+        "ma musique en pause" to MediaControl(Media.PAUSE),
+        "monte leçon" to Volume(delta = 2), "mente le son" to Volume(delta = 2),
+        "comme il me reste deux batteries" to Battery,
+        "sait ce que tu peux ouvrir Spotify" to OpenApp("Spotify"),
+        "amène-moi Marseille" to Navigate("Marseille"), "semaine moins à la gare de Lyon" to Navigate("gare de Lyon"),
+        "vie mes notifications" to ReadNotifications, "ligne et notification" to ReadNotifications,
+        "des croches" to AnswerCall, "raccrochait" to HangUp,
+        "baisse sa luminosité" to OpenSettings(SettingsPage.DISPLAY), "active le blues" to OpenSettings(SettingsPage.BLUETOOTH),
+        "dans Snapchat" to OpenApp("Snapchat"), "ouvrement Gmail" to OpenApp("Gmail"),
+        "fait une capture d’écrin" to Screenshot, "état à la lampe" to Torch(false),
+        // Une vraie phrase reste une vraie phrase.
+        "dans la rue" to null, "mes pauses sont trop courtes" to null, "raconte-moi une histoire" to null,
+    )
+
+    @Test fun `Chrome mal ecrit reste un navigateur`() =
+        assertEquals(listOf(OpenApp("Crohme"), WebSearch("la météo de demain")), CommandParser.plan("ouvre Crohme et cherche la météo de demain").map { it.command })
+
+    @Test fun `une phrase mal comprise est relue`() {
+        val tried = mutableListOf<Float>()
+        fun listen(first: String, vararg next: String, tries: Int = 2, called: Boolean = false): String {
+            tried.clear()
+            return Hearing.clearest(first, tries, { Hearing.clarity(it, called) }) { shift -> tried += shift; next[tried.size - 1] }
+        }
+        assertEquals("Jarvis, quelle heure est-il", listen("Jarvis Keller est-il", "Jarvis, quelle heure est-il")); assertEquals(1, tried.size)
+        assertEquals("Jarvis ouvre Discord", listen("Jarvis ouvre Discord")); assertEquals(0, tried.size)
+        assertEquals("« Jarvis » tout seul n'attend pas", "Jarvis", listen("Jarvis")); assertEquals(0, tried.size)
+        assertEquals("Jarvis, baisse le son", listen("J'arrive baisse le son", "J'arrive baissons", "Jarvis, baisse le son")); assertEquals(2, tried.size)
+        assertEquals("rien de mieux : on garde la première", "Jarvis blablabla", listen("Jarvis blablabla", "Jarvis blabla", "Jarvis"))
+        assertEquals("quelle heure est-il", listen("Keller est-il", "quelle heure est-il", called = true))
+        assertEquals("J'arrive baisse le son", listen("J'arrive baisse le son", "J'arrive baisse le son", tries = 1)); assertEquals(1, tried.size)
+    }
+
+    @Test fun `une question suffit quand une IA peut y repondre`() {
+        assertTrue(Hearing.clarity("Jarvis, c'est quoi la capitale du Japon ?", ai = true) >= Hearing.CLEAR)
+        assertTrue(Hearing.clarity("Jarvis, c'est quoi la capitale du Japon ?") < Hearing.CLEAR)
+        assertEquals(0.0, Hearing.clarity("On regarde la télé"), 0.0)
     }
 
     @Test fun `les demandes complexes vont a l'IA`() = check(

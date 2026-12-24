@@ -111,17 +111,32 @@ class Transcriber(assets: AssetManager?, dir: String = "models", private val onP
 
     private fun finish() {
         val done = stream ?: return
-        done.acceptWaveform(FloatArray(SAMPLE_RATE / 2), SAMPLE_RATE)
-        done.inputFinished()
-        decode(done)
-        val text = recognizer.getResult(done).text.trim()
-        done.release()
+        val text = close(done)
         stream = null
         partial = ""
         val audio = FloatArray(heard.sumOf { it.size })
         heard.fold(0) { at, part -> part.copyInto(audio, at); at + part.size }
         heard.clear()
         if (text.isNotEmpty()) onPhrase(text, audio)
+    }
+
+    /**
+     * Relit une phrase entière. Le moteur avance par tranches de 1,3 s : en les décalant de [shift] secondes,
+     * un mot coupé en deux la première fois tombe au milieu d'une tranche et devient souvent clair.
+     */
+    fun again(audio: FloatArray, shift: Float): String {
+        val s = recognizer.createStream("")
+        s.acceptWaveform(FloatArray((SAMPLE_RATE * shift).toInt()), SAMPLE_RATE)
+        s.acceptWaveform(audio, SAMPLE_RATE)
+        return close(s)
+    }
+
+    /** Ajoute assez de silence pour que la dernière tranche soit lue elle aussi, avec le dernier mot. */
+    private fun close(s: OnlineStream): String {
+        s.acceptWaveform(FloatArray(SAMPLE_RATE * 3 / 2), SAMPLE_RATE)
+        s.inputFinished()
+        decode(s)
+        return recognizer.getResult(s).text.trim().also { s.release() }
     }
 
     private fun decode(s: OnlineStream) { while (recognizer.isReady(s)) recognizer.decode(s) }
@@ -153,6 +168,8 @@ class Ears(
     private val onCut: (Echo.Cut) -> Unit,
     /** Vrai si cette phrase vaut une deuxième écoute. */
     private val matters: (String) -> Boolean,
+    /** Sans l'écoute précise : choisit entre cette phrase et ses relectures, chacune décalée de quelques dixièmes de seconde. */
+    private val clearest: (String, (Float) -> String) -> String,
     private val onError: (String) -> Unit,
 ) {
     @Volatile private var running = false
@@ -202,10 +219,11 @@ class Ears(
         onPartial(text)
     }
 
-    private fun phrase(text: String, audio: FloatArray) {
+    private fun phrase(text: String, audio: FloatArray, again: (Float) -> String) {
         val own = spoken
         if (own != null) { interrupt(text, own); return }
-        onPhrase(if (matters(text)) fine?.transcribe(audio)?.let { better -> bestOf(text, better) } ?: text else text, audio)
+        val better = if (matters(text) || WakeWord.perhaps(text)) fine?.transcribe(audio) else null
+        onPhrase(if (better != null) bestOf(text, better) else clearest(text, again), audio)
     }
 
     /** Dès cet instant la phrase est pour Jarvis : la suite arrive normalement dans [onPhrase]. */
@@ -221,7 +239,7 @@ class Ears(
         var transcriber: Transcriber? = null
         var mic: Mic? = null
         try {
-            val listener = Transcriber(assets, onPartial = { if (!muted) partial(it) }, onPhrase = { text, audio -> if (!muted) phrase(text, audio) })
+            val listener = Transcriber(assets, onPartial = { if (!muted) partial(it) }, onPhrase = { text, audio -> if (!muted) phrase(text, audio) { shift -> transcriber?.again(audio, shift).orEmpty() } })
             transcriber = listener
             // Chaque réglage du micro a son propre niveau : la voix de Jarvis ne doit pas assourdir l'écoute qui suit.
             val gains = mapOf(true to Gain(), false to Gain())

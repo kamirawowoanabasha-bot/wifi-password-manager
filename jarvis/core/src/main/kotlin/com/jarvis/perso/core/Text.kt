@@ -36,7 +36,7 @@ fun phonetic(text: String): String =
     normalize(text)
         .replace(" ", "")
         .replace("eau", "o").replace("au", "o").replace("ph", "f")
-        .replace("qu", "k").replace("ck", "k").replace("ch", "S")
+        .replace("qu", "k").replace("ck", "k").replace("chr", "kr").replace("ch", "S")
         .replace(regex("c(?=[eiy])"), "s").replace("c", "k")
         .replace(regex("g(?=[eiy])"), "j")
         .replace("ai", "e").replace("ei", "e").replace("y", "i")

@@ -14,8 +14,8 @@ android {
         applicationId = "com.jarvis.perso"
         minSdk { version = release(33) }
         targetSdk { version = release(36) }
-        versionCode = 9
-        versionName = "2.0"
+        versionCode = 10
+        versionName = "2.1"
         ndk { abiFilters += providers.gradleProperty("abi").getOrElse("arm64-v8a") } // -Pabi=x86_64 pour un téléphone virtuel.
     }
     buildTypes { release { isMinifyEnabled = false; signingConfig = signingConfigs.getByName("debug") } }

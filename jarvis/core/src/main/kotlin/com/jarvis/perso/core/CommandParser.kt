@@ -17,29 +17,38 @@ object CommandParser {
         "swiper" to "swipe", "quitter" to "quitte", "reprendre" to "reprends", "ecouter" to "ecoute", "supprimer" to "supprime", "ajouter" to "ajoute", "valider" to "valide",
     )
     private val SCROLL_FORMS = listOf("scroll", "scrolls", "scrol", "scrole", "scroles", "scrolles", "scrollez", "sroll", "skroll", "skrol", "scrool", "scrollait", "scrolla", "swroll", "srolle", "scoll", "scrolling")
+    /** « Réveillez-moi », « amenez-moi » : la petite oreille vouvoie souvent. */
+    private val POLITE_FORMS = mapOf(
+        "reveillez" to "reveille", "rappelez" to "rappelle", "emmenez" to "emmene", "amenez" to "amene", "raccrochez" to "raccroche", "decrochez" to "decroche", "verrouillez" to "verrouille",
+        "retenez" to "retiens", "arretez" to "arrete", "regardez" to "regarde", "faites" to "fais", "remettez" to "remets", "augmentez" to "augmente", "diminuez" to "diminue",
+        "remontez" to "remonte", "revenez" to "reviens", "validez" to "valide", "affichez" to "affiche", "montrez" to "montre", "desactivez" to "desactive", "ecrivez" to "ecris",
+        "raccrochait" to "raccroche", "raccroches" to "raccroche", "decroches" to "decroche", "decrochait" to "decroche",
+    )
     private val OTHER_FORMS = mapOf(
         "ouvres" to "ouvre", "ouvrez" to "ouvre", "ouvrit" to "ouvre", "ouvrira" to "ouvre", "ouvrirait" to "ouvre", "lances" to "lance", "lancez" to "lance",
         "met" to "mets", "mettez" to "mets", "mais" to "mets", "envoies" to "envoie", "envoi" to "envoie", "envoyez" to "envoie", "appelles" to "appelle", "appelez" to "appelle",
         "cliques" to "clique", "cliquez" to "clique", "appuies" to "appuie", "appuyez" to "appuie", "cherches" to "cherche", "cherchez" to "cherche",
-        "lit" to "lis", "lisez" to "lis", "allumes" to "allume", "allumez" to "allume", "eteint" to "eteins", "etait" to "eteins", "etend" to "eteins", "etends" to "eteins", "eteignez" to "eteins", "vas" to "va", "allez" to "va",
+        "lit" to "lis", "lisez" to "lis", "allumes" to "allume", "allumez" to "allume", "eteint" to "eteins", "etait" to "eteins", "etais" to "eteins", "etend" to "eteins", "etends" to "eteins", "eteignez" to "eteins", "vas" to "va", "allez" to "va",
         "besse" to "baisse", "couvre" to "ouvre", "couvres" to "ouvre", "couvrir" to "ouvre", "baisses" to "baisse", "baissez" to "baisse", "montes" to "monte", "montez" to "monte", "descend" to "descends", "descendez" to "descends",
         "prend" to "prends", "prenez" to "prends", "passes" to "passe", "passez" to "passe", "retournes" to "retourne", "retournez" to "retourne",
         "fermes" to "ferme", "coupes" to "coupe", "joues" to "joue", "actives" to "active", "activez" to "active", "fait" to "fais", "quittes" to "quitte",
-    ) + SCROLL_FORMS.associateWith { "scrolle" }
+    ) + SCROLL_FORMS.associateWith { "scrolle" } + POLITE_FORMS
     private val VERBS = INFINITIVES.values.toSet() + OTHER_FORMS.keys - setOf("mais", "fait") + setOf("dis", "defile", "swipe", "emmene", "navigue", "trouve", "tape")
 
     /** Verbes assez clairs pour commencer un nouvel ordre sans « et » ni pause : « ouvre Discord scrolle ». */
-    private val BARE = VERBS - setOf("dis", "fais", "tape", "ajoute", "supprime", "regarde", "trouve", "passe", "passes", "passez", "montes", "joues", "coupes")
+    private val BARE = VERBS - setOf("dis", "fais", "faites", "tape", "ajoute", "supprime", "regarde", "regardez", "trouve", "passe", "passes", "passez", "montes", "joues", "coupes")
     private val LINKS = setOf("et", "puis", "ensuite", "apres")
     /** Ordres sans verbe : « volume à fond ». */
     private val NOUNS = setOf("volume", "son", "minuteur", "minuterie", "timer", "reveil", "alarme", "capture", "screenshot", "pause", "accueil", "musique", "chanson", "video")
-    private const val PAUSE = "(?:pau[a-z]*|peaux?|pots?|poux|pose|poste?)"
+    private const val PAUSE = "(?:pau[a-z]*|peaux?|pots?|poux|pose|poste?|prose|brose)"
     private const val SCROLL_END = "(?: (?:la page|l ecran|le fil|un peu|un coup|vers le bas|en bas|plus bas|dedans|dessus))*"
 
     /** « WhatsApp à » est souvent transcrit d'une drôle de façon par le modèle de voix. */
     private val HEARD_WHATSAPP = Regex("(?:\\b(?:de |sur )?(?:whatsappa|watsappa|ouate ?sapa|où happe à|ou happe à|au[ -]dessap{1,2}a|au tsap{1,2}a))\\b", RegexOption.IGNORE_CASE)
 
-    fun parse(text: String): Command? {
+    fun parse(text: String): Command? = read(text) ?: Slips.fix(text)?.let(::read)
+
+    private fun read(text: String): Command? {
         val u = Utterance(text.replace(HEARD_WHATSAPP, "WhatsApp à"))
         val n = u.norm
         val start = POLITE.find(n)?.value?.length ?: 0
@@ -56,7 +65,7 @@ object CommandParser {
         // « lancer de la musique », « ouvrit YouTube » : on repart du verbe tel que les règles l'attendent.
         val first = s.substringBefore(' ')
         (INFINITIVES[first] ?: OTHER_FORMS[first])?.let { verb ->
-            return parse(if (first.length == s.length) verb else "$verb ${u.originalOf(start + first.length + 1 until end)}")
+            return read(if (first.length == s.length) verb else "$verb ${u.originalOf(start + first.length + 1 until end)}")
         }
 
         // Les messages passent avant tout : leur texte peut contenir n'importe quel mot.
@@ -186,7 +195,7 @@ object CommandParser {
             val music = if (step.command == null) regex("^(?:mets|met|joue|lance|ecoute) (?:moi )?(?:la musique |la chanson |le son |du |de la )?(.+)$").find(normalize(step.text))?.groupValues?.get(1) else null
             when {
                 app in SERVICES && (query ?: music) != null -> result[result.lastIndex] = Step(step.text, Command.PlayOn((query ?: music)!!, app!!))
-                app != null && app !in BROWSERS && query != null -> result += step.copy(command = Command.SearchHere(query))
+                app != null && app !in BROWSERS && similarity(app, "chrome") < 0.75 && query != null -> result += step.copy(command = Command.SearchHere(query))
                 else -> result += step
             }
         }
@@ -293,10 +302,10 @@ object CommandParser {
         has(s, "arrete (?:de m ecouter|d ecouter|l ecoute)|dors|va dormir|mets toi en veille|desactive toi|eteins toi|au revoir|bonne nuit") -> Command.Sleep
         has(s, "aide|aide moi|que (?:sais|peux) tu faire|qu est ce que tu (?:sais|peux) faire|tu (?:sais|peux) faire quoi") -> Command.Help
         has(s, "bonjour|salut|coucou|bonsoir|ca va|comment ca va|tu es la|t es la|merci") -> Command.Greeting
-        has(s, "(?:allume|active|mets)(?: moi)? (?:la |ma )?(?:lampe(?: de poche| du telephone| [a-z]+)?|lente torche|torche|lumiere|flash)") -> Command.Torch(true)
+        has(s, "(?:allume|active|mets)(?: moi)? (?:la |ma |a )?(?:lampe(?: de poche| du telephone| [a-z]+)?|lente torche|torche|lumiere|flash)") -> Command.Torch(true)
         has(s, "(?:eteins|eteint|etends|coupe|desactive|arrete)(?: moi)? (?:la |ma )?(?:lampe(?: de poche| du telephone| [a-z]+)?|lente torche|torche|lumiere|flash)") -> Command.Torch(false)
-        has(s, "(?:monte|augmente|hausse)(?: (?:un peu))?(?: le)? (?:volume|son)(?: un peu)?|plus fort|mets plus fort") -> Command.Volume(delta = 2)
-        has(s, "(?:baisse|diminue|reduis)(?: (?:un peu))?(?: le)? (?:volume|son)(?: un peu)?|moins fort|mets moins fort") -> Command.Volume(delta = -2)
+        has(s, "(?:monte|augmente|hausse)(?: (?:un peu))?(?: le)? (?:volumet?|son)(?: un peu)?|plus fort|mets plus fort") -> Command.Volume(delta = 2)
+        has(s, "(?:baisse|diminue|reduis)(?: (?:un peu))?(?: le)? (?:volumet?|son)(?: un peu)?|moins fort|mets moins fort") -> Command.Volume(delta = -2)
         has(s, "(?:coupe|enleve|desactive)(?: le)? (?:volume|son)|(?:mets(?: toi)?|passe)(?: le telephone| mon telephone)? en (?:silencieux|muet|mode silencieux)|(?:active |mets )?(?:le )?(?:mo[nd]+es? )?silencieux") -> Command.Volume(percent = 0)
         has(s, "(?:mets )?(?:le )?(?:volume|son) (?:a fond|au maximum|au max)") -> Command.Volume(percent = 100)
         has(s, "(?:mets |met )?(?:en )?pause|(?:mets |met )?(?:la musique |la video |le son )?en $PAUSE|(?:arrete|coupe|stoppe)(?: la)? (?:musique|video|chanson|lecture)") -> Command.MediaControl(Media.PAUSE)
@@ -304,19 +313,19 @@ object CommandParser {
         has(s, "(?:chanson|musique|piste|morceau|titre|son) suivante?|(?:passe )?(?:a )?(?:la |le )?(?:chanson|musique|piste|morceau|titre) suivante?|next") -> Command.MediaControl(Media.NEXT)
         has(s, "(?:remets |passe a |mets )?(?:la |le )?(?:chanson|musique|piste|morceau|titre) precedente?") -> Command.MediaControl(Media.PREVIOUS)
         has(s, "(?:quelle heure|quel heure|qu elle heure|donne moi l heure|il est quelle heure|l heure)(?: (?:est ?(?:ce )?(?:t )?il|il est))?(?: s il te plait)?") -> Command.Time
-        has(s, "(?:on est |nous sommes )?(?:quel jour|quelle date|quel jour on est|quel jour sommes nous|quelle est la date|quelle date on est|on est quel jour|donne moi la date)(?: (?:sommes nous|on est|est on))?(?: aujourd hui)?") -> Command.Date
-        has(s, "(?:combien|quel est|donne moi|il me reste|il reste).*\\bbatterie|(?:niveau de )?(?:la )?batterie") -> Command.Battery
+        has(s, "(?:on est |nous sommes )?(?:quel jour|quelle date|quel jour on est|quel jour sommes nous|quelle est la date|quelle date on est|on est quel jour|donne moi la date)(?: (?:sommes nous|on est|est on))?(?: aujourd hui| ici)?") -> Command.Date
+        has(s, "(?:combien|quel est|donne moi|il me reste|il reste).*\\bbatteries?|(?:niveau de )?(?:la )?batterie") -> Command.Battery
         has(s, "(?:va |retourne |retour |reviens )?(?:a |sur )?(?:l )?(?:ecran d )?accueil|ferme (?:l appli|l application|l app|tout)|home") -> Command.Home
-        has(s, "retour|reviens|(?:fais |va |reviens |retourne )(?:en arriere|retour)|page precedente|precedent") -> Command.Back
+        has(s, "retour|reviens|(?:fais |va |reviens |retourne |(?:le )?tourne )(?:en arriere|retour)|page precedente|precedent") -> Command.Back
         has(s, "(?:montre |affiche |ouvre )?(?:moi )?(?:les )?(?:applis|applications|apps) (?:recentes|ouvertes)|multitache") -> Command.Recents
         has(s, "(?:lis|lit|montre|affiche|ouvre|donne)(?: moi)? (?:mes |les )?(?:notifications?|notifs?)|(?:j ai|est ce que j ai) (?:des )?(?:notifications?|notifs?)|(?:mes )?notifications") -> Command.ReadNotifications
         has(s, "(?:ouvre |affiche )?(?:les )?(?:reglages|parametres) rapides") -> Command.QuickSettings
-        has(s, "(?:fais |prends |fait )?(?:une )?(?:capture(?: d ecran)?|screenshot|capture de l ecran|screen)") -> Command.Screenshot
+        has(s, "(?:fais |prends |fait )?(?:une )?(?:capture(?: d ecr[a-z]+)?|screenshot|capture de l ecran|screen)") -> Command.Screenshot
         has(s, "(?:verrouille|bloque|eteins)(?: (?:le telephone|l ecran|mon telephone|le tel|mon tel))?") -> Command.Lock
-        has(s, "(?:lis|lit)(?: moi)? (?:l ecran|ce qu il y a (?:sur l ecran|a l ecran)|la page|ce qui est ecrit|ca)|qu est ce qu il y a (?:sur l ecran|a l ecran)") -> Command.ReadScreen
+        has(s, "(?:lis|lit|lise|ni)(?: moi)? (?:l ecran|ce qu il y a (?:sur l ecran|a l ecran)|la page|ce qui est ecrit|ca)|qu est ce qu il y a (?:sur l ecran|a l ecran)") -> Command.ReadScreen
         has(s, "(?:prends|prend|fais)(?: moi)? (?:une |la )?photo|prends moi en photo|photo") -> Command.TakePhoto
-        has(s, "decroche|reponds|repond|(?:reponds|repond) (?:a l appel|au telephone)|accepte l appel") -> Command.AnswerCall
-        has(s, "raccroche|raccrocher|refuse l appel|rejette l appel|termine l appel") -> Command.HangUp
+        has(s, "decroche|des croches?|reponds|repond|(?:reponds|repond) (?:a l appel|au telephone)|accepte l appel") -> Command.AnswerCall
+        has(s, "raccroche|raccrocher|a l accroche|refuse l appel|rejette l appel|termine l appel") -> Command.HangUp
         has(s, "(?:active|allume|lance|ouvre|demarre|mets)(?: moi)? (?:la |les |le |ma )?(?:camera|gestes?|controle par gestes?|mode gestes?|commandes? par gestes?|camera pour les gestes)|active les gestes a la camera") -> Command.Gestures(true)
         has(s, "(?:desactive|eteins|eteint|coupe|arrete|ferme)(?: moi)? (?:la |ma )?camera") -> Command.CameraOff
         has(s, "(?:desactive|eteins|eteint|coupe|arrete|ferme)(?: moi)? (?:les |le )?(?:gestes?|controle par gestes?|mode gestes?)") -> Command.Gestures(false)
@@ -335,12 +344,12 @@ object CommandParser {
         val verb = "(?:ouvre|affiche|active|allume|desactive|eteins|coupe|mets|va dans|va sur|connecte|connecte moi au|lance)(?: moi)? (?:le |la |les |l |en |mes |mon )?(?:reglages?(?: du| de la| de l| de| d)? |parametres?(?: du| de la| de l| de| d)? |mode )?"
         return when {
             has(s, "$verb(?:wifi|wi fi|wiki)") -> Command.OpenSettings(SettingsPage.WIFI)
-            has(s, "$verb(?:bluetooth|blue tooth|bloutouf)") -> Command.OpenSettings(SettingsPage.BLUETOOTH)
+            has(s, "$verb(?:bluetooth|blue tooth|blou?tou?[a-z]*|blues?|but(?:o|eau| haut[es]?))") -> Command.OpenSettings(SettingsPage.BLUETOOTH)
             has(s, "$verb(?:mode )?avion") -> Command.OpenSettings(SettingsPage.AIRPLANE)
             has(s, "$verb(?:gps|localisation|position)") -> Command.OpenSettings(SettingsPage.LOCATION)
             has(s, "$verb(?:donnees(?: mobiles)?|4g|5g|internet)") -> Command.OpenSettings(SettingsPage.DATA)
             has(s, "(?:$verb)(?:batterie|economie d energie|economiseur de batterie)") -> Command.OpenSettings(SettingsPage.BATTERY)
-            has(s, "(?:$verb)(?:luminosite|ecran|affichage)|(?:monte|baisse|augmente|diminue) la luminosite") -> Command.OpenSettings(SettingsPage.DISPLAY)
+            has(s, "(?:$verb)(?:luminosite|ecran|affichage)|(?:monte|baisse|augmente|diminue) (?:la |sa |ma )?luminosite") -> Command.OpenSettings(SettingsPage.DISPLAY)
             has(s, "(?:ouvre|affiche|va dans|lance)(?: moi)? (?:les |mes )?(?:reglages|parametres)") -> Command.OpenSettings(SettingsPage.MAIN)
             else -> null
         }

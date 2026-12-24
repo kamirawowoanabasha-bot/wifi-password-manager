@@ -26,6 +26,7 @@ import com.jarvis.perso.core.Direction
 import com.jarvis.perso.core.Echo
 import com.jarvis.perso.core.EyesMode
 import com.jarvis.perso.core.Gesture
+import com.jarvis.perso.core.Hearing
 import com.jarvis.perso.core.Step
 import com.jarvis.perso.core.WakeWord
 import com.jarvis.perso.core.normalize
@@ -139,6 +140,7 @@ class JarvisService : LifecycleService() {
             onPhrase = { text, audio -> ui { onPhrase(text, audio) } },
             onCut = { cut -> ui { onCut(cut) } },
             matters = { text -> question?.let { CommandParser.yesNo(text) == null } ?: (armed.open || following.open || WakeWord.find(text) != null || WakeWord.maybe(text)) },
+            clearest = ::clearest,
             onError = { ui { JarvisState.answer.value = "Le micro ne répond pas. Ferme les applications qui l'utilisent, puis relance Jarvis."; shutDown() } },
         )
         ears.far = settings.hearFar
@@ -213,6 +215,16 @@ class JarvisService : LifecycleService() {
     private fun allowed(permission: String) = checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
 
     // --- Écoute ---
+
+    /** Une phrase adressée à Jarvis mais mal comprise est relue autrement, et la version la plus claire est gardée. */
+    @VisibleForTesting internal fun clearest(text: String, again: (Float) -> String): String {
+        val called = armed.open
+        val answer = question != null
+        if (!answer && !called && WakeWord.find(text) == null && !WakeWord.maybe(text) && !WakeWord.perhaps(text)) return text
+        val ai = settings.hasApiKey
+        // Avec une IA, une seule relecture : elle reçoit de toute façon l'enregistrement.
+        return Hearing.clearest(text, if (ai) 1 else 2, { if (answer && CommandParser.yesNo(it) != null) Hearing.CLEAR else Hearing.clarity(it, called, ai) }, again)
+    }
 
     @VisibleForTesting internal fun onPartial(text: String) {
         armed.word()

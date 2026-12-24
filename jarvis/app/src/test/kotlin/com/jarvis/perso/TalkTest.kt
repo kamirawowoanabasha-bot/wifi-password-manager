@@ -96,6 +96,23 @@ class TalkTest {
         assertEquals("personne n'a rien dit : il retourne guetter", Phase.WAITING, JarvisState.phase.value)
     }
 
+    @Test fun `une phrase mal comprise est relue, mais seulement si elle est pour lui`() {
+        var reads = 0
+        fun again(vararg texts: String): (Float) -> String = { texts[reads++] }
+        assertEquals("on regarde la télé ce soir", jarvis.clearest("on regarde la télé ce soir", again())); assertEquals(0, reads)
+        assertEquals("jarvis quelle heure est-il", jarvis.clearest("jarvis keller est-il", again("jarvis quelle heure est-il"))); assertEquals(1, reads)
+        // Un ordre clair suit un mot sans rapport : c'était peut-être son nom.
+        reads = 0; assertEquals("jarvis baisse la luminosité", jarvis.clearest("aujourd'hui baisse la luminosité", again("jarvis baisse la luminosité"))); assertEquals(1, reads)
+        reads = 0; assertEquals("jarvis blabla", jarvis.clearest("jarvis blabla", again("jarvis blablabla", "blabla"))); assertEquals(2, reads)
+        // Après « Jarvis » tout seul, son nom n'est plus attendu.
+        jarvis.onPhrase("jarvis", FloatArray(0)); settle(100)
+        reads = 0; assertEquals("volume à fond", jarvis.clearest("volumes affons", again("volume à fond"))); assertEquals(1, reads)
+        // Avec une IA, une question lui suffit telle quelle, et une phrase obscure n'est relue qu'une fois : elle recevra l'enregistrement.
+        key("AIza-test")
+        reads = 0; jarvis.clearest("jarvis c'est quoi la capitale du japon", again()); assertEquals(0, reads)
+        reads = 0; jarvis.clearest("jarvis blabla", again("jarvis blablabla")); assertEquals(1, reads)
+    }
+
     @Test fun `stop et Jarvis lui coupent la parole`() {
         key("AIza-test")
         val slow = CompletableDeferred<String>()
