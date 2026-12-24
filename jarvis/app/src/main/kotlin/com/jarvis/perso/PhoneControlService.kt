@@ -85,12 +85,19 @@ class Node(val info: AccessibilityNodeInfo, override val box: Box, override val 
     }
 }
 
+/** Un champ garde son identifiant et son indication, même quand le clavier le fait monter. */
+fun keyOf(field: AccessibilityNodeInfo) = "${field.packageName}|${field.viewIdResourceName}|${field.hintText}|${field.className}"
+
 /** Un élément visible à l'écran. */
 class Element(val id: Int, val kind: String, val label: String, val states: String, val piece: Node) {
     val node get() = piece.info
     val box get() = piece.box
     val viewId get() = piece.id
     val interactive get() = kind != "texte"
+    /** Une zone où l'on écrit. */
+    val field get() = kind == "champ"
+    /** Ce qui la distingue des autres. */
+    val key get() = keyOf(node)
     /** Son titre, sans les détails qui suivent. */
     val short get() = label.substringBefore(" · ").take(60)
     override fun toString() = "[$id] $kind « $label »" + (if (states.isEmpty()) "" else " ($states)")
@@ -105,6 +112,9 @@ class Screen(val packageName: String?, val elements: List<Element>, val roots: L
     val page: List<Node> get() = roots.filter { it.info.packageName?.toString() == packageName }.ifEmpty { roots }
 
     val texts: Set<String> by lazy { elements.mapTo(HashSet()) { it.label.take(60) } }
+
+    /** La zone de texte où l'on est en train d'écrire. */
+    val focused: Element? by lazy { elements.firstOrNull { it.field && it.node.isFocused } }
 
     /** Résume l'écran en un nombre : il change dès que quelque chose bouge, sauf un compteur (« 1:23 »). */
     val signature: Int by lazy {
@@ -201,7 +211,7 @@ class Screen(val packageName: String?, val elements: List<Element>, val roots: L
     fun isTab(piece: Node): Boolean = piece.box.top > height * 84 / 100 && piece.box.top >= (scroller?.box?.bottom ?: 0)
     fun isHigh(piece: Node): Boolean = piece.box.bottom < height * 16 / 100
     /** Une conversation ouverte : on y écrit en bas, et le dernier message est en bas aussi. */
-    val isChat get() = elements.any { it.kind == "champ" && it.box.top > height * 4 / 10 }
+    val isChat get() = elements.any { it.field && it.box.top > height * 4 / 10 }
 
     fun inPlayer(element: Element): Boolean = player?.let { element.box.top >= it.top && element.box.bottom <= it.bottom } == true
 
@@ -370,7 +380,7 @@ class PhoneControlService : AccessibilityService() {
     fun keyboard(): Int? = windows.orEmpty().firstOrNull { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }?.let { Rect().also(it::getBoundsInScreen) }?.takeIf { it.height() > resources.displayMetrics.heightPixels / 12 }?.top
 
     fun focusedField(): AccessibilityNodeInfo? =
-        findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.takeIf { it.isEditable } ?: screen().elements.firstOrNull { it.kind == "champ" && it.node.isFocused }?.node
+        findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.takeIf { it.isEditable } ?: screen().elements.firstOrNull { it.field && it.node.isFocused }?.node
 
     fun fieldText(node: AccessibilityNodeInfo): String = if (node.isShowingHintText || node.isPassword) "" else node.text?.toString().orEmpty()
 
@@ -389,8 +399,8 @@ class PhoneControlService : AccessibilityService() {
 
     fun pressEnter(): Boolean = focusedField()?.performAction(AccessibilityAction.ACTION_IME_ENTER.id) == true
 
-    fun scroll(direction: Direction): Boolean {
-        val list = screen().scroller
+    fun scroll(direction: Direction, screen: Screen = screen()): Boolean {
+        val list = screen.scroller
         if (list != null && turn(list, down = direction == Direction.DOWN)) return true
         return swipe(if (direction == Direction.DOWN) Direction.UP else Direction.DOWN)
     }

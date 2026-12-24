@@ -4,7 +4,6 @@ import android.accessibilityservice.AccessibilityService
 import android.view.accessibility.AccessibilityNodeInfo
 import com.jarvis.perso.core.Act
 import com.jarvis.perso.core.Command
-import com.jarvis.perso.core.Labels
 import com.jarvis.perso.core.Listing
 import com.jarvis.perso.core.NameMatcher
 import com.jarvis.perso.core.Ranks
@@ -24,19 +23,28 @@ class Finder(
     /** Raconte ce qu'il fait. Le booléen dit si cela mérite de rester dans la discussion. */
     private val tell: (String, Boolean) -> Unit = { _, _ -> },
     private val confirm: suspend (String) -> Boolean = { false },
+    private val paths: Paths,
     /** Rouvre cette application à sa première page. */
     private val reopen: (String) -> Boolean = { false },
 ) {
     class Hit(val screen: Screen, val element: Element, val score: Double)
-    private class Press(val label: String, val signature: Int)
+    /** Un appui sur [piece]. [stays] : la dernière fois, la page n'a pas changé. [learn] : retient si elle change. [again] : il a pu tomber dans le vide, et serait alors à refaire. */
+    private class Press(val piece: Node, val label: String, val signature: Int, val stays: Boolean, val learn: (Boolean) -> Unit) { var again = !stays }
+    /** La page du dernier geste : ce qu'elle montrait, ses zones de texte, et celle où l'on écrivait. */
+    private class Left(val texts: Set<String>, val fields: Set<String>, val typing: String?)
 
     /** L'application que l'ordre précédent vient de lancer. */
     private var opening: String? = null
     /** Celle qu'elle doit recouvrir. */
     private var under: String? = null
-    /** Ce que montrait l'écran au moment du dernier geste. Tant qu'il n'a pas changé, la page suivante n'est pas arrivée. */
-    private var leaving: Set<String>? = null
+    /** Null dès que l'écran a changé. */
+    private var left: Left? = null
+    /** Le dernier geste vient d'être fait : la page suivante n'est peut-être pas encore arrivée. */
+    var leaving = false
+        private set
     private var movedAt = 0L
+    /** Le temps que prend ce geste : une page qui glisse n'est pas tout de suite prête pour le geste suivant. */
+    private var takes = 0L
     /** On arrive par une application ou un onglet, qui a pu se rouvrir là où on l'avait laissé. */
     private var doorway = false
     private var pressed: Press? = null
@@ -46,6 +54,8 @@ class Finder(
     /** L'application lancée, et les noms touchés depuis. Null dès qu'un autre geste a été fait : tout reprendre pourrait le faire deux fois. */
     private class Road(val app: String) { val names = mutableListOf<Pair<String, Boolean>>() }
     private var road: Road? = null
+    /** L'application vient d'être ouverte, et rien n'y a encore été touché. */
+    val atStart: Boolean get() = road?.names?.isEmpty() == true
     /** L'application se relance : son ancienne page reste parfois affichée un moment. */
     private var relaunched = false
 
@@ -55,36 +65,88 @@ class Finder(
     private fun now() = PhoneControlService.now()
 
     /** L'application au premier plan, ou celle qui va y arriver. */
-    fun front(): String? = opening ?: service().screen().packageName
+    fun front(): String? = opening ?: service().front()
 
-    /** Une application vient d'être lancée. */
-    fun launched(app: String?) { opening = app; under = PhoneControlService.instance?.front(); leaving = null; movedAt = now(); doorway = true; pressed = null; road = app?.let(::Road); relaunched = false }
-
-    /** Un geste va changer la page. */
-    fun moving(screen: Screen, doorway: Boolean = false) { road = null; leave(screen, doorway) }
-
-    private fun leave(screen: Screen, doorway: Boolean) { leaving = screen.texts; movedAt = now(); this.doorway = doorway; relaunched = false }
-
-    /** Attend que l'écran soit prêt, pour un ordre qui agit sur ce qui est affiché sans rien y chercher. */
-    suspend fun settle() {
-        val app = opening
-        opening = null; leaving = null; doorway = false; pressed = null
-        val control = PhoneControlService.instance ?: return delay(1_500)
-        control.settled(app = app, capMs = if (app == null) 2_200 else 6_000)
+    /** Une application vient d'être lancée. [under] : celle qu'elle doit recouvrir. */
+    fun launched(app: String?, under: String? = PhoneControlService.instance?.front()) {
+        opening = app; this.under = under
+        arrived(); movedAt = now(); takes = 0; doorway = true; pressed = null; road = app?.let(::Road); relaunched = false
     }
+
+    /** On est sur une nouvelle page. */
+    private fun arrived() { left = null; leaving = false }
+
+    /** Un geste va changer la page. [takes] : le temps qu'il lui faut pour glisser. */
+    fun moving(screen: Screen, doorway: Boolean = false, takes: Long = 0) { road = null; pressed = null; leave(screen, doorway); this.takes = takes }
+
+    private fun leave(screen: Screen, doorway: Boolean) {
+        left = Left(screen.texts, screen.elements.filter(Element::field).mapTo(HashSet()) { it.key }, screen.focused?.key)
+        leaving = true
+        movedAt = now(); takes = 0; this.doorway = doorway; relaunched = false
+    }
+
+    /** L'application lancée est devant. Certaines s'affichent sous un autre nom : passé un délai, ce qui est à l'écran suffit. Si c'est toujours l'ancienne, elle démarre encore. */
+    private fun inFront(screen: Screen): Boolean = opening.let { app -> app == null || screen.packageName == app || now() - movedAt >= if (screen.packageName == under) 15_000 else 7_000 }
+
+    /**
+     * Attend que la page soit là, pour un ordre qui agit sur ce qui est affiché sans rien y chercher.
+     * Une vidéo bouge sans cesse : il suffit que ce soit la même page depuis un instant.
+     */
+    suspend fun settle() {
+        val control = PhoneControlService.instance ?: return delay(1_500)
+        val launched = opening != null
+        val cap = if (launched) OPENING_MS else 4_000L
+        val start = now()
+        var last: Screen? = null
+        var same = start
+        var here = -1L
+        while (true) {
+            val screen = control.screen()
+            val time = now()
+            if (last == null || screen.packageName != last.packageName || screen.differs(last.texts)) same = time
+            last = screen
+            if (inFront(screen)) {
+                if (here < 0) here = time
+                val since = time - movedAt
+                val moved = left?.let { screen.differs(it.texts) } != false
+                val loaded = !screen.loading || time - here >= if (launched) 3_000 else 1_500
+                // Un geste qui n'a rien changé est fini lui aussi.
+                val over = since >= when { moved -> takes; pressed == null -> takes + REACT_MS; pressed?.stays == true -> REACT_MS; else -> 1_000 }
+                if (loaded && over && (takes > 0 && moved || time - same >= STILL_MS) && (!launched || time - here >= 500)) { if (left != null && !doorway) pressed?.learn(!moved); break }
+            }
+            if (time - start >= cap) break
+            delay(LOOK_MS)
+        }
+        opening = null; arrived(); doorway = false; pressed = null
+    }
+
+    /** Une autre application va s'ouvrir : celle-ci finit de démarrer, ou au moins de réagir au dernier geste, avant de laisser sa place. */
+    suspend fun yield() { if (opening != null) settle() else delay((REACT_MS - (now() - movedAt)).coerceIn(0, REACT_MS)) }
 
     // --- Regarder ---
 
-    private fun ready(screen: Screen, reactMs: Long): Boolean {
-        opening?.let { app ->
-            // Certaines applications s'affichent sous un autre nom : passé un délai, ce qui est à l'écran suffit. Si c'est toujours l'ancienne, elle démarre encore.
-            if (screen.packageName != app && now() - movedAt < (if (screen.packageName == under) 15_000 else 7_000)) return false
-            opening = null
+    /** [reacted] : ce qui montre que l'application a réagi, même si la page est presque la même. [trust] : croire que la page ne changera pas, si c'était le cas la dernière fois. */
+    private fun ready(screen: Screen, reactMs: Long, trust: Boolean, reacted: (Screen) -> Boolean): Boolean {
+        if (!inFront(screen)) return false
+        opening = null
+        val before = left ?: return true
+        when {
+            screen.differs(before.texts) -> { arrived(); pressed?.learn(false) }
+            !leaving -> Unit
+            now() - movedAt >= (if (relaunched) 4_000 else reactMs) -> if (!doorway) pressed?.learn(true)
+            !reacted(screen) && !(trust && done(screen)) -> return false
         }
-        val before = leaving ?: return true
-        if (!screen.differs(before) && now() - movedAt < (if (relaunched) 4_000 else reactMs)) return false
-        leaving = null
+        leaving = false
         return true
+    }
+
+    /** La page ne changera pas : la dernière fois elle n'avait pas bougé, ou l'interrupteur touché vient de basculer sous nos yeux. */
+    private fun done(screen: Screen): Boolean {
+        val last = pressed ?: return false
+        if (doorway) return false
+        val piece = last.piece
+        if (piece.checkable && SWITCH.containsMatchIn(piece.type)) return screen.elements.any { it.box == piece.box && it.piece.type == piece.type && it.piece.checked != piece.checked }
+        return last.stays && now() - movedAt >= REACT_MS
     }
 
     /** Le temps passé à chercher. Quand le téléphone rame, un seul regard prend des secondes : elles ne comptent pas en entier, sinon il perdrait patience sans avoir rien vu. */
@@ -96,7 +158,9 @@ class Finder(
     }
 
     /** Regarde l'écran plusieurs fois par seconde, jusqu'à ce que [look] trouve. Elle reçoit aussi depuis combien de temps plus rien ne bouge. [emptyMs] : ce qu'on laisse à une page vide pour se remplir. */
-    private suspend fun <T : Any> watch(what: String, limitMs: Long, reactMs: Long = 1_000, emptyMs: Long = 8_000, look: suspend (Screen, Long) -> T?): T? {
+    private suspend fun <T : Any> watch(
+        what: String, limitMs: Long, reactMs: Long = 1_000, emptyMs: Long = 8_000, trust: Boolean = true, reacted: (Screen) -> Boolean = { false }, look: suspend (Screen, Long) -> T?,
+    ): T? {
         val patience = Patience()
         var mark = 0
         var still = 0L
@@ -106,7 +170,7 @@ class Finder(
             val screen = service().screen()
             val time = patience.spend(SLOW_LOOK_MS)
             if (screen.signature != mark || screen.loading) { mark = screen.signature; still = time }
-            if (ready(screen, reactMs)) {
+            if (ready(screen, reactMs, trust, reacted)) {
                 if (arrived < 0) arrived = time
                 // Une vidéo ou une animation bouge sans cesse : au bout de trois secondes, la page est quand même là. Une page vide, elle, attend sans doute le réseau.
                 look(screen, maxOf(time - still, time - arrived - if (screen.blank) emptyMs else 3_000))?.let { return it }
@@ -120,8 +184,34 @@ class Finder(
     }
 
     /** Le premier élément qui convient, dès qu'il apparaît. */
-    suspend fun first(what: String, limitMs: Long, match: (Element) -> Boolean): Hit? = watch(what, limitMs) { screen, _ ->
-        screen.elements.firstOrNull { it.interactive && it.node.isEnabled && match(it) }?.let { Hit(screen, it, 1.0) }
+    suspend fun first(what: String, limitMs: Long, match: Screen.(Element) -> Boolean): Hit? = watch(what, if (opening != null) OPENING_MS else limitMs) { screen, _ ->
+        screen.elements.firstOrNull { it.interactive && it.node.isEnabled && screen.match(it) }?.let { Hit(screen, it, 1.0) }
+    }
+
+    /**
+     * La zone où écrire : celle qui vient de s'activer, sinon celle de la page une fois en place. S'il n'y en a pas, touche d'abord ce qui l'ouvre, comme « Ajouter un commentaire ».
+     * [door] : à quoi le reconnaître. Null s'il n'y a nulle part où écrire.
+     */
+    suspend fun field(patient: Boolean, door: Regex? = DOOR): Element? {
+        var field: Element? = null
+        var way: Hit? = null
+        var helped = 0
+        fun fresh(screen: Screen) = screen.focused != null && screen.focused?.key != left?.typing
+        watch("la zone de texte", if (opening != null) OPENING_MS else if (patient) PATIENT_MS else 1_500, reacted = ::fresh) { screen, calm ->
+            // Sur la page d'avant, une zone de texte attend peut-être encore que la suivante arrive.
+            val stale = left != null && calm < 3_000
+            val fields = screen.elements.filter { it.field && it.node.isEnabled }
+            field = screen.focused?.takeIf { fresh(screen) || !stale } ?: if (calm < 300 || screen.focused != null) null else fields.firstOrNull { !it.node.isPassword && !(stale && it.key in left?.fields.orEmpty()) }
+            if (field == null && calm >= 700) when {
+                patient && calm >= 1_000 && helped < 2 && nudge(screen) -> helped++
+                fields.isEmpty() && !stale && door != null -> way = screen.elements.filter { it.interactive && it.node.isEnabled && it.label != pressed?.label && door.containsMatchIn(normalize(it.label)) }.maxByOrNull { it.box.width }?.let { Hit(screen, it, 1.0) }
+            }
+            // Rien ne viendra plus.
+            if (field != null || way != null || calm >= 4_000) Unit else null
+        }
+        val opened = way ?: return field
+        press(opened)
+        return field(patient = true, door = null)
     }
 
     /** Ce bouton, s'il est déjà sous les yeux. */
@@ -138,99 +228,104 @@ class Finder(
         return hit
     }
 
-    /** Ce qu'on cherche. Les notes sont gardées : les mêmes textes reviennent à chaque lecture. */
-    private class Wanted(label: String, exact: Boolean = false) {
-        private val names = if (exact) listOf(label) else Labels.namesFor(label)
-        /** « Le son Bottega » se dit d'une ligne de liste : elle vaut la peine de défiler longtemps. */
-        val listed = names.size > 1
-        private val notes = HashMap<String, Double>()
-
-        fun note(text: String): Double = notes.getOrPut(text) { names.withIndex().maxOf { (i, name) -> likeness(name, text) - i * 0.01 } }
-
-        private fun likeness(name: String, text: String): Double {
-            val wanted = normalize(name)
-            if (wanted == normalize(text)) return 1.0
-            val parts = text.split(" · ").filter { it.isNotBlank() }
-            var best = 0.0
-            for ((i, part) in parts.withIndex()) {
-                val shown = normalize(part.take(120))
-                // « Bottega » plutôt que « Bottega, remix de l'été ».
-                val extra = (shown.count { it == ' ' } - wanted.count { it == ' ' }).coerceIn(0, 6)
-                best = maxOf(best, (NameMatcher.likeness(name, part.take(120)) - extra * 0.01) * if (i == 0) 1.0 else 0.97)
-            }
-            if (parts.size > 1) best = maxOf(best, NameMatcher.likeness(name, text.take(120)) * 0.94)
-            // « Plus d'options pour Bottega » n'est pas Bottega.
-            val aside = ASIDE.find(normalize(text))?.value
-            return if (aside != null && !wanted.startsWith(aside)) best - 0.2 else best
-        }
-
-        private fun noted(screen: Screen, player: Boolean): Sequence<Pair<Element, Double>> = screen.elements.asSequence()
-            .filter { it.node.isEnabled && (it.kind != "champ" || it.node.isShowingHintText || it.node.text.isNullOrEmpty()) && screen.inPlayer(it) == player }
-            .map { it to note(it.label) }
-            .filter { it.second >= WEAK }
-
-        private fun value(noted: Pair<Element, Double>) = noted.second + if (noted.first.interactive) 0.05 else 0.0
-
-        fun best(screen: Screen, player: Boolean = false): Hit? = noted(screen, player).maxByOrNull(::value)?.let { (element, note) -> Hit(screen, element, note) }
-
-        /** Tous ceux qui portent aussi bien ce nom, dans l'ordre de l'écran. */
-        fun twins(screen: Screen): List<Element> {
-            val all = noted(screen, player = false).toList()
-            val top = all.maxOfOrNull(::value) ?: return emptyList()
-            return if (all.maxOf { it.second } < NameMatcher.SURE) emptyList() else all.filter { value(it) > top - 0.001 }.map { it.first }
-        }
-
-        companion object { const val WEAK = 0.6 }
-    }
-
     // --- Appuyer sur un nom ---
+
+    /** Ce qu'une recherche à l'écran a donné. [close] : le nom le plus proche. [turns] : combien de pages il a fallu tourner. [scrolled] : tout a été parcouru. */
+    private class Found(val hit: Hit?, val close: Hit?, val turns: Int, val scrolled: Boolean)
+
+    /**
+     * Cherche [wanted] : s'il est là, aussitôt ; sinon il laisse la page charger, puis la fait défiler de [most] pages au plus.
+     * [brief] : n'attend pas un nom qui n'est pas là. [alikeMs] : le calme qu'il faut avant de se contenter d'un nom qui sonne pareil, ou [NEVER].
+     */
+    private suspend fun find(wanted: Wanted, what: String, patient: Boolean, most: Int = MANY, brief: Boolean = false, alikeMs: Long = 0): Found {
+        val limit = if (opening != null) OPENING_MS else if (patient) PATIENT_MS else 1_500L
+        val cap = if (brief) 10_000L else if (patient || wanted.listed) 25_000L else 8_000L
+        val last = wanted.path?.turns ?: 0
+        /** La dernière fois, il était plus bas : inutile d'attendre pour y aller. */
+        var quick = last in 1..most
+        /** La page déjà parcourue de haut en bas : on ne recommence que si une autre arrive. */
+        var searched: Set<String>? = null
+        var helped = 0
+        var turns = 0
+        var close: Hit? = null
+        var hit: Hit? = null
+        fun sure(best: Hit, alike: Boolean) = best.score >= NameMatcher.SURE && (alike || wanted.exact(best.element.label))
+        fun keep(best: Hit?) { if (best != null && best.score > (close?.score ?: 0.0)) close = best }
+        suspend fun scroll(screen: Screen, most: Int, back: Boolean) {
+            val (found, turned) = search(screen, what, cap, most, back) { page -> wanted.best(page).also(::keep)?.takeIf { sure(it, alike = alikeMs != NEVER) } }
+            hit = found; turns = turned
+        }
+        watch(what, limit) { screen, calm ->
+            val best = wanted.best(screen)
+            when {
+                best != null && (sure(best, alike = calm >= alikeMs) || !brief && best.score >= PROBABLE && calm >= 600) -> hit = best
+                quick && calm >= 300 && !screen.loading && screen.scroller != null -> { quick = false; scroll(screen, last + 1, back = false) }
+                calm < (if (patient) 1_000 else 400) -> Unit
+                patient && helped < 4 && help(screen) -> helped++
+                // Tout a été essayé ici : inutile d'attendre davantage pour aller voir ailleurs, ou repartir du début.
+                screen.scroller == null || most == 0 || searched?.let { !screen.differs(it) } == true -> { keep(best); if (brief || calm >= 2_500 && known && road != null) return@watch Unit }
+                else -> {
+                    keep(best)
+                    scroll(screen, most, back = most == MANY)
+                    searched = service().screen().texts
+                }
+            }
+            if (hit == null) null else Unit
+        }
+        return Found(hit, close, turns, searched != null)
+    }
 
     /**
      * Appuie sur ce qui s'appelle [label]. [patient] : l'ordre en suit d'autres, la page peut encore charger.
      * [on] : l'état voulu, si c'est un interrupteur. [long] : en laissant le doigt posé. [approve] a le dernier mot avant d'appuyer.
      */
     suspend fun click(label: String, exact: Boolean = false, patient: Boolean = false, on: Boolean? = null, long: Boolean = false, approve: suspend (String) -> Boolean = { true }): String {
-        val wanted = Wanted(label, exact)
-        val limit = if (opening != null) OPENING_MS else if (patient) PATIENT_MS else 1_500L
-        val cap = if (patient || wanted.listed) 25_000L else 8_000L
-        /** La page déjà parcourue de haut en bas : on ne recommence que si une autre arrive. */
-        var searched: Set<String>? = null
-        var helped = 0
-        var close: Hit? = null
-        var hit: Hit? = null
-        watch(label, limit) { screen, calm ->
-            val best = wanted.best(screen)
-            when {
-                best != null && (best.score >= NameMatcher.SURE || best.score >= PROBABLE && calm >= 600) -> hit = best
-                calm < (if (patient) 1_000 else 400) -> Unit
-                patient && helped < 4 && help(screen) -> helped++
-                // Tout a été essayé ici : inutile d'attendre davantage pour repartir du début.
-                screen.scroller == null || searched?.let { !screen.differs(it) } == true -> if (calm >= 2_500 && known && road != null) return@watch Unit
-                else -> {
-                    if (best != null) close = best
-                    hit = search(label, cap) { page -> wanted.best(page)?.let { best -> if (best.score > (close?.score ?: 0.0)) close = best; best.takeIf { it.score >= NameMatcher.SURE } } }
-                    searched = service().screen().texts
-                }
-            }
-            if (hit == null) null else Unit
-        }
+        val wanted = Wanted(label, exact, paths.of(front(), label))
+        val found = find(wanted, label, patient)
+        var hit = found.hit
         // Rien de sûr, même en faisant défiler : le nom le plus proche, avec accord s'il est vraiment différent.
-        if (hit == null) close?.takeIf { it.element.interactive && (it.score >= PROBABLE || !(known && road != null) && confirm("Je ne vois pas « $label ». Tu veux dire « ${it.element.short} » ?")) }?.let { near ->
-            val name = Wanted(near.element.label, exact = true)
-            hit = name.best(service().screen())?.takeIf { it.score >= 0.95 } ?: search(near.element.short, cap) { page -> name.best(page)?.takeIf { it.score >= 0.95 } }
+        if (hit == null) found.close?.takeIf { it.element.interactive && (it.score >= PROBABLE || !(known && road != null) && confirm("Je ne vois pas « $label ». Tu veux dire « ${it.element.short} » ?")) }?.let { near ->
+            val page = service().screen()
+            hit = same(near, page) ?: search(page, near.element.short, 25_000) { now -> same(near, now) }.first
         }
         // La barre de lecture ne vaut que s'il n'y a rien d'autre.
-        val found = hit ?: wanted.best(service().screen(), player = true)?.takeIf { it.score >= NameMatcher.SURE }
+        val best = hit ?: wanted.best(service().screen(), player = true)?.takeIf { it.score >= NameMatcher.SURE }
             ?: if (restart(approve)) return click(label, exact, patient, on, long, approve)
-            else throw NotPossible(if (searched != null) "Je ne vois pas « $label », même en faisant défiler." else "Je ne vois pas « $label » à l'écran.", aiMayHelp = true)
-        val switch = if (on == null) null else found.screen.toggle(found.element.piece) ?: throw NotPossible("Je ne trouve pas l'interrupteur « $label ».", aiMayHelp = true)
+            else throw NotPossible(if (found.scrolled) "Je ne vois pas « $label », même en faisant défiler." else "Je ne vois pas « $label » à l'écran.", aiMayHelp = true)
+        val switch = if (on == null) null else best.screen.toggle(best.element.piece) ?: throw NotPossible("Je ne trouve pas l'interrupteur « $label ».", aiMayHelp = true)
         if (switch != null && switch.checked == on) return ""
-        if (!approve(found.element.label)) throw NotPossible("D'accord, je n'appuie pas.")
         val way = road.takeIf { on == null && !long }
-        if (!press(found.screen, switch ?: found.element.piece, found.element.label, long)) throw NotPossible("Je n'arrive pas à appuyer sur « $label ».", aiMayHelp = true)
+        take(best, label, switch, long, approve)
+        paths.found(best.screen.packageName, label, best.element.label, found.turns)
         road = way?.apply { names += label to exact }
         return ""
     }
+
+    /** Le même bouton, s'il est toujours là. */
+    fun same(hit: Hit, page: Screen = service().screen()): Hit? = Wanted(hit.element.label, exact = true).best(page)?.takeIf { it.score >= 0.95 }
+
+    private suspend fun take(hit: Hit, label: String, switch: Node? = null, long: Boolean = false, approve: suspend (String) -> Boolean) {
+        if (!approve(hit.element.label)) throw NotPossible("D'accord, je n'appuie pas.")
+        if (!press(hit.screen, switch ?: hit.element.piece, hit.element.label, long, label)) throw NotPossible("Je n'arrive pas à appuyer sur « $label ».", aiMayHelp = true)
+    }
+
+    /**
+     * Comme [click], mais sans insister : faux si ce nom n'est pas là. [turns] : de combien de pages faire défiler. [by] : par où l'on est passé pour arriver ici.
+     * [alikeMs] : le calme qu'il faut avant de se contenter d'un nom qui sonne pareil.
+     */
+    suspend fun seek(label: String, exact: Boolean, turns: Int, by: Paths.By, alikeMs: Long, approve: suspend (String) -> Boolean): Boolean {
+        val app = front()
+        val found = find(Wanted(label, exact, paths.of(app, label)), label, patient = true, most = turns, brief = true, alikeMs = alikeMs)
+        closest = found.close
+        val hit = found.hit ?: return false
+        take(hit, label, approve = approve)
+        paths.found(app, label, hit.element.label, found.turns, by)
+        return true
+    }
+
+    /** Ce que [seek] a vu de plus proche, sans oser appuyer. */
+    var closest: Hit? = null
+        private set
 
     /** Rouvre l'application et refait le même chemin, une seule fois. Faux si ce n'est pas possible. */
     private suspend fun restart(approve: suspend (String) -> Boolean): Boolean {
@@ -238,12 +333,18 @@ class Finder(
         road = null
         if (!known) return false
         tell("Je ne m'y retrouve pas : je reprends depuis le début", true)
+        if (!reset(way.app)) return false
+        for ((label, exact) in way.names) click(label, exact, patient = true, approve = approve)
+        return true
+    }
+
+    /** Rouvre [app] à sa première page. */
+    fun reset(app: String): Boolean {
         val old = service().screen()
-        if (!reopen(way.app)) return false
+        if (!reopen(app)) return false
         opening = null; pressed = null
         leave(old, doorway = true)
         relaunched = true
-        for ((label, exact) in way.names) click(label, exact, patient = true, approve = approve)
         return true
     }
 
@@ -291,48 +392,65 @@ class Finder(
         return press(hit).also { road = way?.apply { names += name to false } }
     }
 
-    private fun press(screen: Screen, piece: Node, label: String, long: Boolean = false): Boolean {
+    /** [asked] : le nom demandé, qui retient ce que fait ce bouton. */
+    private fun press(screen: Screen, piece: Node, label: String, long: Boolean = false, asked: String = label): Boolean {
         moving(screen, doorway = screen.isTab(piece))
+        // Il touche exprès cette zone de texte : c'est bien là qu'il veut écrire.
+        if (piece.info.isEditable) left = left?.let { Left(it.texts, it.fields - keyOf(piece.info), null) }
         if (long) return service().hold(piece)
-        pressed = Press(label, screen.signature)
+        val app = screen.packageName
+        pressed = Press(piece, label, screen.signature, paths.of(app, asked)?.stays == true) { stays -> paths.learn(app, asked, stays) }
         return service().click(piece)
     }
 
     /** Ce qu'on cherche n'est pas là et plus rien ne bouge : ce que tenterait une personne. Vrai si quelque chose a été fait. */
     private fun help(screen: Screen): Boolean {
+        if (nudge(screen)) return true
+        // L'application s'est rouverte là où on l'avait laissée : on revient en arrière.
+        if (doorway && screen.elements.any { it.interactive && screen.isHigh(it.piece) && BACK.containsMatchIn(normalize(it.label)) }) {
+            leave(screen, doorway = true)
+            return service().performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
+        }
+        return false
+    }
+
+    /** Refait un appui perdu, ou ferme ce qui recouvre la page. */
+    private fun nudge(screen: Screen): Boolean {
         val control = service()
         // L'appui précédent est tombé dans le vide : l'application n'était pas encore prête.
-        pressed?.let { last ->
-            pressed = null
+        pressed?.takeIf { it.again }?.let { last ->
+            last.again = false
             // Cette fois avec le doigt : certaines applications n'écoutent que lui.
             if (screen.signature == last.signature) Wanted(last.label, exact = true).best(screen)?.takeIf { it.score >= 0.95 }?.let { leave(screen, doorway); return if (screen.clear(it.element)) control.touch(it.element.box) else control.click(it.element) }
         }
         // Une publicité ou une question par-dessus : « Plus tard », « Non merci ».
         screen.elements.firstOrNull { it.interactive && DISMISS.matches(normalize(it.label)) }?.let { leave(screen, doorway); return control.click(it) }
-        // L'application s'est rouverte là où on l'avait laissée : on revient en arrière.
-        if (doorway && screen.elements.any { it.interactive && screen.isHigh(it.piece) && BACK.containsMatchIn(normalize(it.label)) }) {
-            leave(screen, doorway = true)
-            return control.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
-        }
         return false
     }
 
     // --- Faire défiler ---
 
-    /** Fait défiler pour trouver : jusqu'en bas, puis en remontant jusqu'en haut. */
-    private suspend fun <T : Any> search(what: String, capMs: Long, look: (Screen) -> T?): T? {
+    /** Fait défiler pour trouver : jusqu'en bas, puis, si [back], en remontant jusqu'en haut. [most] : pas plus de pages que ça. Renvoie aussi combien de pages plus bas c'était. */
+    private suspend fun search(from: Screen, what: String, capMs: Long, most: Int = MANY, back: Boolean = true, look: (Screen) -> Hit?): Pair<Hit?, Int> {
         val patience = Patience()
-        var screen = service().screen()
-        if (screen.scroller == null) return null
+        var screen = from
+        if (screen.scroller == null) return null to 0
         tell("Je fais défiler pour trouver « $what »…", false)
-        for (down in listOf(true, false)) while (patience.spend(SLOW_TURN_MS) < capMs) {
+        var turns = 0
+        for (down in if (back) listOf(true, false) else listOf(true)) while (patience.spend(SLOW_TURN_MS) < capMs && (!down || turns < most)) {
             screen = advance(screen, down) ?: break
-            look(screen)?.let { return it }
+            if (down) turns++
+            look(screen)?.let { hit ->
+                if (hit.element.piece.clickable) return hit to if (down) turns else 0
+                // Il faudra le toucher du doigt : la liste finit d'abord de glisser.
+                delay(REACT_MS)
+                service().screen().let(look)?.let { return it to if (down) turns else 0 }
+            }
         }
-        return null
+        return null to 0
     }
 
-    /** La page suivante, une fois en place. Null au bout de la liste. */
+    /** La page suivante. Null au bout de la liste. */
     private suspend fun advance(screen: Screen, down: Boolean): Screen? {
         val control = service()
         val list = screen.scroller ?: return null
@@ -349,10 +467,11 @@ class Finder(
         // Au moins trois regards, même quand le téléphone rame : la liste n'a peut-être pas encore bougé.
         var looks = 0
         while (looks < 3 || now() - start < 1_800) {
-            delay(TURN_MS)
+            // Au bout de ce temps elle a presque fini de ralentir, et la page d'après partira de là : aucune ligne n'est sautée.
+            delay(if (looks == 0) GLIDE_MS else TURN_MS)
             val next = control.screen()
             looks++
-            if (next.texts == last.texts && next.texts != screen.texts) return next
+            if (next.texts != screen.texts) return next
             if (looks >= 3 && now() - start > 800 && next.signature == screen.signature) return null
             last = next
         }
@@ -373,12 +492,12 @@ class Finder(
         val name = Ranks.describe(command.rank, thing)
         val limit = if (opening != null) OPENING_MS else if (patient) PATIENT_MS else 2_500L
         // Une page qu'on vient d'ouvrir a pu rester au milieu : on compte depuis le haut. Sinon, depuis ce que l'utilisateur voit.
-        var climb = patient && (opening != null || leaving != null) && command.rank > 0
+        var climb = patient && (opening != null || leaving) && command.rank > 0
         var keys: List<String>? = null
         var since = 0L
         var helped = 0
         var lower = 0
-        val choice = watch(name, limit, reactMs = 2_000) { screen, calm ->
+        val choice = watch(name, limit, reactMs = 2_000, trust = false) { screen, calm ->
             val list = Listing.find(screen.page, thing)
             if (list == null) {
                 // La liste est peut-être plus bas, sous une grande image.
@@ -454,13 +573,22 @@ class Finder(
         const val LOOK_MS = 120L
         const val SLOW_LOOK_MS = 500L
         const val SLOW_TURN_MS = 2_000L
+        const val GLIDE_MS = 300L
         const val TURN_MS = 100L
+        /** Le temps qu'une application met à réagir à un appui. */
+        const val REACT_MS = 300L
+        const val STILL_MS = 250L
+        const val MANY = Int.MAX_VALUE
+        const val NEVER = Long.MAX_VALUE
         const val LAZY_MS = 900L
         const val OPENING_MS = 20_000L
         const val PATIENT_MS = 12_000L
         const val PROBABLE = 0.75
-        val ASIDE = Regex("^(?:plus d options|autres options|options|menu|more|ajouter|aimer|j aime|like|telecharger|download|supprimer|retirer|partager|share|effacer|modifier|masquer|remove|add|lire|lecture|play|rechercher|recherche|search)\\b")
+        /** Ce qui ne fait que basculer. Un filtre se coche aussi, mais il change la liste. */
+        val SWITCH = Regex("Switch|CheckBox|ToggleButton")
         val DISMISS = Regex("(?:plus tard|pas maintenant|non merci|ignorer|passer|fermer|fermer la (?:pub|publicite|fenetre)|close|dismiss|not now|skip|no thanks|maybe later)")
         val BACK = Regex("^(?:retour|revenir|precedent|navigate up|back|go back|reduire|remonter)\\b")
+        /** Ce qui ouvre une zone de texte sans en être une. */
+        val DOOR = Regex("\\b(?:(?:ajoute[rz]?|ecri(?:re|vez|s)|laisse[rz]?|envoye[rz]?|add|write|send) (?:un |une |ton |ta |votre |a |your )?(?:commentaire|message|reponse|comment|reply)|(?:votre|ton|your) (?:message|commentaire|comment)|quoi de neuf|exprimez vous|what s (?:new|happening|on your mind))\\b")
     }
 }

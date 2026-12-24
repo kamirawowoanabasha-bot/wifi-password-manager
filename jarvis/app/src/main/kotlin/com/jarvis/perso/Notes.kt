@@ -14,7 +14,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /** Une petite liste gardée sur le téléphone. */
-private class Shelf(context: Context, private val key: String) {
+internal class Shelf(context: Context, private val key: String) {
     private val prefs = context.applicationContext.getSharedPreferences("notes", Context.MODE_PRIVATE)
     fun read(): List<JSONObject> = runCatching { JSONArray(prefs.getString(key, "[]")).let { list -> List(list.length()) { list.getJSONObject(it) } } }.getOrDefault(emptyList())
     fun write(items: List<JSONObject>) = prefs.edit { putString(key, JSONArray(items).toString()) }

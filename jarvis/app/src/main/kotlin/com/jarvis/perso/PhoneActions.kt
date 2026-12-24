@@ -26,6 +26,8 @@ import com.jarvis.perso.core.Act
 import com.jarvis.perso.core.Channel
 import com.jarvis.perso.core.Command
 import com.jarvis.perso.core.CommandParser
+import com.jarvis.perso.core.Detours
+import com.jarvis.perso.core.Labels
 import com.jarvis.perso.core.Listing
 import com.jarvis.perso.core.Match
 import com.jarvis.perso.core.Media
@@ -34,13 +36,17 @@ import com.jarvis.perso.core.Numbers
 import com.jarvis.perso.core.Recipes
 import com.jarvis.perso.core.Safety
 import com.jarvis.perso.core.SettingsPage
+import com.jarvis.perso.core.Step
 import com.jarvis.perso.core.Thing
 import com.jarvis.perso.core.Utterance
 import com.jarvis.perso.core.VolumeFader
+import com.jarvis.perso.core.leads
 import com.jarvis.perso.core.normalize
+import com.jarvis.perso.core.standsAlone
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 import android.provider.Settings as AndroidSettings
@@ -64,7 +70,12 @@ class PhoneActions(
         get() = PhoneControlService.instance
             ?: throw NotPossible(KeepAlive.controlProblem(context))
 
-    private val finder = Finder({ control }, tell, confirm, ::restart)
+    private val paths = Paths(context)
+    private val finder = Finder({ control }, tell, confirm, paths, ::restart)
+    private val music by lazy { Music(finder, bars, paths, tell, confirm) { query -> ask(query) } }
+    private val bars = SearchBars({ control }, finder, settings, ::isHome) { runCatching { launch(Intent(SearchManager.INTENT_ACTION_GLOBAL_SEARCH)) }.isSuccess }
+    /** L'ordre précédent a ouvert une recherche : ce qu'on y écrit remplace l'ancienne. */
+    private var searching = false
 
     /**
      * Renvoie la phrase à dire, ou une chaîne vide si l'action se voit d'elle-même.
@@ -74,6 +85,8 @@ class PhoneActions(
         if (context.getSystemService(KeyguardManager::class.java).isKeyguardLocked && !allowedWhenLocked(command))
             throw NotPossible("Ton téléphone est verrouillé. Déverrouille-le d'abord.")
         val approve: suspend (String) -> Boolean = { label -> !careful || approved(label) }
+        val fresh = searching
+        searching = command is Command.SearchBar
         return when (command) {
             is Command.OpenApp -> openApp(command.name, patient, command.inside, approve)
             is Command.Call -> call(command.contact)
@@ -87,20 +100,21 @@ class PhoneActions(
             is Command.WebSearch -> look(command.query, patient)
             is Command.Navigate -> navigate(command)
             is Command.OpenSettings -> settings(command.page)
-            is Command.Scroll -> { finder.moving(control.screen()); done(control.scroll(command.direction), "Je n'arrive pas à faire défiler ici.") }
-            is Command.Swipe -> { finder.moving(control.screen()); done(control.swipe(command.direction, command.at), "Je n'arrive pas à glisser ici.") }
+            is Command.Scroll -> control.screen().let { finder.moving(it, takes = if (it.scroller == null) SWIPE_MS else SCROLL_MS); done(control.scroll(command.direction, it), "Je n'arrive pas à faire défiler ici.") }
+            is Command.Swipe -> { finder.moving(control.screen(), takes = SWIPE_MS); done(control.swipe(command.direction, command.at), "Je n'arrive pas à glisser ici.") }
             is Command.Click -> when {
                 // Il a montré lui-même quoi répondre aux cookies : inutile de lui redemander à chaque fois.
                 command.maybe -> finder.maybe(command.label) { label -> COOKIES.matches(normalize(label)) || approve(label) }
                 command.nth > 1 -> finder.click(command.label, command.nth, patient, approve)
-                else -> finder.click(command.label, command.exact, patient, command.on, command.long, approve)
+                else -> press(command, patient, approve)
             }
             is Command.Touch -> touch(command, approve)
             is Command.Pick -> pick(command, patient, approve)
-            Command.Enter -> enter(careful)
-            is Command.SearchHere -> searchHere(command.query, patient)
+            Command.Enter -> enter(careful, patient)
+            is Command.SearchBar -> bar(command.phone, patient)
+            is Command.SearchHere -> searchHere(command.query, command.phone, patient)
             is Command.Teach -> teach(command)
-            is Command.TypeText -> { finder.stray(); done(control.type(command.text, append = !command.whole), "Je ne vois pas de champ où écrire. Touche d'abord la zone de texte.") }
+            is Command.TypeText -> write(command.text, patient, whole = command.whole || fresh)
             is Command.Remind -> remind(command)
             Command.ReadReminders -> reminders.all.let { list -> if (list.isEmpty()) "Tu n'as aucun rappel." else "Tu as ${list.size} rappel${if (list.size > 1) "s" else ""}. " + list.take(5).joinToString(" ") { "${it.what.ifEmpty { "Sans titre" }.replaceFirstChar(Char::uppercase)}, ${reminders.describe(it)}." } }
             Command.CancelReminders -> cancelReminders()
@@ -137,16 +151,28 @@ class PhoneActions(
         return done(control.finger(x.toFloat(), y.toFloat()), "Je n'arrive pas à toucher cet endroit.")
     }
 
+    /** Appuie sur un nom. Un album ou une playlist se cherche aussi dans la bibliothèque de l'application de musique, et avec sa recherche. */
+    private suspend fun press(command: Command.Click, patient: Boolean, approve: suspend (String) -> Boolean): String {
+        val app = if (command.on == null && !command.long && Labels.isTitle(command.label, command.exact)) finder.front()?.takeIf { it in MUSIC } else null
+        return if (app == null) finder.click(command.label, command.exact, patient, command.on, command.long, approve)
+        else music.click(command.label, command.exact, app, apps().firstOrNull { it.packageName == app }?.label ?: "l'application", approve)
+    }
+
     private fun done(ok: Boolean, failure: String): String = if (ok) "" else throw NotPossible(failure, aiMayHelp = true)
 
     private fun global(action: Int): String = done(control.performGlobalAction(action), "Android n'a pas voulu faire cette action.")
 
     // --- Applications ---
 
+    /** Leurs noms, gardés : aller les lire dans chaque application prend du temps. Une mise à jour, ou une autre langue, les fait relire. */
+    private val labels = ConcurrentHashMap<String, String>()
     private fun apps(): List<App> {
         val pm = context.packageManager
-        return pm.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), PackageManager.ResolveInfoFlags.of(0))
-            .map { App(it.loadLabel(pm).toString(), it.activityInfo.packageName) }
+        val language = context.resources.configuration.locales.toLanguageTags()
+        return pm.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), PackageManager.ResolveInfoFlags.of(0)).map {
+            val info = it.activityInfo
+            App(labels.getOrPut("$language|${info.packageName}/${info.name}|${info.applicationInfo?.sourceDir}") { it.loadLabel(pm).toString() }, info.packageName)
+        }
     }
 
     /** « Mon profil sur TikTok » : ce qu'on y veut, et l'application, si elle est installée. */
@@ -160,8 +186,36 @@ class PhoneActions(
     /** [name] est celui d'une application installée. */
     fun hasApp(name: String): Boolean = name == CommandParser.MUSIC || ALIASES[normalize(name)] == "camera" || MAIL.matches(normalize(name)) || (find(name)?.score ?: 0.0) >= NameMatcher.SURE
 
+    /** Le nom exact de l'application que désigne ce texte, ou null s'il peut vouloir dire autre chose : chercher « photo » n'est pas ouvrir l'appareil photo. */
+    private fun appNamed(text: String): String? = if (ALIASES[normalize(text)] == "camera") null else find(text)?.takeIf { it.score >= NameMatcher.SURE }?.item?.label
+
+    /**
+     * Les mêmes ordres, sans passer par la barre de recherche du téléphone quand elle ne sert qu'à ouvrir une application.
+     * [routine] : dits d'avance, ils partent de l'écran d'accueil où que l'on soit. [shown] : ils ont été montrés, en commençant par là.
+     */
+    fun direct(plan: List<Step>, routine: Boolean = false, shown: Boolean = false): List<Step> {
+        if (plan.none { it.command is Command.SearchBar || it.command is Command.SearchHere || it.command is Command.TypeText || it.command == Command.Enter }) return plan
+        val first = plan.indexOfFirst { it.command?.standsAlone != true }
+        // La 2.2 ne notait pas l'appui sur la barre : la leçon commence alors par ce qui y est écrit.
+        val steps = if (shown && plan.getOrNull(first)?.command is Command.TypeText) plan.take(first) + Step("va sur la barre de recherche du téléphone", Command.SearchBar(phone = true)) + plan.drop(first) else plan
+        val control = PhoneControlService.instance ?: return steps
+        val front = control.front()
+        val own = isHome(front) || front == context.packageName
+        val start = shown || own || when (plan.getOrNull(first)?.command) {
+            is Command.TypeText -> false
+            is Command.SearchBar, is Command.SearchHere -> routine || bars.here(control.screen()) == null
+            else -> routine
+        }
+        return Detours.direct(steps, start, ::appNamed)
+    }
+
     /** L'écran d'accueil, où les boutons sont des applications. */
-    fun isHome(app: String?): Boolean = app != null && app == context.packageManager.resolveActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME), PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_DEFAULT_ONLY.toLong()))?.activityInfo?.packageName
+    fun isHome(app: String?): Boolean {
+        if (app == null) return false
+        val launcher = context.packageManager.resolveActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME), PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_DEFAULT_ONLY.toLong()))?.activityInfo?.packageName
+        // Certaines marques cachent le leur aux autres applications.
+        return if (launcher == null || launcher == "android") LAUNCHER.containsMatchIn(app) else app == launcher
+    }
 
     /** L'ordre qui referait plus tard cet appui, ou null si aucun nom ne désigne ce bouton à coup sûr. [many] : on peut dire « le 2e », parmi plusieurs du même nom. */
     fun order(screen: Screen, element: Element, many: Boolean = false): Act? = finder.order(screen, element, many)
@@ -242,8 +296,7 @@ class PhoneActions(
     }
 
     private suspend fun open(app: App, patient: Boolean = false): String {
-        // L'application précédente finit de s'ouvrir avant de laisser sa place.
-        if (patient) settle()
+        if (patient) finder.yield()
         val intent = context.packageManager.getLaunchIntentForPackage(app.packageName) ?: throw NotPossible("${app.label} ne peut pas être ouverte.")
         if (fresh) intent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TASK)
         launch(intent)
@@ -260,15 +313,23 @@ class PhoneActions(
     /** Pour l'IA, quand elle ne sait pas à quelle application correspond un nom mal entendu. */
     fun appNames(): String = apps().map { it.label }.distinct().sorted().joinToString(", ")
 
-    /** Attend que l'écran soit prêt avant l'ordre suivant : une application met un moment à s'ouvrir. */
-    suspend fun settle() = finder.settle()
+    /** Attend que l'écran soit prêt pour [next] : une application met un moment à s'ouvrir. S'il mène ailleurs, il suffit que le dernier geste soit passé. */
+    suspend fun settle(next: Command? = null) = if (next?.leads == true) finder.yield() else finder.settle()
+
+    /** Entre deux fois le même ordre : le temps que l'application ait fini le premier. */
+    suspend fun between(command: Command) = when (command) {
+        // Ceux-là attendent eux-mêmes ce qu'ils cherchent.
+        is Command.Click, is Command.Pick, is Command.OpenApp, is Command.SearchBar, is Command.TypeText -> Unit
+        is Command.Swipe, is Command.Scroll, is Command.Touch, Command.Back -> finder.settle()
+        is Command.Volume, is Command.MediaControl -> delay(400)
+        else -> delay(900)
+    }
 
     /** Un bouton qui envoie, paie ou supprime demande l'accord, en disant ce qui partirait. */
     private suspend fun approved(label: String): Boolean {
-        val screen = control.screen()
-        if (Safety.isSensitivePackage(screen.packageName)) throw NotPossible("Je n'appuie sur rien tout seul dans une application de banque ou de mots de passe.")
+        if (Safety.isSensitivePackage(control.front())) throw NotPossible("Je n'appuie sur rien tout seul dans une application de banque ou de mots de passe.")
         if (!Safety.needsConfirmation(label)) return true
-        val draft = screen.elements.firstNotNullOfOrNull { e -> if (e.kind == "champ") control.fieldText(e.node).takeIf { it.isNotBlank() } else null }
+        val draft = control.screen().elements.firstNotNullOfOrNull { e -> if (e.field) control.fieldText(e.node).takeIf { it.isNotBlank() } else null }
         return confirm("J'appuie sur « ${label.take(60)} »${if (draft != null) ", avec « ${draft.take(200)} »" else ""} ?")
     }
 
@@ -287,7 +348,9 @@ class PhoneActions(
     private fun mailApps(): Set<String> = context.packageManager
         .queryIntentActivities(Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_EMAIL), PackageManager.ResolveInfoFlags.of(0)).mapTo(HashSet()) { it.activityInfo.packageName }
 
-    private suspend fun enter(careful: Boolean): String {
+    private suspend fun enter(careful: Boolean, patient: Boolean): String {
+        // Le texte vient d'être écrit : l'application a besoin d'un instant pour le prendre.
+        if (patient) { delay(200); finder.field(patient = false, door = null) }
         val screen = control.screen()
         if (careful && !approvedText()) throw NotPossible("D'accord, je ne valide pas.")
         if (!control.pressEnter()) throw NotPossible("Je ne vois pas de texte à valider. Touche d'abord la zone où tu écris.", aiMayHelp = true)
@@ -306,41 +369,60 @@ class PhoneActions(
     private suspend fun look(query: String, patient: Boolean): String {
         val (what, app) = (if (PhoneControlService.instance != null) within(query) else null) ?: return search(query)
         open(app, patient)
-        return searchHere(what, patient = true)
+        return searchHere(what, phone = false, patient = true)
     }
 
-    /** Cherche dans l'application ouverte : bouton ou champ de recherche, texte, puis touche Entrée. */
-    private suspend fun searchHere(asked: String, patient: Boolean): String {
-        val query = asked.replace(Regex("(?i)^(?:des |du |de la |de l['’]|une? )"), "")
-        val failure = "Je ne trouve pas la recherche dans cette application."
-        val limit = if (patient) 15_000L else 3_000L
-        val button = finder.first("la recherche", limit) { SEARCH.containsMatchIn(normalize(it.label)) } ?: throw NotPossible(failure, aiMayHelp = true)
-        finder.press(button)
-        val field = { element: Element -> element.kind == "champ" && !element.node.isPassword }
-        // Dans certaines applications, la page de recherche s'ouvre d'abord, avec un faux champ à toucher.
-        if (finder.first("la recherche", 2_000, field) == null && control.focusedField() == null) finder.first("la recherche", 1_500) { FIELD.containsMatchIn(normalize(it.label)) && it.label != button.element.label }?.let(finder::press)
-        val target = finder.first("la recherche", 2_500, field)?.element
-        if (target != null && !target.node.isFocused) { control.click(target); control.settled(capMs = 1_200) }
-        if (!control.type(query, control.screen().elements.firstOrNull(field))) throw NotPossible(failure, aiMayHelp = true)
-        delay(400)
-        val before = control.screen()
-        if (!control.pressEnter()) throw NotPossible("J'ai écrit $query, mais je n'arrive pas à lancer la recherche.", aiMayHelp = true)
-        finder.moving(before)
+    /** « Va sur la barre de recherche » : celle de l'application ouverte, sinon celle du téléphone. */
+    private suspend fun bar(phone: Boolean, patient: Boolean): String {
+        val app = finder.front()
+        if (!phone && !isHome(app) && app != context.packageName) {
+            if (bars.inApp(if (patient) 15_000 else 3_000)) return ""
+            if (patient) throw NotPossible("Je ne trouve pas la recherche dans cette application.", aiMayHelp = true)
+        }
+        return done(bars.onPhone(), "Je ne trouve pas la barre de recherche de ton téléphone.")
+    }
+
+    /** Écrit dans la zone de texte, dès qu'il y en a une. */
+    private suspend fun write(text: String, patient: Boolean, whole: Boolean): String {
+        finder.stray()
+        // Sur l'écran d'accueil, on n'écrit que dans la barre de recherche.
+        if (isHome(finder.front()) && control.focusedField() == null) bar(phone = true, patient)
+        val field = finder.field(patient)
+        val early = finder.leaving
+        done(control.type(text, field, append = !whole), "Je ne vois pas de champ où écrire. Touche d'abord la zone de texte.")
+        // La page changeait peut-être encore, et le texte est parti avec l'ancienne.
+        if (early) { delay(350); control.screen().focused?.takeIf { control.fieldText(it.node).isEmpty() }?.let { control.type(text, it) } }
         return ""
+    }
+
+    /** Cherche dans l'application ouverte, ou avec la barre du téléphone : la barre, le texte, puis la touche Entrée. */
+    private suspend fun searchHere(asked: String, phone: Boolean, patient: Boolean): String {
+        val query = asked.replace(Regex("(?i)^(?:des |du |de la |de l['’]|une? )"), "")
+        bar(phone, patient)
+        return done(ask(query), "J'ai écrit $query, mais je n'arrive pas à lancer la recherche.")
+    }
+
+    /** Écrit [query] dans la recherche qui vient de s'ouvrir, puis valide. Faux si la touche Entrée ne répond pas. */
+    private suspend fun ask(query: String): Boolean {
+        write(query, patient = true, whole = true)
+        delay(200)
+        val before = control.screen()
+        return control.pressEnter().also { finder.moving(before) }
     }
 
     /** Android n'autorise l'ouverture d'une application en arrière-plan que par le service d'accessibilité. */
     private fun launch(intent: Intent, shows: Boolean = true) {
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         val from: Context = if (MainActivity.visible) PhoneControlService.instance ?: context else control
-        val before = if (shows) PhoneControlService.instance?.screen() else null
-        // Le volet des notifications resterait devant.
-        if (before?.packageName == SYSTEM) control.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_DISMISS_NOTIFICATION_SHADE)
-        from.startActivity(intent)
-        if (before == null) return
+        val service = if (shows) PhoneControlService.instance else null
+        val front = service?.front()
         // L'ordre suivant attendra cette application-là, si on peut savoir laquelle c'est.
-        val app = intent.`package` ?: context.packageManager.resolveActivity(intent, PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_DEFAULT_ONLY.toLong()))?.activityInfo?.packageName
-        if (app != null && app != "android" && app != before.packageName) finder.launched(app) else finder.moving(before, doorway = true)
+        val app = if (service == null) null else (intent.`package` ?: context.packageManager.resolveActivity(intent, PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_DEFAULT_ONLY.toLong()))?.activityInfo?.packageName)?.takeIf { it != "android" }
+        val before = if (app == null || app == front) service?.screen() else null
+        // Le volet des notifications resterait devant.
+        if (front == SYSTEM) service.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_DISMISS_NOTIFICATION_SHADE)
+        from.startActivity(intent)
+        if (before != null) finder.moving(before, doorway = true) else if (app != null) finder.launched(app, front)
     }
 
     private fun launchFirst(vararg intents: Intent, shows: Boolean = true) {
@@ -413,7 +495,7 @@ class PhoneActions(
 
     /** Vérifie que le bon texte est bien dans la zone d'écriture avant d'appuyer sur Envoyer. */
     private fun holds(screen: Screen, body: String): Boolean =
-        screen.elements.any { it.kind == "champ" && normalize(it.label).startsWith(normalize(body).take(60)) }
+        screen.elements.any { it.field && normalize(it.label).startsWith(normalize(body).take(60)) }
 
     private fun international(number: String): String? {
         val telephony = context.getSystemService(TelephonyManager::class.java)
@@ -617,6 +699,9 @@ class PhoneActions(
 
     companion object {
         private const val SYSTEM = "com.android.systemui"
+        /** Ce que prend un doigt qui glisse, puis la page qui finit de tourner. */
+        private const val SWIPE_MS = 600L
+        private const val SCROLL_MS = 350L
         /** Applications de musique, de la plus courante à la moins courante, et le nom sous lequel Jarvis sait y chercher. */
         private val MUSIC = linkedMapOf(
             "com.spotify.music" to "spotify", "deezer.android.app" to "deezer", "com.google.android.apps.youtube.music" to "youtube music", "com.apple.android.music" to "",
@@ -632,8 +717,7 @@ class PhoneActions(
         )
         private val MAIL = Regex("(?:mes |nos |ma |la )?(?:mails?|emails?|e mails?|boite (?:mail|de reception|aux lettres)|messagerie|courriels?|hotmail)")
         private val COOKIES = Regex("(?:tout accepter|accepter tout|accepter(?: tous)? les cookies|accepter et fermer|accept all(?: cookies)?|allow all(?: cookies)?)")
-        private val SEARCH = Regex("^(?:rechercher?|search|recherche)\\b|\\brechercher\\b")
-        private val FIELD = Regex("\\b(?:rechercher?|search|ecouter|listen|chercher|trouver)\\b")
+        private val LAUNCHER = Regex("launcher|^com\\.miui\\.home$")
         /** Un champ de recherche ou d'adresse. */
         private val QUERY = Regex("search|recherch|cherch|url|query|adresse web")
 

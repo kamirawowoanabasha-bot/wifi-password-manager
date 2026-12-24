@@ -37,23 +37,71 @@ object CommandParser {
     ) + SCROLL_FORMS.associateWith { "scrolle" }
     private val OTHER_FORMS: Map<String, String> = (soundsLike(OTHER_VERBS) + OTHER_VERBS.map { it + "r" to it }).toMap() + mapOf(
         "rappelez" to "rappelle", "rappeler" to "rappelle", "remet" to "remets", "remettez" to "remets", "remettre" to "remets", "retient" to "retiens", "retenez" to "retiens", "retenir" to "retiens",
-        "conduit" to "conduis", "conduisez" to "conduis", "conduire" to "conduis", "reduit" to "reduis", "reduisez" to "reduis", "reduire" to "reduis", "choisit" to "choisis", "choisissez" to "choisis",
+        "conduit" to "conduis", "conduisez" to "conduis", "conduire" to "conduis", "reduit" to "reduis", "reduisez" to "reduis", "reduire" to "reduis",
+        "choisit" to "choisis", "choisissez" to "choisis", "choisir" to "choisis", "saisi" to "saisis", "saisit" to "saisis", "saisir" to "saisis", "ecrit" to "ecris", "ecrits" to "ecris",
+        "pars" to "va", "part" to "va", "partez" to "va", "partir" to "va",
     )
     private val FORMS = STARTER_FORMS + OTHER_FORMS + INFINITIVES
-    private val VERBS = INFINITIVES.values.toSet() + STARTER_FORMS.keys - setOf("mais", "fait") + setOf("dis", "defile", "emmene", "navigue", "trouve", "tape", "entre", "selectionne", "choisis")
+    /** Ceux qui n'ouvrent un ordre qu'après « et », une pause ou « tu » : ce sont aussi des noms, des prépositions, ou des mots de tous les jours. */
+    private val SHY = setOf("dis", "tape", "trouve", "entre", "entres", "selectionne", "selectionnes", "choisis", "choisit", "ecrit", "ecrits", "saisis", "saisit")
+    private val VERBS = INFINITIVES.values.toSet() + STARTER_FORMS.keys - setOf("mais", "fait") + SHY + setOf("defile", "emmene", "navigue")
 
     /** Verbes assez clairs pour commencer un nouvel ordre sans « et » ni pause : « ouvre Discord scrolle ». */
-    private val BARE = VERBS - setOf("dis", "fais", "faites", "tape", "trouve", "montes", "joues", "coupes", "entre", "selectionne", "choisis", "rentres", "rentrent") - listOf("ajoute", "supprime", "regarde", "passe").flatMap { verb -> listOf("", "s", "nt", "z").map { verb + it } }.toSet()
+    private val BARE = VERBS - SHY - setOf("fais", "faites", "montes", "joues", "coupes", "rentres", "rentrent") - listOf("ajoute", "supprime", "regarde", "passe").flatMap { verb -> listOf("", "s", "nt", "z").map { verb + it } }.toSet()
+    /** Ce qui met fin, sans pause, au texte écrit dans une barre de recherche : « écris Spotify entre et choisis… ». */
+    private val AFTER_TEXT = setOf("entre", "entree", "entres", "rentres", "choisis", "choisit", "selectionne", "selectionnes", "touche")
     private val LINKS = setOf("et", "puis", "ensuite", "apres")
+    /** « Tu écris », « il écrit » : une routine se raconte aussi. */
+    private val PRONOUNS = setOf("tu", "il", "elle")
+    /** « Je t'envoie », « ce que j'ouvre » : ce verbe-là raconte, il ne commande pas. */
+    private val SUBJECTS = setOf("je", "j", "t", "m", "s", "n", "l", "on", "nous", "vous", "ils", "elles", "qu", "que", "qui", "ne", "te", "me", "se")
+    /** « Pars sur la barre de recherche » est un ordre, « je pars » non. */
+    private val LEAVE = setOf("pars", "part", "partez")
+    private val TOWARDS = setOf("sur", "dans", "a", "au", "vers")
     /** Ordres sans verbe : « volume à fond ». */
     private val NOUNS = setOf("volume", "son", "minuteur", "minuterie", "timer", "reveil", "alarme", "capture", "screenshot", "pause", "accueil", "musique", "chanson", "video")
+    private val BEFORE_SEARCH = setOf("de", "la", "ma", "une", "l", "en", "sur", "dans", "a", "pour", "barre", "barres", "bar", "bars", "bas", "haut", "zone", "champ", "case", "ligne")
     private const val PAUSE = "(?:pau[a-z]*|peaux?|pots?|poux|pose|poste?|prose|brose|cause)"
     private const val SCROLL_END = "(?: (?:la page|l ecran|le fil|un peu|un coup|vers le bas|en bas|plus bas|dedans|dessus))*"
 
     /** « WhatsApp à » est souvent transcrit d'une drôle de façon par le modèle de voix. */
     private val HEARD_WHATSAPP = Regex("(?:\\b(?:de |sur )?(?:whatsappa|watsappa|ouate ?sapa|où happe à|ou happe à|au[ -]dessap{1,2}a|au tsap{1,2}a))\\b", RegexOption.IGNORE_CASE)
 
-    fun parse(text: String): Command? = quoted(text) ?: read(text) ?: Slips.fix(text)?.let(::read)
+    // --- La barre de recherche ---
+
+    private const val SEARCH = "recherch(?:e|es|er|ee|ees|ent)"
+    /** « La barre de recherche », « la barre tout en bas recherchée », « la loupe » : comme on le dit, et comme la petite oreille l'écrit. */
+    private const val BAR = "(?:petite )?(?:barre?s?|zone|champ|case|ligne)(?: (?:tout |toute )?en (?:bas|haut))?(?: (?:de la|de|d|a|pour|la))? (?:$SEARCH|google)|(?:(?:petite|icone|bouton) )*loupe"
+    /** Où elle est : « … qui est tout en bas de mon écran d'accueil numéro deux ». */
+    private const val WHERE = "(?: (?:qui|est|se|trouve|situee?|tout|toute|juste|la|en|bas|haut|de|du|d|l|le|mon|ma|sur|dans|a|au|et|ou|quand|lorsque|je|defile|glisse|ecran|accueil|telephone|tel|portable|samsung|google|page|numero|premiere|deuxieme|seconde|principal|principale|milieu|1|2|3|un|deux|trois))*"
+    /** La même chose, avant un texte à écrire qui peut commencer par n'importe quel mot. */
+    private const val PLACE = "(?: (?:tout )?en bas)?(?: (?:de |du |sur )(?:l |mon |le |la )?(?:ecran d accueil|ecran|accueil|telephone|tel|portable)(?: numero (?:1|2|3|un|deux|trois))?)?"
+    /** Celle du téléphone, et non celle de l'application ouverte. */
+    private val HOME_BAR = Regex("\\b(?:accueil|telephone|tel|portable|samsung|google|numero|page (?:2|deux)|(?:deuxieme|seconde) page)\\b")
+    private const val GO = "(?:va|pars|part|partez|rentre|entre|retourne|reviens|clique|clic|appuie|appui|touche|tape|selectionne|choisis|ouvre|lance|affiche|montre|trouve|cherche|mets|place|utilise|prends|active)"
+    private const val WRITE = "(?:ecris|ecrit|tape|saisis)"
+    private val WRITES = setOf("ecrit", "ecrits", "tape", "tapes", "saisis", "saisit")
+    /** Juste avant ce que l'on va écrire, il a été question d'une recherche. */
+    private val IN_SEARCH = Regex("(?:^| )(?:(?:$BAR)|(?:sur|dans|a|clique|appuie|touche|ouvre) (?:la |l |le )?$SEARCH)$WHERE$")
+
+    /** « Rentre », « entrée » : la touche Entrée après un texte à chercher, rien de plus après « ouvre Spotify ». Voir [inContext]. */
+    private val GO_IN = Command.OpenApp("", inside = true)
+    /** « Rentre dedans », « ouvre-le », « clique dessus » : c'est l'ordre d'avant qui dit de quoi il s'agit. */
+    private val IT = Command.Click("")
+
+    private fun bar(said: String) = Command.SearchBar(phone = HOME_BAR.containsMatchIn(said))
+
+    /** « Va sur la barre de recherche », « clique sur la loupe », ou juste « la barre de recherche ». */
+    private fun searchBar(s: String): Command.SearchBar? =
+        (rule("(?:(?:il|elle|tu|on) )?(?:$GO (?:toi |moi )?)?(?:(?:sur|dans|a|au|vers|en) )?(?:(?:la|le|l|ma|mon|une) )?((?:$BAR)$WHERE)").find(s)
+            ?: rule("(?:(?:il|elle|tu|on) )?(?:va|pars|part|rentre|entre|retourne|reviens) (?:sur|dans|a|en) (?:(?:la|l|ma) )?($SEARCH$WHERE)").find(s))?.let { bar(it.groupValues[1]) }
+
+    /** Ce qui désigne une recherche dans l'application ouverte, ou celle du téléphone. */
+    internal fun isSearch(command: Command?): Boolean = command is Command.SearchBar || command is Command.Click && rule("(?:$BAR|$SEARCH|search)$WHERE").matches(normalize(command.label))
+
+    fun parse(text: String): Command? = understand(text)?.takeIf { it != GO_IN && it != IT }
+
+    private fun understand(text: String): Command? = quoted(text) ?: read(text) ?: Slips.fix(text)?.let(::read)
 
     /** « Clique sur « Ma liste » » : entre guillemets, le texte est exact et peut contenir n'importe quoi. */
     private fun quoted(text: String): Command? {
@@ -94,7 +142,16 @@ object CommandParser {
 
         // Les messages passent avant tout : leur texte peut contenir n'importe quel mot.
         message(s, ::group)?.let { return it }
-        rx("(?:ecris|ecrit|tape|saisis|saisi) (?!un |une |le |a |sur le |sur la |sur l )(.+)")?.let { return Command.TypeText(group(it, 1)) }
+        searchBar(s)?.let { return it }
+        rx("(?:rentre|entre|entree|(?:la )?touche entree)")?.let { return GO_IN }
+        rx("(?:rentre|entre|va|clique|appuie|touche|tape|ouvre) (?:dedans|dessus)|(?:ouvre|lance|selectionne|choisis|prends) (?:le|la|l|ca|l appli|l application|l app)|(?:rentre|entre|va|clique|appuie) (?:sur|dans) (?:le|la|l|elle|lui|ca|l appli|l application|l app)")?.let { return IT }
+        // « Écris Spotify dans la barre de recherche », dans un ordre ou dans l'autre. « La recherche » tout court peut faire partie d'un message.
+        rx("$WRITE (?:le mot |le nom |le texte )?(.+?) (?:dans|sur) (?:la |le |l |ma )?((?:$BAR)$WHERE)|tape (.+?) (?:dans|sur) (?:la )?(?:$SEARCH)")
+            ?.let { return Command.TypeText(group(it, 1).ifEmpty { group(it, 3) }, bar = bar(it.groupValues[2])) }
+        rx("$WRITE (?:dans|sur) (?:la |le |l |ma )?((?:$BAR)$PLACE) (.+)")?.let { return Command.TypeText(group(it, 2), bar = bar(it.groupValues[1])) }
+        rx("(?:cherche|recherche|trouve)(?: moi)? (.+?) (?:dans|sur|avec|depuis) (?:la |le |l |ma )?((?:$BAR)$WHERE)")?.let { return Command.SearchHere(group(it, 1), phone = bar(it.groupValues[2]).phone) }
+        rx("(?:cherche|recherche) (?:dans|sur|avec|depuis) (?:la |le |l |ma )?((?:$BAR)$PLACE) (.+)")?.let { return Command.SearchHere(group(it, 2), phone = bar(it.groupValues[1]).phone) }
+        rx("$WRITE (?:(?:le mot|le nom|le texte|dedans|dessus) )?(?!un |une |le |a |sur le |sur la |sur l )(.+)")?.takeIf { !s.startsWith("tape sur ") }?.let { return Command.TypeText(group(it, 1)) }
 
         routine(s, ::group)?.let { return it }
         memory(s, ::group)?.let { return it }
@@ -145,10 +202,17 @@ object CommandParser {
         val cuts = cuts(clean, words)
         val best = arrayOfNulls<List<Step>>(words.size)
 
+        /** Ce qui commence au mot [start] s'écrira dans une barre de recherche : c'est ce qui vient d'être demandé. */
+        fun searching(start: Int): Boolean {
+            val before = words.subList(0, start).map(Word::norm).dropLastWhile { it in LINKS || it in PRONOUNS || it == "ca" }
+            return IN_SEARCH.containsMatchIn(before.joinToString(" "))
+        }
+
         fun from(start: Int): List<Step> = best[start] ?: run {
             val after = cuts.filter { it.end > start }
             val candidates = mutableListOf<List<Step>>()
-            fun segment(end: Int) = step(clean.substring(words[start].from, words[end - 1].to))
+            val searching = searching(start)
+            fun segment(end: Int) = clean.substring(words[start].from, words[end - 1].to).let { said -> (if (searching) typed(said) else null) ?: step(said) }
 
             val whole = segment(words.size)
             // Le texte d'un message peut contenir « et ouvre… » : il va toujours jusqu'au bout. De même pour une routine ou une chose à retenir.
@@ -156,35 +220,69 @@ object CommandParser {
             if (message || after.none { it.kind == Kind.ORDER } || whole.command is Command.TypeText) candidates += listOf(whole)
             if (!message) for (cut in after) {
                 val head = segment(cut.end)
-                val sendsText = head.command is Command.TypeText
+                val written = head.command as? Command.TypeText
                 if (!takesTheRest(head.command) || head.command is Command.Remind && cut.kind == Kind.ORDER) {
                     val tail = from(cut.next)
-                    val follows = tail.first().command
                     val allowed = when {
-                        sendsText -> tail.size == 1 && follows == Command.Click("Envoyer")
+                        written != null -> !cut.told && ends(written, searching || written.bar != null, cut.kind, tail)
                         cut.kind == Kind.ORDER -> true
-                        else -> head.command != null && !takesAnyText(head.command) && follows != null
+                        // « Écris Spotify, rentre dedans choisis l'album… »
+                        cut.kind == Kind.TEXT -> head.command in ENTERED && tail.first().command != null
+                        else -> head.command != null && tail.first().command != null && (!takesAnyText(head.command) || cut.kind == Kind.TOLD && head.command is Command.Click)
                     }
                     if (allowed) candidates += listOf(head) + tail
                 }
-                if (cut.kind == Kind.ORDER) break
+                if (cut.kind == Kind.ORDER && written == null) break
             }
             candidates.minWith(compareBy({ steps -> steps.count { it.command == null } }, { -it.size })).also { best[start] = it }
         }
         return inContext(from(0))
     }
 
-    private class Word(val norm: String, val from: Int, val to: Int)
-    private enum class Kind { ORDER, PAUSE, BARE }
+    /** Dans une barre de recherche, tout s'écrit, même « le roi lion ». */
+    private fun typed(text: String): Step? {
+        if (understand(text).let { it is Command.TypeText && it.bar != null }) return null
+        val u = Utterance(text)
+        val said = rule("(?:(?:tu|il|elle) )?(?:ecris|ecrit|ecrire|ecrivez|tapes?|taper|tapez|saisi[srt]?|saisir)(?: dedans| dessus)? (?:(?:le mot|le nom|le texte) )?(?!sur |dedans$|dessus$)(.+)").find(u.norm) ?: return null
+        return Step(text, Command.TypeText(u.originalOf(said.groups[1]!!.range)))
+    }
 
-    /** Coupure possible : l'ordre précédent s'arrête avant le mot [end], le suivant commence au mot [next]. */
-    private class Cut(val end: Int, val next: Int, val kind: Kind)
+    /**
+     * Le texte à écrire s'arrête-t-il là, avant [tail] ? On n'écrit pas d'ordres dans une barre de recherche.
+     * Un message, lui, peut en contenir : « écris viens vite, ouvre la porte ». Seul compte alors ce qui l'envoie, ou touche l'écran.
+     */
+    private fun ends(text: Command.TypeText, searching: Boolean, kind: Kind, tail: List<Step>): Boolean {
+        if (tail.any { it.command == null }) return false
+        val next = tail.first().command
+        if (next == Command.Enter || next == SEND) return true
+        val touches = next is Command.Click || next is Command.Pick
+        val alone = kind == Kind.BARE || kind == Kind.TEXT
+        if (searching) return !alone || touches || next == GO_IN || next is Command.OpenApp && normalize(next.name) == normalize(text.text)
+        return !alone && touches && next != IT && verbOf(normalize(tail.first().text).substringBefore(' ')) in setOf("clique", "appuie") && !startsWithVerb(text.text)
+    }
+
+    private val SEND = Command.Click("Envoyer")
+    /** Ce que l'on dit juste après avoir écrit : rien ne peut le compléter. */
+    private val ENTERED = setOf(SEND, GO_IN, IT, Command.Enter)
+
+    private class Word(val norm: String, val from: Int, val to: Int)
+    /** Après « et » ou une pause, avec un verbe ou sans ; un verbe tout seul ; « tu » et un verbe ; ce qui ne coupe qu'un texte à chercher. */
+    private enum class Kind { ORDER, PAUSE, BARE, TOLD, TEXT }
+
+    /** Coupure possible : l'ordre précédent s'arrête avant le mot [end], le suivant commence au mot [next]. [told] : « je t'envoie », « ce que j'ouvre » ; dans un texte à écrire, ce verbe-là raconte. */
+    private class Cut(val end: Int, val next: Int, val kind: Kind, val told: Boolean = false)
 
     private fun cuts(text: String, words: List<Word>): List<Cut> = buildList {
         val lead = POLITE.find(words.joinToString(" ") { it.norm })?.value?.count { it == ' ' } ?: 0
         val infinitives = words.getOrNull(lead)?.norm in INFINITIVES
         val quotes = regex("«[^»]*»").findAll(text).map { it.range }.toList()
-        fun isVerb(i: Int) = words[i].norm in VERBS || infinitives && words[i].norm in INFINITIVES
+        fun leaves(i: Int) = words[i].norm in LEAVE && words.getOrNull(i + 1)?.norm in TOWARDS && words.getOrNull(i - 1)?.norm !in SUBJECTS
+        fun isVerb(i: Int) = i < words.size && (words[i].norm in VERBS || infinitives && words[i].norm in INFINITIVES || leaves(i))
+        /** « La barre de recherche » : ici, ce n'est pas un verbe. */
+        fun isNoun(i: Int) = words[i].norm.startsWith("recherch") && words[i - 1].norm in BEFORE_SEARCH
+        // « Une seconde, il ouvre la porte » ne commande rien. « Va sur la barre de recherche, il écrit Spotify », si : cela commence par un ordre.
+        val ordered = words.getOrNull(lead)?.norm.let { it in VERBS || it in LEAVE }
+        fun isPronoun(i: Int) = words.getOrNull(i)?.norm.let { it == "tu" || ordered && it in PRONOUNS } && isVerb(i + 1)
         var i = maxOf(1, lead + 1)
         while (i < words.size) {
             if (quotes.any { words[i - 1].from in it && words[i].from in it }) { i++; continue } // Un texte entre guillemets reste entier.
@@ -193,12 +291,15 @@ object CommandParser {
             while (next < words.size && words[next].norm in LINKS) next++
             val linked = next > i
             if (linked && words.getOrNull(next)?.norm == "ca") next++
-            if ((linked || pause) && words.getOrNull(next)?.norm == "tu") next++
+            if ((linked || pause) && (words.getOrNull(next)?.norm == "tu" || isPronoun(next))) next++
             if (next >= words.size) break
             when {
                 (linked || pause) && isVerb(next) -> add(Cut(i, next, Kind.ORDER))
                 linked || pause -> add(Cut(i, next, Kind.PAUSE))
-                words[i].norm in BARE -> add(Cut(i, i, Kind.BARE))
+                isPronoun(i) -> { add(Cut(i, i + 1, Kind.TOLD)); next = i + 1 }
+                isNoun(i) -> Unit
+                words[i].norm in BARE || leaves(i) || words[i].norm in WRITES && IN_SEARCH.containsMatchIn(words.subList(0, i).joinToString(" ") { it.norm }) -> add(Cut(i, i, Kind.BARE, told = words[i - 1].norm in SUBJECTS))
+                words[i].norm in AFTER_TEXT -> add(Cut(i, i, Kind.TEXT, told = words[i - 1].norm in SUBJECTS))
             }
             i = maxOf(next, i) + 1
         }
@@ -224,24 +325,51 @@ object CommandParser {
     private fun takesTheRest(command: Command?) = command is Command.SendMessage || command is Command.Routine || command is Command.Teach || command is Command.Remember ||
         command is Command.Show && command.name != null || command is Command.Remind && command.at != null
 
-    private fun takesAnyText(command: Command?) = command is Command.WebSearch || command is Command.PlayOn || command is Command.Navigate || command is Command.Call || command is Command.Click
+    private fun takesAnyText(command: Command?) = command is Command.WebSearch || command is Command.PlayOn || command is Command.Navigate || command is Command.Call || command is Command.Click && command !in ENTERED
 
     private fun step(text: String): Step {
         val again = regex("^(.+?) (\\d+|plusieurs|quelques) fois$").find(Numbers.toDigits(normalize(text)))
         if (again != null) {
-            val command = parse(again.groupValues[1])
+            val command = understand(again.groupValues[1])
             if (command is Command.Swipe || command is Command.Scroll || command is Command.MediaControl || command == Command.Back)
                 return Step(text, command, (again.groupValues[2].toIntOrNull() ?: 3).coerceIn(1, 20))
         }
-        return Step(text, parse(text))
+        return Step(text, understand(text))
     }
 
     /** Un ordre prend parfois son sens de l'application ouverte juste avant : « ouvre YouTube et cherche… ». */
     private fun inContext(steps: List<Step>): List<Step> {
         val result = mutableListOf<Step>()
+        /** Ce qui vient d'être écrit dans une barre de recherche, validé ou non, ou demandé au Web. */
+        fun sought(): String? = result.lastOrNull { it.command != Command.Enter }.let { last ->
+            when (val command = last?.command) {
+                is Command.TypeText -> command.text.takeIf { isSearch(result.getOrNull(result.lastIndexOf(last) - 1)?.command) }
+                is Command.SearchHere -> command.query
+                is Command.WebSearch -> command.query
+                else -> null
+            }
+        }
         for (step in steps.flatMap(::unfold)) {
-            val app = (result.lastOrNull()?.command as? Command.OpenApp)?.name?.let(::normalize)
+            val last = result.lastOrNull()?.command
+            val app = (last as? Command.OpenApp)?.name?.let(::normalize)
             val command = step.command
+            if (command == GO_IN || command == IT) {
+                val sought = sought()
+                when {
+                    sought != null && command == IT -> result += step.copy(command = Command.Click(sought))
+                    sought != null -> if (last != Command.Enter) result += step.copy(command = Command.Enter)
+                    // « Ouvre Spotify, rentre dedans » : on y est déjà.
+                    last is Command.OpenApp || last is Command.Click || last is Command.Pick || last is Command.SearchBar -> Unit
+                    else -> result += step.copy(command = null)
+                }
+                continue
+            }
+            // « Valide » envoie un message, mais lance une recherche.
+            if (command == SEND && last is Command.TypeText && sought() != null) { result += step.copy(command = Command.Enter); continue }
+            // « Va sur la barre de recherche et cherche… »
+            if (last is Command.SearchBar && (command is Command.WebSearch || command is Command.SearchHere)) {
+                result[result.lastIndex] = step.copy(command = Command.SearchHere((command as? Command.WebSearch)?.query ?: (command as Command.SearchHere).query, last.phone)); continue
+            }
             // « Ouvre Spotify et mets le troisième son de ma playlist » : l'appli est déjà choisie.
             if (command == Command.OpenApp(MUSIC) && result.any { it.command is Command.OpenApp }) continue
             // « Ouvre Spotify et va à la bibliothèque » : pas besoin du GPS.
@@ -260,6 +388,8 @@ object CommandParser {
 
     /** « Le troisième son de ma playlist Akimbo » : chaque étape du chemin devient un ordre. */
     private fun unfold(step: Step): List<Step> {
+        // « Écris Spotify dans la barre de recherche » : aller dans la barre, puis écrire.
+        (step.command as? Command.TypeText)?.bar?.let { return listOf(Step("va sur la barre de recherche", it), Step("écris ${step.command.text}", step.command.copy(bar = null))) }
         val pick = step.command as? Command.Pick ?: return listOf(step)
         if (pick.path.isEmpty()) return listOf(step)
         return pick.path.map { Step(describe(it), it) } + if (pick.rank == 0) emptyList() else listOf(Step("clique sur le ${Ranks.describe(pick.rank, pick.thing)}", pick.copy(path = emptyList())))
@@ -420,7 +550,7 @@ object CommandParser {
         // Le premier mot qui ressemble à un ordre commence la liste : « quand je dis bonne nuit, coupe le son » ou « … bonne nuit, volume à zéro ».
         val words = regex(start).find(s)?.let { s.substring(it.value.length).split(' ') } ?: return null
         fun understood(from: Int) = plan(words.drop(from).joinToString(" ")).all { it.command != null }
-        fun begins(at: Int) = words[at] in VERBS || words[at] in INFINITIVES || words[at] in NOUNS && understood(at)
+        fun begins(at: Int) = words[at] in VERBS || words[at] in INFINITIVES || words[at] in NOUNS && understood(at) || words[at] in LEAVE && words.getOrNull(at + 1) in TOWARDS && words[at - 1] !in SUBJECTS
         var first = (1 until words.size).firstOrNull(::begins)
         // « … bonne nuit lampe éteinte et coupe le son » : la liste a commencé plus tôt, par un ordre que Jarvis ne comprend pas.
         if (first != null && words[first - 1] in LINKS) return null
@@ -428,7 +558,7 @@ object CommandParser {
         if (first != null && !understood(first)) first = (first + 2..minOf(first + 4, words.lastIndex)).firstOrNull { begins(it) && words[it - 1] !in LINKS && understood(it) } ?: first
         if (first != null) {
             val split = regex("$start((?:\\S+ ){${first - 1}}\\S+) (.+)$").find(s)!!
-            val name = group(split, 1).trim(',', ':', ' ').replace(regex("(?i) (?:tu|tu dois|tu vas|alors|il faut que tu|je veux que tu)$"), "").trim(',', ':', ' ')
+            val name = group(split, 1).trim(',', ':', ' ').replace(regex("(?i)(?:[ ,:]+(?:tu|il|elle|(?:tu|il|elle) (?:doi[st]|va|vas)|alors|il faut que tu|je veux que tu|il faut qu['’]il|je veux qu['’]il|jarvis))+$"), "").trim(',', ':', ' ')
             val orders = group(split, 2)
             if (regex("^(?:fais|dis|reponds) (?:quoi|comment)\\b").containsMatchIn(normalize(orders))) return null // Une question, pas une consigne.
             val steps = plan(orders)

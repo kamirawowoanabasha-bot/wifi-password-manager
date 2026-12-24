@@ -149,6 +149,11 @@ class Settings(context: Context) {
     /** Les clés d'Anthropic commencent toujours ainsi ; les autres viennent de Google. */
     val usesClaude: Boolean get() = apiKey?.startsWith("sk-ant-") == true
 
+    /** Où se trouvait la barre de recherche du téléphone la dernière fois. */
+    var searchPlace: String?
+        get() = prefs.getString("barre", null)
+        set(value) { if (value != searchPlace) prefs.edit { putString("barre", value) } }
+
     /** Mots que l'utilisateur a appris à Jarvis : « haxmell » ouvre telle application. */
     fun taughtApp(word: String): String? = prefs.getString("mot:${normalize(word)}", null)
     fun teachApp(word: String, packageName: String) = prefs.edit { putString("mot:${normalize(word)}", packageName) }

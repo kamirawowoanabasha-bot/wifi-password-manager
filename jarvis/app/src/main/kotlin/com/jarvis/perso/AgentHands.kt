@@ -149,7 +149,7 @@ class AgentHands(
         guard(screen)
         tell("J'écris « ${text.take(80)} »")
         // Entre plusieurs champs, celui-ci n'est retrouvé que si on le touche d'abord.
-        val others = field != null && !field.node.isFocused && screen.elements.count { it.kind == "champ" } > 1
+        val others = field != null && !field.node.isFocused && screen.elements.count { it.field } > 1
         val first = if (others) actions.order(screen, field) else null
         if (!control.type(text, field)) throw NotPossible("Impossible d'écrire ici (aucun champ, ou champ de mot de passe).")
         control.settled()
@@ -199,7 +199,7 @@ class AgentHands(
         // Le bouton doit être encore là, avec le même libellé que celui que l'IA a vu.
         if (!target.node.refresh()) throw NotPossible("L'écran a changé. Rappelle observe_screen.")
         if (Safety.needsConfirmation(target.label, target.node.contentDescription?.toString(), target.viewId?.substringAfter('/'))) {
-            val draft = screen.elements.firstOrNull { it.kind == "champ" && control.fieldText(it.node).isNotBlank() }?.let { control.fieldText(it.node) }
+            val draft = screen.elements.firstOrNull { it.field && control.fieldText(it.node).isNotBlank() }?.let { control.fieldText(it.node) }
             val about = if (draft != null && PhoneControlService.isSendButton(target)) " pour envoyer : « ${draft.take(200)} »" else ""
             if (!confirm("J'appuie sur « ${target.label.take(60)} »$about ?")) return false
             screen = control.screen()
@@ -235,7 +235,7 @@ class AgentHands(
         for ((i, step) in steps.withIndex()) {
             val command = step.command!!
             when (command) {
-                is Command.TypeText, is Command.SearchHere -> return ToolResult("Utilise tap ou type_text.", isError = true)
+                is Command.TypeText, is Command.SearchHere, is Command.SearchBar -> return ToolResult("Utilise tap ou type_text.", isError = true)
                 is Command.Teach, is Command.Gestures, Command.CameraOff, is Command.Look, Command.Stop, Command.Sleep, Command.Again,
                 is Command.Remember, Command.Recall, is Command.Forget, Command.Keep, is Command.AskAi, is Command.Routine, is Command.Show, Command.CancelReminders -> return ToolResult("Ordre réservé à l'utilisateur.", isError = true)
                 is Command.Call -> if (!confirm("J'appelle ${command.contact} ?")) return REFUSED
@@ -249,7 +249,7 @@ class AgentHands(
             val chooses = command is Command.Click || command is Command.Touch || command is Command.Pick
             if (chooses) guard(control.screen()) else if (i > 0 && command !is Command.OpenApp) actions.settle()
             val place = PhoneControlService.instance?.front()
-            repeat(step.times) { actions.run(command, patient = i > 0, careful = true).takeIf(String::isNotEmpty)?.let(answers::add) }
+            repeat(step.times) { n -> if (n > 0) actions.between(command); actions.run(command, patient = i > 0, careful = true).takeIf { n == 0 && it.isNotEmpty() }?.let(answers::add) }
             trail.add(Act(step.text, moved = true), place)
             if (chooses) { actions.settle(); if (i == steps.lastIndex) return look("Fait.") }
         }

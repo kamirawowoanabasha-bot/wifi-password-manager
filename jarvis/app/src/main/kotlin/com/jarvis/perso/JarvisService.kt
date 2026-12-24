@@ -449,16 +449,16 @@ class JarvisService : LifecycleService() {
     private suspend fun orderFromTalk(text: String): ToolResult {
         val heard = JarvisState.heard.value
         val routine = routines.find(text)
-        val orders = CommandParser.plan(routine?.orders ?: text)
+        val orders = actions.direct(CommandParser.plan(routine?.orders ?: text), routine != null, routine?.shown == true)
         // Une routine est un accord donné d'avance, à condition que ce soit bien lui qui l'ait dite.
-        val dictated = (if (routine != null && normalize(routine.name) in normalize(heard)) orders else CommandParser.plan(heard)).mapNotNull { it.command }.toSet()
+        val dictated = (if (routine != null && normalize(routine.name) in normalize(heard)) orders else actions.direct(CommandParser.plan(heard))).mapNotNull { it.command }.toSet()
         val answers = mutableListOf<String>()
         for ((i, step) in orders.withIndex()) {
             val command = step.command ?: return ToolResult("« ${step.text} » n'est pas un ordre simple. Utilise use_apps.", isError = true)
             if (command is Command.Look) return ToolResult("Utilise la fonction look.", isError = true)
-            if (i > 0 && command.needsCalm) actions.settle()
+            if (i > 0 && command.needsCalm) actions.settle(command)
             if (command !in dictated) hands().run("phone_command", JSONObject().put("command", step.text)).let { if (it.isError) return it else answers += it.text }
-            else { progress(step.text.replaceFirstChar(Char::uppercase)); repeat(step.times) { n -> if (n > 0) delay(900); execute(command, patient = i > 0)?.takeIf { n == 0 && it.isNotBlank() }?.let { answers += it } } }
+            else { progress(step.text.replaceFirstChar(Char::uppercase)); repeat(step.times) { n -> if (n > 0) actions.between(command); execute(command, patient = i > 0)?.takeIf { n == 0 && it.isNotBlank() }?.let { answers += it } } }
         }
         return ToolResult(answers.joinToString(" ").ifEmpty { "Fait." })
     }
@@ -527,7 +527,7 @@ class JarvisService : LifecycleService() {
         var audio = recording
         if (CommandParser.parse(said) == Command.Again) { text = lastRequest ?: return say("Je n'ai encore rien fait à recommencer."); audio = null }
         val routine = routines.find(text)?.also { text = it.orders; audio = null }
-        val plan = CommandParser.plan(text)
+        val plan = actions.direct(CommandParser.plan(text), routine != null, routine?.shown == true)
         val only = plan.singleOrNull()
         val command = only?.command
         if (command is Command.Show || command != null && command.aboutLast) { execute(command)?.let { say(it) }; return }
@@ -805,10 +805,10 @@ class JarvisService : LifecycleService() {
             stuck = false
             if (command == null) { problems += "Je n'ai pas compris « ${step.text} »."; stuck = true; missed = Missed(JarvisState.heard.value); continue }
             progress("${i + 1}/${plan.size}  ${step.text}")
-            if (moved && command.needsCalm) { actions.settle(); moved = false }
+            if (moved && command.needsCalm) { actions.settle(command); moved = false }
             try {
                 repeat(step.times) { n ->
-                    if (n > 0) delay(900)
+                    if (n > 0) actions.between(command)
                     val said = execute(command, patient = done.isNotEmpty(), careful)
                     if (n == 0 && command.informs) said?.takeIf { it.isNotBlank() }?.let { answers += it }
                 }

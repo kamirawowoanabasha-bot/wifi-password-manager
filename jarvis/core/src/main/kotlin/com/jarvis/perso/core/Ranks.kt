@@ -59,13 +59,39 @@ object Labels {
         "(?:petite )?(?:poubelle|corbeille)" to "Supprimer|Corbeille|Delete",
     ).map { (said, shown) -> Regex(said) to shown.split('|') }
 
+    private val KINDS = "^(${Thing.WORDS}|menu|rubrique|page|icone|logo|bouton|texte|application|appli) (?:de |d |du |des )?(.+)$"
+
     /** « Le son Bottega » peut être écrit « Bottega », et « le cœur », « J'aime » : du plus fidèle au plus lointain. */
     fun namesFor(label: String): List<String> {
         val said = normalize(label)
-        val short = regex("^(?:${Thing.WORDS}|menu|rubrique|page|icone|logo|bouton|texte|application|appli) (?:de |d |du |des )?(.+)$").find(said)?.groupValues?.get(1)
+        val short = regex(KINDS).find(said)?.groupValues?.get(2)
         val icon = ICONS.firstOrNull { (words, _) -> words.matches(said) || short != null && words.matches(short) }?.second.orEmpty()
         return listOfNotNull(label, short?.let { rest -> Utterance(label).let { u -> u.norm.indexOf(rest).takeIf { it >= 0 }?.let { u.originalOf(it until it + rest.length) } } ?: rest }) + icon
     }
+
+    /** Ce qui s'écoute, et se retrouve dans une bibliothèque ou avec une recherche. */
+    private val PLAYED = setOf(Thing.SONG, Thing.PLAYLIST, Thing.ALBUM, Thing.ARTIST, Thing.PODCAST)
+
+    private fun thingOf(label: String): Thing? = regex(KINDS).find(normalize(label))?.let { Thing.ALL[it.groupValues[1]] }
+
+    /** « Album Destin » : un album. Null si ce qu'on demande ne s'écoute pas. */
+    fun kindOf(label: String): Thing? = thingOf(label)?.takeIf { it in PLAYED }
+
+    /** Ce qu'est la ligne [line], d'après ce qui suit son titre : « Destin · Album · Ninho » est un album. */
+    fun kindOf(title: String, line: String): Thing? {
+        val rest = normalize(line).substringAfter(normalize(title), "")
+        return PLAYED.mapNotNull { thing -> thing.mark?.find(rest)?.let { thing to it.range.first } }.minByOrNull { it.second }?.first
+    }
+
+    /** Des boutons que toutes les applications de musique ont. */
+    private val COMMON = Regex(
+        "(?!titres (?:likes|aimes))(?:mettre |activer |desactiver |voir |tout |toute |la |le |les |l |en |ma |mon |mes |votre |vos )*(?:lecture|lire|play|pause|aleatoire|shuffle|repeter|repetition|suivante?|precedente?|file d attente|paroles|parametres|reglages|profil|compte|historique|" +
+            "notifications?|nouveautes|accueil|recherche|rechercher|bibliotheque|favoris|creer|premium|telecharger|telechargements?|partager|ajouter|aimer|j aime|menu|options?|plus d options|retour|fermer|annuler|ok|continuer|afficher|" +
+            "albums?|playlists?|artistes?|titres?|sons?|musiques?|podcasts?|episodes?|minuteur|connexion|appareils?)(?: .{0,12})?",
+    )
+
+    /** Le nom d'un son, d'un album, d'une playlist… et non un bouton. [exact] : ce nom a été relevé à l'écran, sans dire de quoi il s'agit. */
+    fun isTitle(label: String, exact: Boolean): Boolean = thingOf(label).let { if (it == null) exact && !COMMON.matches(normalize(label)) else it in PLAYED }
 }
 
 /** « Troisième », « 3e », « dernier » : un rang, compté depuis la fin s'il est négatif. */

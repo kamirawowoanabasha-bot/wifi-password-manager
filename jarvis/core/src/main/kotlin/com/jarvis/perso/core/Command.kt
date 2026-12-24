@@ -46,8 +46,10 @@ sealed interface Command {
     data class Pick(val rank: Int, val thing: Thing? = null, val path: List<Command> = emptyList(), val of: String? = null) : Command
     /** La touche Entrée du clavier. */
     data object Enter : Command
-    /** Recherche dans l'application déjà ouverte. */
-    data class SearchHere(val query: String) : Command
+    /** « Va sur la barre de recherche ». [phone] : celle de l'écran d'accueil, et non celle de l'application ouverte. */
+    data class SearchBar(val phone: Boolean = false) : Command
+    /** Recherche dans l'application déjà ouverte, ou avec la barre du téléphone si [phone] est vrai. */
+    data class SearchHere(val query: String, val phone: Boolean = false) : Command
     /** « Quand je dis [word], ouvre [app] ». */
     data class Teach(val word: String, val app: String) : Command
     /** « Quand je dis [name], [orders] » : plusieurs ordres d'un coup. */
@@ -63,8 +65,8 @@ sealed interface Command {
     data object Keep : Command
     /** « Demande à l'IA… », ou « c'est pas ça » quand [question] est nul : la dernière demande est à refaire avec elle. */
     data class AskAi(val question: String?) : Command
-    /** [whole] : remplace ce qui était écrit. */
-    data class TypeText(val text: String, val whole: Boolean = false) : Command
+    /** [whole] : remplace ce qui était écrit. [bar] : « … dans la barre de recherche » ; un plan en fait deux ordres. */
+    data class TypeText(val text: String, val whole: Boolean = false, val bar: SearchBar? = null) : Command
     data class Gestures(val on: Boolean) : Command
     data object CameraOff : Command
     data class Look(val question: String, val front: Boolean) : Command
@@ -98,25 +100,29 @@ val Command.standsAlone: Boolean get() = when (this) {
     else -> false
 }
 
-/** Ceux qui cherchent un bouton patientent eux-mêmes, et pas du tout s'ils le voient déjà. Les autres attendent que l'écran se calme. */
-val Command.needsCalm: Boolean get() = !standsAlone && this !is Command.Click && this !is Command.Pick && this !is Command.OpenApp && this !is Command.SearchHere
+/** Ceux qui cherchent un bouton ou une zone de texte patientent eux-mêmes, et pas du tout s'ils les voient déjà. Les autres attendent que l'écran se calme. */
+val Command.needsCalm: Boolean get() = !standsAlone && this !is Command.Click && this !is Command.Pick && this !is Command.OpenApp && this !is Command.SearchHere && this !is Command.SearchBar && this !is Command.TypeText && this != Command.Enter
 
 /** Agit sur ce qui est affiché : sans la bonne page, il ferait n'importe quoi. */
 val Command.dependsOnScreen: Boolean get() = when (this) {
     is Command.OpenApp -> inside
-    is Command.Pick, Command.Enter, is Command.Click, is Command.Touch, is Command.TypeText, is Command.SearchHere, is Command.Swipe, is Command.Scroll, Command.Back, Command.ReadScreen, Command.TakePhoto, is Command.MediaControl -> true
+    is Command.SearchHere -> !phone
+    is Command.SearchBar -> !phone
+    is Command.Pick, Command.Enter, is Command.Click, is Command.Touch, is Command.TypeText, is Command.Swipe, is Command.Scroll, Command.Back, Command.ReadScreen, Command.TakePhoto, is Command.MediaControl -> true
     else -> false
 }
 
 /** Sa réponse compte, contrairement à « J'ouvre Discord ». */
 val Command.informs: Boolean get() = when (this) {
-    is Command.OpenApp, is Command.OpenSettings, is Command.WebSearch, is Command.PlayOn, is Command.Torch, is Command.Volume, Command.Greeting -> false
+    is Command.OpenApp, is Command.OpenSettings, is Command.WebSearch, is Command.PlayOn, is Command.Torch, is Command.Volume, is Command.SearchBar, Command.Greeting -> false
     else -> true
 }
 
 /** Mène à une autre application, d'où que l'on parte. */
 val Command.leads: Boolean get() = when (this) {
     is Command.OpenApp -> !inside
+    is Command.SearchHere -> phone
+    is Command.SearchBar -> phone
     is Command.OpenSettings, is Command.PlayOn, is Command.WebSearch, is Command.Navigate, Command.Home -> true
     else -> false
 }

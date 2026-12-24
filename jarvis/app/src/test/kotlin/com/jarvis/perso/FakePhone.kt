@@ -47,8 +47,11 @@ class FakePhone(private val app: Application) {
 
     val control: PhoneControlService = Robolectric.setupService(PhoneControlService::class.java)
     private val icons = linkedMapOf<String, String>()
+    /** Ce que l'écran d'accueil montre en plus des icônes, et ce qu'y fait un doigt qui glisse. */
+    var extras: () -> List<Key> = { emptyList() }
+    var homeSwiped: (Direction) -> Unit = {}
     /** L'écran d'accueil, avec une icône par application. */
-    fun home() = Page(HOME, "accueil", keys = icons.entries.mapIndexed { i, (label, id) -> Key(label, Rect(i % 4 * 270, 300 + i / 4 * 300, i % 4 * 270 + 270, 550 + i / 4 * 300), kind = "android.widget.TextView") { apps[id]?.invoke() } })
+    fun home() = Page(HOME, "accueil", keys = icons.entries.mapIndexed { i, (label, id) -> Key(label, Rect(i % 4 * 270, 300 + i / 4 * 300, i % 4 * 270 + 270, 550 + i / 4 * 300), kind = "android.widget.TextView") { apps[id]?.invoke() } } + extras(), swiped = { homeSwiped(it) })
     var page = home()
         private set
     /** Tout ce qui a été touché, avec l'heure. */
@@ -57,6 +60,8 @@ class FakePhone(private val app: Application) {
     val shown = mutableListOf<Pair<String, Long>>()
     /** Ce que fait une application quand on la lance. */
     val apps = mutableMapOf<String, () -> Unit>()
+    /** Ce que fait le téléphone quand on lui demande une action, sans dire à quelle application. */
+    val intents = mutableMapOf<String, () -> Unit>()
     /** La touche Retour. */
     var back: () -> Unit = {}
     /** Une petite fenêtre par-dessus l'application : une question, un menu. */
@@ -126,7 +131,7 @@ class FakePhone(private val app: Application) {
             shadowOf(control as AccessibilityService).globalActionsPerformed.let { list -> val recent = list.drop(actions); actions = list.size; if (AccessibilityService.GLOBAL_ACTION_BACK in recent) back(); if (AccessibilityService.GLOBAL_ACTION_HOME in recent) show(home()) }
             generateSequence { shadowOf(app).nextStartedActivity }.forEach { intent ->
                 fresh = intent.flags and Intent.FLAG_ACTIVITY_CLEAR_TASK != 0
-                apps[intent.`package` ?: intent.component?.packageName]?.invoke()
+                (apps[intent.`package` ?: intent.component?.packageName] ?: intents[intent.action])?.invoke()
                 fresh = false
             }
             if (!blocked) { if (openSince == 0L) openSince = clock } else openSince = 0

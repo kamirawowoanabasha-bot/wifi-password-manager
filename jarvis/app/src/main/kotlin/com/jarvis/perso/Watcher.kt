@@ -4,7 +4,6 @@ import android.app.KeyguardManager
 import android.graphics.PointF
 import android.media.AudioManager
 import android.util.Log
-import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import com.jarvis.perso.core.Act
 import com.jarvis.perso.core.Command
@@ -190,7 +189,7 @@ class Watcher(
             key != known.key -> {
                 written()
                 // La touche « Suivant » du clavier : ce champ n'a pas été touché, il faudra le retrouver.
-                (screen ?: control.screen()).let { page -> page.elements.firstOrNull { it.kind == "champ" && it.node.isFocused }?.let { actions.order(page, it, many = true) } }?.let(::note)
+                (screen ?: control.screen()).let { page -> page.focused?.let { actions.order(page, it, many = true) } }?.let(::note)
                 typing = Typing(key, text)
             }
             text.isNotEmpty() -> if (text != known.text || known.empty) {
@@ -202,7 +201,7 @@ class Watcher(
                 known.empty = true
                 // Le texte est parti d'un coup et le voilà dans la page : un message envoyé avec le clavier.
                 val message = known.text.trim().take(60)
-                if (message.length > 1 && screen != null && screen.elements.any { it.kind != "champ" && message in it.label }) {
+                if (message.length > 1 && screen != null && screen.elements.any { !it.field && message in it.label }) {
                     known.empty = false
                     written(); note(Act(Recipes.ENTER, moved = true)); typing = Typing(key, "")
                 }
@@ -223,7 +222,7 @@ class Watcher(
         if (last.texts.count { it !in screen.texts } < maxOf(2, last.texts.size * 3 / 10)) return
         sent = null
         // La dernière lettre a pu être tapée juste avant la touche Entrée.
-        val whole = screen.elements.firstOrNull { it.kind == "champ" && !it.node.isPassword }?.let { control.fieldText(it.node).trim() }
+        val whole = screen.elements.firstOrNull { it.field && !it.node.isPassword }?.let { control.fieldText(it.node).trim() }
         if (whole != null && whole.length - last.text.length in 1..6 && whole.startsWith(last.text, ignoreCase = true))
             acts.indexOfLast { it.order == Recipes.quote(WRITE, last.text) }.takeIf { it >= 0 }?.let { acts[it] = Act(Recipes.quote(WRITE, whole)) }
         note(Act(Recipes.ENTER, moved = true))
@@ -240,9 +239,6 @@ class Watcher(
         note(Act(Recipes.quote(WRITE, text)))
         return true
     }
-
-    /** Un champ garde son identifiant et son indication, même quand le clavier le fait monter. */
-    private fun keyOf(field: AccessibilityNodeInfo) = "${field.packageName}|${field.viewIdResourceName}|${field.hintText}|${field.className}"
 
     // --- Les gestes ---
 
@@ -283,7 +279,7 @@ class Watcher(
 
         reach(app)
         val size = control.resources.displayMetrics
-        val field = element?.kind == "champ"
+        val field = element?.field == true
         // Dans un texte ou une grande image, l'endroit exact compte plus que le nom.
         val wide = piece == null || piece.box.area * 100 > size.widthPixels.toLong() * size.heightPixels * WIDE || element?.interactive == false && element.label.length > 80
         val act = if (element == null || wide) null else order(screen, element, long)
@@ -291,7 +287,7 @@ class Watcher(
         when {
             act != null -> note(if (aside(window, element!!, screen)) Act("$MAYBE ${act.order}", row = act.row) else act)
             // Le seul champ de la page se retrouve sans son nom, qui est maintenant ce qui y est écrit.
-            field && screen.elements.count { it.kind == "champ" } == 1 -> Unit
+            field && screen.elements.count { it.field } == 1 -> Unit
             long -> tell(count, "Cet appui long, je ne saurai pas le refaire.")
             else -> {
                 nameless++

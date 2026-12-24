@@ -37,6 +37,12 @@
             <data android:scheme="https" />
         </intent>
         <intent><action android:name="android.media.action.STILL_IMAGE_CAMERA" /></intent>
+        <!-- L'écran d'accueil et la recherche du téléphone. -->
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.HOME" />
+        </intent>
+        <intent><action android:name="android.search.action.GLOBAL_SEARCH" /></intent>
     </queries>
 
     <application
