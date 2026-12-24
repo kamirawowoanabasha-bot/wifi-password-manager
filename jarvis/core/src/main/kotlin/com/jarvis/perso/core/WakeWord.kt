@@ -63,15 +63,15 @@ object WakeWord {
             if (i == 0 || i == 1 && words[0] in HEARD_CALLS) lengths.firstOrNull { sounds(candidate(i, it), rest(i, it), first = i == 0) }?.let { return rest(i, it) }
         }
         if (learned.isEmpty()) return null
-        return (1..minOf(3, words.size - 1)).firstOrNull { words.take(it).joinToString(" ") in learned && ordered(rest(0, it)) }?.let { rest(0, it) }
+        return (1..minOf(3, words.size - 1)).firstOrNull { val name = words.take(it).joinToString(" "); name in learned && ordered(name, rest(0, it)) }?.let { rest(0, it) }
     }
 
     /** Un nom approximatif suffit s'il est tout ce qui est dit (« Gerdis ! »), ou si un ordre suit aussitôt (« Jarly, ouvre YouTube »). */
     private fun sounds(candidate: String, rest: String, first: Boolean): Boolean =
         ' ' !in candidate && almost(candidate) && (rest.isEmpty() || CommandParser.looksLikeOrder(rest)) ||
-            first && (candidate in SOUND_ALIKES || regex(NEARLY).matches(candidate) && candidate !in FALSE_FRIENDS) && ordered(rest)
+            first && (candidate in SOUND_ALIKES || regex(NEARLY).matches(candidate) && candidate !in FALSE_FRIENDS) && ordered(candidate, rest)
 
-    private fun ordered(rest: String) = !regex(PARTICIPLE).matches(rest.lowercase().substringBefore(' ')) && firm(rest)
+    private fun ordered(name: String, rest: String) = !(regex("^(?:j (?:ai|avais)|on|tu|il|elle)\\b").containsMatchIn(name) && regex(PARTICIPLE).matches(rest.lowercase().substringBefore(' '))) && firm(rest)
 
     /** Un ordre sans ambiguïté : « lance la partie sans moi » n'ouvre aucune application. */
     private fun firm(text: String): Boolean = when (val command = CommandParser.plan(text).first().command) {
@@ -100,7 +100,7 @@ object WakeWord {
         val words = regex("[\\p{L}\\p{M}\\p{N}]+").findAll(text).toList()
         if (words.size !in 2..LONG || CommandParser.isOrder(text)) return null // « Tu peux baisser le son ? » n'appelle personne.
         return (1..minOf(3, words.size - 1)).map { text.substring(words[0].range.first, words[it - 1].range.last + 1) to text.substring(words[it].range.first) }
-            .firstOrNull { (name, order) -> ordered(order) && name.count(Char::isLetter) >= 4 && normalize(name) !in PLAIN }
+            .firstOrNull { (name, order) -> ordered(normalize(name), order) && name.count(Char::isLetter) >= 4 && normalize(name) !in PLAIN }
     }
 
     private const val LONG = 16

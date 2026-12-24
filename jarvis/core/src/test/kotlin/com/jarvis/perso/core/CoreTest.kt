@@ -42,7 +42,7 @@ class CoreTest {
             "Jabis ouvre Instagram" to "ouvre Instagram", "Jarbisme ouvre Instagram" to "ouvre Instagram", "Jariste allume la lampe" to "allume la lampe",
             "J’ai envie vidéo suivante" to "vidéo suivante", "J’ai envie, retourne en arrière" to "retourne en arrière", "J’avais raccroche" to "raccroche", "J’envie, rappelle-moi dans dix minutes de sortir" to "rappelle-moi dans dix minutes de sortir",
             "Service quelle heure est-il?" to "quelle heure est-il", "Jarry allume la lumière" to "allume la lumière", "Zarbie ouvre YouTube" to "ouvre YouTube", "Jarus ouvre YouTube" to "ouvre YouTube", "J’arry vidéo suivante" to "vidéo suivante", "Lardi, remonte la page" to "remonte la page", "L’arbie baisse le son" to "baisse le son",
-            "Vervice monte le son" to "monte le son", "Harrive baisse le volume" to "baisse le volume", "Leur vie, quelle heure est-il?" to "quelle heure est-il", "Gervy s’ouvre Netflix" to "s’ouvre Netflix",
+            "Vervice monte le son" to "monte le son", "Harrive baisse le volume" to "baisse le volume", "J’envie fait une capture d’écran" to "fait une capture d’écran", "Jaru écrit à Thomas que je suis en retard" to "écrit à Thomas que je suis en retard", "Leur vie, quelle heure est-il?" to "quelle heure est-il", "Gervy s’ouvre Netflix" to "s’ouvre Netflix",
         )
         val wrong = heard.filter { (k, v) -> WakeWord.find(k)?.trimEnd('?', '.') != v }.map { "« ${it.key} » → ${WakeWord.find(it.key)}" }
         assertTrue(wrong.toString(), wrong.isEmpty())
@@ -57,7 +57,7 @@ class CoreTest {
             "La java", "Je rêve", "J'avance", "Le service arrive",
             "J'avais allumé la lumière du couloir", "J'avais fait une photo", "J'avais mis un réveil", "J'avais ouvert la fenêtre", "J'avais éteint la lumière", "J'ai envie de regarder un film", "J'ai envie d'ouvrir la fenêtre",
             "La vie ouvre des portes", "Je vis à Lyon depuis deux ans", "Service après-vente, bonjour", "Service !", "Jarre", "Gardien, ouvre la porte", "Garni", "J'arrive, baisse le son", "J'arrive, quelle heure est-il ?",
-            "Harry, ouvre la porte", "Chérie, baisse le son", "Hervé, baisse la musique", "Gérard, ouvre la porte", "Jérémy, mets la musique", "Gervais, ouvre la porte", "Jerry, éteins la lumière", "Charly !", "Charlie !", "Jordi, appelle maman", "Jardin, lance la partie sans moi", "L'arbitre lance le match", "Je révise, baisse le son", "Je gérais", "Leur vie est belle", "Vers dix heures", "J'arrête, baisse le son", "Verdict : il a perdu",
+            "Harry, ouvre la porte", "Chérie, baisse le son", "Hervé, baisse la musique", "Gérard, ouvre la porte", "Jérémy, mets la musique", "Gervais, ouvre la porte", "Jerry, éteins la lumière", "Charly !", "Charlie !", "Jordi, appelle maman", "Jardin, lance la partie sans moi", "L'arbitre lance le match", "Je révise, baisse le son", "Je gérais", "Leur vie est belle", "Vers dix heures", "J'arrête, baisse le son", "J'avais écrit à Thomas que je suis en retard", "J'ai revu une vidéo suivante de près", "Verdict : il a perdu",
         ).forEach { assertNull(it, WakeWord.find(it)) }
     }
 
@@ -238,6 +238,8 @@ class CoreTest {
         "où Facebook" to OpenApp("Facebook"), "ou télégram" to OpenApp("télégram"), "que prend la musique" to MediaControl(Media.PLAY),
         "est un minuteur de vingt minutes" to Timer(1200), "né du jazz sur YouTube" to PlayOn("du jazz", "youtube"), "mets un miniteur de trois minutes" to Timer(180),
         "réveille-moi à cette heure" to Alarm(7, 0), "chanson précédentes" to MediaControl(Media.PREVIOUS), "l’idée suivante" to Swipe(Direction.UP),
+        "à peine Nicolas" to Call("Nicolas"), "face à la chanson suivante" to MediaControl(Media.NEXT), "plus forte" to Volume(delta = 2), "mets la musique en cause" to MediaControl(Media.PAUSE),
+        "crotte" to Swipe(Direction.UP), "éteint la langue" to Torch(false), "semaine-moi Toulouse" to Navigate("Toulouse"), "verroule le téléphone" to Lock,
         "disent maman que je rentre dans une heure" to SendMessage(Channel.SMS, "maman", "je rentre dans une heure"),
         // Une vraie phrase reste une vraie phrase.
         "dans la rue" to null, "mes pauses sont trop courtes" to null, "raconte-moi une histoire" to null,

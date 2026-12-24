@@ -5,6 +5,8 @@ Assistant personnel pour Android 13 et plus (pensé pour Android 16) : il se com
 ## Ce qui se passe sur le téléphone
 
 - **Écoute** : détecteur de voix Silero puis transcription française [Kroko](https://huggingface.co/Banafo/Kroko-ASR) avec sherpa-onnx, hors ligne.
+- **Réécoute** : le moteur avance par tranches de 1,3 s, et un mot à cheval sur deux tranches est mal lu. Une phrase adressée à Jarvis mais pas claire est donc relue avec un autre découpage, et la version la plus claire est gardée (`Hearing.kt`).
+- **Son nom et tes mots** : la petite oreille écrit « Jarvis » de cent façons (« Gervice », « Jardie », « J'invite »…). Les plus éloignées ne comptent que suivies d'un ordre clair (`WakeWord.kt`), et les fautes fréquentes des ordres sont rattrapées (`Slips.kt`). Jarvis apprend aussi la voix de son utilisateur : cinq phrases à lire dans les réglages, ou tout seul quand il a fallu répéter (`NameLearner.kt`).
 - **Écoute précise** (facultative, gratuite) : les phrases adressées à Jarvis sont relues par [Parakeet v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3) de NVIDIA (CC BY 4.0), hors ligne. À télécharger une fois depuis l'application : 490 Mo (`FineEar.kt`).
 - **Volume du micro** : une voix faible ou lointaine est amplifiée (`Sound.kt` dans `core/`). La fin d'une phrase est repérée plus vite quand l'ordre est complet, plus tard si elle s'arrête sur « et » ou « dans ».
 - **Interruption** : pendant qu'il parle, Jarvis passe sur le micro des appels, qui retire l'écho du haut-parleur, et ne guette plus que « Jarvis » et « stop » (`Echo`, `Ears.kt`).
@@ -14,6 +16,16 @@ Assistant personnel pour Android 13 et plus (pensé pour Android 16) : il se com
 - **Noms d'applications** : si un nom n'est pas reconnu, Jarvis propose le plus proche et retient la réponse. On peut aussi lui apprendre un mot : « quand je dis la zique, ouvre Spotify ».
 - **Gestes** : hors ligne. Par défaut, la caméra avant guette ✌️ tant que l'écran est allumé ; ce geste active tous les autres. Réglable dans l'application. Voir « Lecture des gestes ».
 - **Contrôle** : service d'accessibilité d'Android. Android décoche cet accès quand une appli est fermée de force : Jarvis n'apparaît donc pas dans les applis récentes et demande à être exclu de l'économie de batterie (`KeepAlive.kt`).
+
+### Mesures de l'écoute
+
+| 400 ordres jamais entendus, 16 voix | Version 2.0 | Version 2.1 |
+|---|---|---|
+| Son nom est entendu | 72 % | 91 % |
+| L'ordre est compris | 62 % | 84 % |
+| Réveils pour rien, sur 384 autres phrases | 0 | 0 |
+
+Ce sont des voix de synthèse avec un bruit de fond, sans clé d'IA ni « Écoute précise ». Quelques fautes vues dans ces essais ont ensuite été ajoutées aux corrections. Un prénom très proche comme « Harvey » le réveille. Rien de cela n'a été mesuré sur un vrai téléphone.
 
 ## Lecture des gestes
 
@@ -80,4 +92,4 @@ L'APK est signé avec la clé de débogage de la machine : pour passer à une ve
 
 ## Inspirations
 
-La version 2.0 vient de la lecture d'autres assistants ouverts : [KMJ-JARVIS](https://github.com/KMJ-TIPS/KMJ-JARVIS) (orbe qui suit la voix), [ADA V2](https://github.com/nazirlouis/ada_v2) et [Mark-L](https://github.com/FatihMakes/Mark-L) (conversation en direct), [OpenPhoneUse](https://github.com/joungminsung/OpenPhoneUse) et [Panda](https://github.com/Ayush0Chaudhary/blurr) (gestes groupés dans les applications), [Priler/jarvis](https://github.com/Priler/jarvis) et [Dicio](https://github.com/Stypox/dicio-android) (écoute sans Internet), [isair/jarvis](https://github.com/isair/jarvis) (mémoire, enchaînement sans redire le nom). Seules les idées ont été reprises : aucun code n'a été copié.
+Les versions 2 viennent de la lecture d'autres assistants ouverts : [KMJ-JARVIS](https://github.com/KMJ-TIPS/KMJ-JARVIS) (orbe qui suit la voix), [ADA V2](https://github.com/nazirlouis/ada_v2) et [Mark-L](https://github.com/FatihMakes/Mark-L) (conversation en direct), [OpenPhoneUse](https://github.com/joungminsung/OpenPhoneUse) et [Panda](https://github.com/Ayush0Chaudhary/blurr) (gestes groupés dans les applications), [Priler/jarvis](https://github.com/Priler/jarvis) et [Dicio](https://github.com/Stypox/dicio-android) (écoute sans Internet), [isair/jarvis](https://github.com/isair/jarvis) (mémoire, enchaînement sans redire le nom). Seules les idées ont été reprises : aucun code n'a été copié.

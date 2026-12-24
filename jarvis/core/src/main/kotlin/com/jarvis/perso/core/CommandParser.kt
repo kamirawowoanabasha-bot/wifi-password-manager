@@ -47,7 +47,7 @@ object CommandParser {
     private val LINKS = setOf("et", "puis", "ensuite", "apres")
     /** Ordres sans verbe : « volume à fond ». */
     private val NOUNS = setOf("volume", "son", "minuteur", "minuterie", "timer", "reveil", "alarme", "capture", "screenshot", "pause", "accueil", "musique", "chanson", "video")
-    private const val PAUSE = "(?:pau[a-z]*|peaux?|pots?|poux|pose|poste?|prose|brose)"
+    private const val PAUSE = "(?:pau[a-z]*|peaux?|pots?|poux|pose|poste?|prose|brose|cause)"
     private const val SCROLL_END = "(?: (?:la page|l ecran|le fil|un peu|un coup|vers le bas|en bas|plus bas|dedans|dessus))*"
 
     /** « WhatsApp à » est souvent transcrit d'une drôle de façon par le modèle de voix. */
@@ -311,8 +311,8 @@ object CommandParser {
         has(s, "bonjour|salut|coucou|bonsoir|ca va|comment ca va|tu es la|t es la|merci") -> Command.Greeting
         has(s, "(?:allume|active|mets)(?: moi)? (?:la |ma |a )?(?:lampe(?: de poche| du telephone| [a-z]+)?|lente torche|torche|lumiere|flash)") -> Command.Torch(true)
         has(s, "(?:eteins|eteint|etends|coupe|desactive|arrete)(?: moi)? (?:la |ma )?(?:lampe(?: de poche| du telephone| [a-z]+)?|lente torche|torche|lumiere|flash)") -> Command.Torch(false)
-        has(s, "(?:monte|augmente|hausse)(?: (?:un peu))?(?: le)? (?:volumet?|son)(?: un peu)?|plus fort|mets plus fort") -> Command.Volume(delta = 2)
-        has(s, "(?:baisse|diminue|reduis)(?: (?:un peu))?(?: le)? (?:volumet?|son)(?: un peu)?|moins fort|mets moins fort") -> Command.Volume(delta = -2)
+        has(s, "(?:monte|augmente|hausse)(?: (?:un peu))?(?: le)? (?:volumet?|son)(?: un peu)?|(?:mets )?plus forte?") -> Command.Volume(delta = 2)
+        has(s, "(?:baisse|diminue|reduis)(?: (?:un peu))?(?: le)? (?:volumet?|son)(?: un peu)?|(?:mets )?moins forte?") -> Command.Volume(delta = -2)
         has(s, "(?:coupe|enleve|desactive)(?: le)? (?:volume|son)|(?:mets(?: toi)?|passe)(?: le telephone| mon telephone)? en (?:silencieux|muet|mode silencieux)|(?:active |mets )?(?:le )?(?:mo[nd]+es? )?silencieux") -> Command.Volume(percent = 0)
         has(s, "(?:mets )?(?:le )?(?:volume|son) (?:a fond|au maximum|au max)") -> Command.Volume(percent = 100)
         has(s, "(?:mets |met )?(?:en )?pause|(?:mets |met )?(?:la musique |la video |le son )?en $PAUSE|(?:arrete|coupe|stoppe)(?: la)? (?:musique|video|chanson|lecture)") -> Command.MediaControl(Media.PAUSE)
