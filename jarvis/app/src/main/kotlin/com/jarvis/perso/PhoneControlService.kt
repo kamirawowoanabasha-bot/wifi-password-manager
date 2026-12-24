@@ -282,6 +282,15 @@ class PhoneControlService : AccessibilityService() {
 
     // --- Actions ---
 
+    /**
+     * Demande une action à l'application. Quand elle est bloquée, Android abandonne au bout de cinq secondes et dit non, mais elle la fera quand même plus tard :
+     * la redemander autrement appuierait deux fois.
+     */
+    private fun AccessibilityNodeInfo.act(action: Int): Boolean {
+        val start = now()
+        return performAction(action) || now() - start > GIVEN_UP_MS
+    }
+
     fun click(element: Element): Boolean = click(element.piece)
 
     /** Appuie sur [piece], sur le bouton qui l'entoure de près, ou sinon avec le doigt, en plein milieu. */
@@ -289,7 +298,7 @@ class PhoneControlService : AccessibilityService() {
         val limit = maxOf(piece.box.height * 3, resources.displayMetrics.heightPixels / 4)
         var target: AccessibilityNodeInfo? = piece.info
         while (target != null && !target.isClickable) target = target.parent?.takeIf { Rect().also(it::getBoundsInScreen).height() <= limit }
-        return target?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true || touch(piece.box)
+        return target?.act(AccessibilityNodeInfo.ACTION_CLICK) == true || touch(piece.box)
     }
 
     /** Laisse le doigt posé sur [piece], comme pour ouvrir un menu. */
@@ -297,7 +306,7 @@ class PhoneControlService : AccessibilityService() {
         val limit = maxOf(piece.box.height * 3, resources.displayMetrics.heightPixels / 4)
         var target: AccessibilityNodeInfo? = piece.info
         while (target != null && !target.isLongClickable) target = target.parent?.takeIf { Rect().also(it::getBoundsInScreen).height() <= limit }
-        return target?.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK) == true || touch(piece.box, HOLD_MS)
+        return target?.act(AccessibilityNodeInfo.ACTION_LONG_CLICK) == true || touch(piece.box, HOLD_MS)
     }
 
     /** Touche [box] du doigt, en plein milieu. */
@@ -388,7 +397,7 @@ class PhoneControlService : AccessibilityService() {
 
     /** Avance ou recule [list] d'une page. Faux si elle est au bout, ou ne sait pas le faire. */
     fun turn(list: Node, down: Boolean): Boolean =
-        list.info.performAction(if (down) AccessibilityNodeInfo.ACTION_SCROLL_FORWARD else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)
+        list.info.act(if (down) AccessibilityNodeInfo.ACTION_SCROLL_FORWARD else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)
 
     /** Tire [list] du doigt, sans élan, pour les listes qui ne défilent pas autrement. */
     suspend fun drag(list: Node, down: Boolean): Boolean {
@@ -488,6 +497,7 @@ class PhoneControlService : AccessibilityService() {
         private const val SLOW_MS = 700L
         private const val TAP_MS = 60L
         internal const val HOLD_MS = 750L
+        private const val GIVEN_UP_MS = 4_000L
         private const val THROUGH_MS = 120L
         private const val SLOWEST_MS = 960L
         private const val LATE_MS = 1_000L

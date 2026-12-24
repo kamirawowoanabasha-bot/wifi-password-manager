@@ -163,6 +163,12 @@ class FinderTest {
         assertFalse("Zanzibar" in phone.touched)
     }
 
+    @Test fun `une application bloquee ne recoit pas deux fois le meme appui`() {
+        home(); phone.run(100); phone.stuck = true
+        say("clique sur bibliothèque"); phone.run(2_000)
+        assertFalse(phone.stuck); assertEquals(listOf("Bibliothèque"), phone.touched)
+    }
+
     @Test fun `sa routine ne perd pas patience devant une page vide`() {
         // Le réseau est lent : la page reste blanche six secondes. L'application n'est pas perdue pour autant.
         opening = 8_500; loading = 6_000

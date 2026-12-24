@@ -21,6 +21,7 @@ import org.robolectric.Robolectric
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.shadows.ShadowAccessibilityService
 import org.robolectric.shadows.ShadowChoreographer
+import org.robolectric.shadows.ShadowSystemClock
 import org.robolectric.util.ReflectionHelpers
 import java.time.Duration
 import kotlin.math.abs
@@ -72,6 +73,8 @@ class FakePhone(private val app: Application) {
     private var openSince = 0L
     /** Le temps qu'Android met à l'ouvrir pour de vrai. */
     var slowness = 60L
+    /** L'application est bloquée : elle ne répondra pas à temps au prochain appui. */
+    var stuck = false
     /** Les gestes de Jarvis arrêtés par sa propre vitre. */
     var stopped = 0
         private set
@@ -232,7 +235,16 @@ class FakePhone(private val app: Application) {
     private fun node(type: String, box: Rect, text: String? = null, id: String? = null, description: String? = null, press: (() -> Unit)? = null) = AccessibilityNodeInfo.obtain().apply {
         packageName = page.pkg; className = type; this.text = text; contentDescription = description; viewIdResourceName = id?.let { "${page.pkg}:id/$it" }
         isVisibleToUser = !box.isEmpty; isEnabled = true; isClickable = press != null; setBoundsInScreen(box)
-        if (press != null) shadowOf(this).setOnPerformActionListener { action, _ -> if (action == AccessibilityNodeInfo.ACTION_CLICK) { pressed += (text ?: description ?: "?") to clock; press() }; true }
+        if (press != null) shadowOf(this).setOnPerformActionListener { action, _ ->
+            fun click() { pressed += (text ?: description ?: "?") to clock; press() }
+            if (action == AccessibilityNodeInfo.ACTION_CLICK && stuck) {
+                // Android renonce à attendre l'application, qui fera l'action plus tard.
+                stuck = false; ShadowSystemClock.advanceBy(Duration.ofSeconds(5)); later(100, ::click)
+                return@setOnPerformActionListener false
+            }
+            if (action == AccessibilityNodeInfo.ACTION_CLICK) click()
+            true
+        }
     }
 
     /** Un appui long, s'il fait quelque chose. */

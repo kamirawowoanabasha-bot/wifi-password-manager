@@ -95,8 +95,8 @@ class Finder(
         fun spend(most: Long = Long.MAX_VALUE): Long { val now = now(); time += minOf(now - clock, most); clock = now; return time }
     }
 
-    /** Regarde l'écran plusieurs fois par seconde, jusqu'à ce que [look] trouve. Elle reçoit aussi depuis combien de temps plus rien ne bouge. */
-    private suspend fun <T : Any> watch(what: String, limitMs: Long, reactMs: Long = 1_000, look: suspend (Screen, Long) -> T?): T? {
+    /** Regarde l'écran plusieurs fois par seconde, jusqu'à ce que [look] trouve. Elle reçoit aussi depuis combien de temps plus rien ne bouge. [emptyMs] : ce qu'on laisse à une page vide pour se remplir. */
+    private suspend fun <T : Any> watch(what: String, limitMs: Long, reactMs: Long = 1_000, emptyMs: Long = 8_000, look: suspend (Screen, Long) -> T?): T? {
         val patience = Patience()
         var mark = 0
         var still = 0L
@@ -109,7 +109,7 @@ class Finder(
             if (ready(screen, reactMs)) {
                 if (arrived < 0) arrived = time
                 // Une vidéo ou une animation bouge sans cesse : au bout de trois secondes, la page est quand même là. Une page vide, elle, attend sans doute le réseau.
-                look(screen, maxOf(time - still, time - arrived - if (screen.blank) 8_000 else 3_000))?.let { return it }
+                look(screen, maxOf(time - still, time - arrived - if (screen.blank) emptyMs else 3_000))?.let { return it }
                 // Défiler, ou poser une question, prend du temps pour de vrai.
                 patience.spend()
             }
@@ -131,7 +131,7 @@ class Finder(
     suspend fun glimpse(label: String, exact: Boolean = false): Hit? {
         val wanted = Wanted(label, exact)
         var hit: Hit? = null
-        watch(label, if (opening != null) OPENING_MS else PATIENT_MS) { screen, calm ->
+        watch(label, if (opening != null) OPENING_MS else PATIENT_MS, emptyMs = 3_000) { screen, calm ->
             hit = wanted.best(screen)?.takeIf { it.score >= NameMatcher.SURE }
             if (hit != null || calm >= 1_000 && screen.elements.size > 4) Unit else null
         }
