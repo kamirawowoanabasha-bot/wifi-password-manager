@@ -24,6 +24,9 @@ class LearningTest {
         same("écris « Salut, ouvre la porte et monte ! »", TypeText("Salut, ouvre la porte et monte !", whole = true))
         same("appuie sur entrée", Enter); same(Recipes.BACK, Back); same(Recipes.DOWN, Scroll(Direction.DOWN)); same(Recipes.UP, Scroll(Direction.UP)); same("accueil", Home)
         same("vidéo suivante", Swipe(Direction.UP)); same("vidéo précédente", Swipe(Direction.DOWN)); same("glisse à gauche", Swipe(Direction.LEFT)); same("glisse à droite", Swipe(Direction.RIGHT))
+        same("clique sur le 2e « Suivre »", Click("Suivre", exact = true, nth = 2)); same("clique sur le 12e « Écouter »", Click("Écouter", exact = true, nth = 12)); same("appuie longtemps sur « Le 3e titre »", Click("Le 3e titre", exact = true, long = true))
+        same("si besoin, clique sur « Tout accepter »", Click("Tout accepter", exact = true, maybe = true)); same("si besoin, clique sur le 2e « OK »", Click("OK", exact = true, nth = 2, maybe = true))
+        same("touche l'écran à 52 % et 91 %", Touch(52, 91)); same("glisse à gauche à hauteur 30", Swipe(Direction.LEFT, 30)); same("glisse à droite à hauteur 5", Swipe(Direction.RIGHT, 5))
         same("réglages rapides", QuickSettings); same("applications récentes", Recents); same("volume à 80", Volume(percent = 80)); same("ouvre ta musique", OpenApp(CommandParser.MUSIC))
         assertEquals("des guillemets dans un texte", listOf<Command?>(TypeText("il a dit \"oui\"", whole = true)), CommandParser.plan(Recipes.quote("écris", "il a dit « oui »")).map { it.command })
         // Ligne par ligne, un message ne mange pas la suite.
@@ -191,5 +194,60 @@ class LearningTest {
         check("oublie la routine bonne nuit", Forget("bonne nuit", routine = true)); check("supprime la routine bébé fais-moi plaisir", Forget("bébé fais-moi plaisir", routine = true))
         check("retiens que ma voiture est au sous-sol", Remember("ma voiture est au sous-sol")); check("oublie tout", Forget(null)); check("ouvre ma musique", OpenApp(CommandParser.MUSIC))
         assertNull("pas sans avoir dit « Jarvis » clairement", WakeWord.find("j'ai envie c'est pas ça"))
+    }
+
+    @Test fun whatWasShown() {
+        fun shown(vararg acts: Act) = Recipes.shown(acts.toList())?.lines()
+        val scroll = Act(Recipes.DOWN)
+        assertEquals("sans les défilements ni le détour", listOf("ouvre « Spotify »", "clique sur « Bibliothèque »", "clique sur « Bottega »"),
+            shown(open("Spotify"), tap("Accueil"), Act(Recipes.BACK), tap("Bibliothèque"), scroll, scroll, tap("Bottega", moved = false)))
+        assertEquals("une appli ouverte par erreur", listOf("ouvre « Spotify »", "clique sur « Bibliothèque »"), shown(open("Deezer"), open("Spotify"), tap("Bibliothèque")))
+        assertEquals("il a fini en faisant défiler", listOf("ouvre « Discord »", "descends", "descends"), shown(open("Discord"), scroll, scroll))
+        assertEquals("il cherchait quelque chose", listOf("ouvre « Discord »"), shown(open("Discord"), *Array(9) { scroll }))
+        assertEquals("sa place dépend du défilement", listOf("ouvre « Jeu »", "descends", "touche l'écran à 50 % et 20 %"), shown(open("Jeu"), scroll, Act("touche l'écran à 50 % et 20 %")))
+        assertEquals("un message parti ne s'annule pas", listOf("clique sur « Envoyer »", "retour"), shown(tap("Envoyer"), Act(Recipes.BACK)))
+        assertEquals(listOf("volume à 80", "ouvre « Spotify »"), shown(Act("volume à 80", true), open("Spotify")))
+        assertEquals("perdu, il rouvre l'appli", listOf("ouvre « Spotify »", "clique sur « Bibliothèque »"), shown(open("Spotify"), tap("Accueil"), scroll, tap("Podcasts"), open("Spotify"), tap("Bibliothèque")))
+        assertEquals("mais ce qu'il y a fait compte", 4, shown(open("Spotify"), Act("coche « Mode sombre »"), open("Spotify"), tap("Bibliothèque"))?.size)
+        assertEquals("un texte corrigé", listOf("ouvre « Spotify »", "écris « Jul »"), shown(open("Spotify"), type("Ju"), type("Jul")))
+        assertNull("rien à refaire", shown()); assertNull(shown(*Array(Recipes.MAX_SHOWN + 1) { tap("Bouton $it") }))
+    }
+
+    @Test fun theLesson() {
+        fun shows(name: String?, vararg said: String) = said.forEach { assertEquals(it, listOf<Command?>(Show(name)), CommandParser.plan(it).map { step -> step.command }) }
+        shows(null, "regarde-moi faire", "Regarde-moi faire.", "je vais te montrer", "je te montre comment faire", "enregistre ce que je fais", "observe-moi")
+        shows("bébé fais-moi plaisir", "quand je dis bébé fais-moi plaisir, regarde-moi faire", "regarde-moi faire quand je dis bébé fais-moi plaisir", "regarde-moi faire, quand je dis bébé fais-moi plaisir")
+        shows("lance ma musique", "regarde-moi faire quand je dis lance ma musique")
+        shows("mets le son et ouvre Discord", "regarde-moi faire quand je dis mets le son et ouvre Discord")
+
+        fun verdict(expected: CommandParser.Verdict?, called: Boolean, vararg said: String) = said.forEach { assertEquals(it, expected, CommandParser.verdict(it, called)) }
+        verdict(CommandParser.Verdict.DONE, false, "C'est bon.", "c'est bon j'ai fini", "voilà, c'est tout", "J'ai terminé !", "terminé", "fini", "c'est fini Jarvis", "ok c'est bon", "ça y est")
+        verdict(CommandParser.Verdict.DROP, true, "annule", "laisse tomber", "non, annule tout")
+        verdict(null, false, "annule", "laisse tomber", "voilà", "stop", "ok", "non", "c'est bon ça comme musique", "ouvre Spotify", "j'ai fini par le trouver", "recommence")
+        verdict(CommandParser.Verdict.DONE, true, "voilà", "stop", "enregistre", "retiens ça", "c'est bon")
+        verdict(CommandParser.Verdict.AGAIN, true, "recommence", "on recommence depuis le début", "je me suis trompé")
+        verdict(null, true, "volume à 80", "ouvre Spotify", "clique sur Akimbo", "retour")
+
+        fun trigger(expected: String?, vararg said: String) = said.forEach { assertEquals(it, expected, CommandParser.trigger(it)) }
+        trigger("bébé, fais-moi plaisir", "bébé, fais-moi plaisir", "Euh, quand je dis bébé, fais-moi plaisir.", "la phrase c'est bébé, fais-moi plaisir")
+        trigger("mode sport", "quand je dis mode sport regarde-moi faire", "Mode sport".lowercase(), "ce sera mode sport")
+        trigger("pas de bruit", "pas de bruit"); trigger("C'est l'heure du sport", "C'est l'heure du sport"); trigger("bonne nuit", "bonne nuit")
+        trigger(null, "annule", "laisse tomber", "stop", "oui", "ok", "euh", "regarde-moi faire", "encore", "")
+    }
+
+    @Test fun swipesAndCounts() {
+        fun swipe(direction: Direction, vararg said: String) = said.forEach { assertEquals(it, listOf<Command?>(Command.Swipe(direction)), CommandParser.plan(it).map { step -> step.command }) }
+        swipe(Direction.UP, "glisse vers le haut", "balaie vers le haut", "glisse en haut")
+        swipe(Direction.DOWN, "glisse vers le bas", "balaie vers le bas", "balaye en bas")
+        assertEquals(listOf<Command?>(Command.Swipe(Direction.LEFT, 29)), CommandParser.plan("glisse à gauche à hauteur 29").map { it.command })
+        assertEquals("rien n'est retenu", 0, Recipes.steps(emptyList()))
+        assertEquals("un détour ne compte pas", 2, Recipes.steps(listOf(open("Spotify"), tap("Accueil"), Act(Recipes.DOWN), tap("Podcasts"), open("Spotify"), tap("Bibliothèque"))))
+        assertEquals(3, Recipes.steps(listOf(open("Spotify"), tap("Bibliothèque"), tap("Akimbo"))))
+    }
+
+    @Test fun pressAndHold() {
+        fun long(label: String, vararg said: String) = said.forEach { assertEquals(it, listOf<Command?>(Click(label, long = true)), CommandParser.plan(it).map { step -> step.command }) }
+        long("photo", "appuie longtemps sur la photo", "reste appuyé sur la photo", "clique longuement sur la photo", "fais un appui long sur la photo", "laisse le doigt appuyé sur la photo")
+        assertEquals(listOf<Command?>(Click("longue vidéo")), CommandParser.plan("clique sur la longue vidéo").map { it.command })
     }
 }

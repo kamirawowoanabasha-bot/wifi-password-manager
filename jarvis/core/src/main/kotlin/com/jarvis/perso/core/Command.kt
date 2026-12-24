@@ -27,12 +27,17 @@ sealed interface Command {
     /** [here] : « va à la bibliothèque » peut aussi désigner un bouton à l'écran. */
     data class Navigate(val destination: String, val here: Boolean = false) : Command
     data class Scroll(val direction: Direction) : Command
-    data class Swipe(val direction: Direction) : Command
+    /** [at] : à quelle hauteur de l'écran glisser vers la gauche ou la droite, en pour cent depuis le haut. */
+    data class Swipe(val direction: Direction, val at: Int? = null) : Command
     /**
      * [exact] : le texte même du bouton, relevé à l'écran. Sinon, ce que l'utilisateur en a dit.
      * [on] : l'état voulu d'un interrupteur ; s'il y est déjà, on n'y touche pas.
+     * [nth] : plusieurs boutons portent ce nom, c'est celui-là, compté depuis le haut. [long] : en laissant le doigt appuyé.
+     * [maybe] : une question que l'application ne pose pas à chaque fois ; s'il n'est pas là, on continue.
      */
-    data class Click(val label: String, val exact: Boolean = false, val on: Boolean? = null) : Command
+    data class Click(val label: String, val exact: Boolean = false, val on: Boolean? = null, val nth: Int = 1, val long: Boolean = false, val maybe: Boolean = false) : Command
+    /** Un endroit de l'écran, pour ce qui n'a pas de nom : en pour cent, depuis la gauche et depuis le haut. */
+    data class Touch(val x: Int, val y: Int) : Command
     /**
      * « Clique sur le troisième son » : l'élément numéro [rank] de la liste à l'écran, compté depuis la fin s'il est négatif. Zéro : s'arrêter au bout du chemin.
      * [path] : par où passer d'abord, comme dans « le troisième son de ma playlist Akimbo sur Spotify ».
@@ -99,7 +104,7 @@ val Command.needsCalm: Boolean get() = !standsAlone && this !is Command.Click &&
 /** Agit sur ce qui est affiché : sans la bonne page, il ferait n'importe quoi. */
 val Command.dependsOnScreen: Boolean get() = when (this) {
     is Command.OpenApp -> inside
-    is Command.Pick, Command.Enter, is Command.Click, is Command.TypeText, is Command.SearchHere, is Command.Swipe, is Command.Scroll, Command.Back, Command.ReadScreen, Command.TakePhoto, is Command.MediaControl -> true
+    is Command.Pick, Command.Enter, is Command.Click, is Command.Touch, is Command.TypeText, is Command.SearchHere, is Command.Swipe, is Command.Scroll, Command.Back, Command.ReadScreen, Command.TakePhoto, is Command.MediaControl -> true
     else -> false
 }
 
@@ -118,6 +123,14 @@ val Command.leads: Boolean get() = when (this) {
 
 /** Parle de la demande d'avant : « c'est pas ça », « retiens ta réponse ». */
 val Command.aboutLast: Boolean get() = this == Command.Keep || this is Command.AskAi && question == null
+
+/** Peut faire partie de ce qu'on montre à Jarvis : agit sur le téléphone, et voudra dire la même chose la prochaine fois. */
+val Command.repeats: Boolean get() = when (this) {
+    is Command.Teach, is Command.Routine, is Command.Show, is Command.Remember, Command.Recall, is Command.Forget, Command.Keep, is Command.AskAi, is Command.Remind, Command.ReadReminders, Command.CancelReminders,
+    is Command.Gestures, Command.CameraOff, is Command.Look, Command.Time, Command.Date, Command.Battery, Command.ReadNotifications, Command.ReadScreen, Command.AnswerCall, Command.HangUp,
+    Command.Stop, Command.Again, Command.Sleep, Command.Help, Command.Greeting -> false
+    else -> true
+}
 
 sealed interface Moment {
     data class In(val seconds: Int) : Moment

@@ -57,10 +57,12 @@ object CommandParser {
 
     /** « Clique sur « Ma liste » » : entre guillemets, le texte est exact et peut contenir n'importe quoi. */
     private fun quoted(text: String): Command? {
+        regex("(?i)^\\s*si besoin,?\\s+(.+)$").find(text)?.let { return (quoted(it.groupValues[1]) as? Command.Click)?.copy(maybe = true) }
         val (order, label) = regex("^\\s*([^«»]+?)\\s*«\\s*([^«»]+?)\\s*»?[\\s.!,;]*$").find(text)?.destructured ?: return null
         val words = normalize(order).split(' ')
         return when (FORMS[words[0]] ?: words[0]) {
-            "clique", "appuie", "touche", "selectionne", "choisis" -> Command.Click(label, exact = true)
+            "clique", "appuie", "touche", "selectionne", "choisis" ->
+                Command.Click(label, exact = true, nth = regex("^(\\d{1,2})er?$").find(words.last())?.groupValues?.get(1)?.toInt()?.coerceAtLeast(1) ?: 1, long = words.any { it == "longtemps" || it == "longuement" })
             "coche", "active", "allume" -> Command.Click(label, exact = true, on = true)
             "decoche", "desactive", "eteins" -> Command.Click(label, exact = true, on = false)
             "ouvre", "lance" -> Command.OpenApp(label)
@@ -117,6 +119,9 @@ object CommandParser {
             ?.let { return Command.Navigate(group(it, 1), here = first == "va") }
         rx("(?:cherche|recherche|google|fais une recherche sur|trouve)(?: moi)? (.+?)(?: (?:sur|dans) (?:internet|google|le web|chrome))?")
             ?.let { return Command.WebSearch(group(it, 1)) }
+        rx("touche l ecran a (\\d{1,3}) (?:pour 100 |pourcent )?et (\\d{1,3})(?: pour 100| pourcent)?")?.let { return Command.Touch(it.groupValues[1].toInt().coerceAtMost(100), it.groupValues[2].toInt().coerceAtMost(100)) }
+        rx("(?:(?:clique|appuie|reste|laisse le doigt) )(?:appuye )?(?:longtemps|longuement|appuye) (?:sur |dans )(?:le bouton |l onglet |le |la |l |les )?(.+)|(?:fais |fait )?(?:un )?appui long sur (?:le bouton |l onglet |le |la |l |les )?(.+)")
+            ?.let { return Command.Click(group(it, 1).ifEmpty { group(it, 2) }, long = true) }
         rx("(?:clique|clic|appuie|appui|touche|tape|selectionne|choisis) (?:sur |a |dans )?(?:le bouton |la touche |l onglet |le |la |l |les )?(.+)")
             ?.let { return Command.Click(group(it, 1)) }
         rx("(?:ouvre|ouvrir|ouvres|ouvert|lance|lancer|demarre|affiche|(?:va|rentre|entre|retourne|reviens) (?:sur|dans))(?: moi)? (?:l application |l appli |l app |application |le |la |les |l |mon |ma |mes )?(.+)")
@@ -217,7 +222,7 @@ object CommandParser {
     internal fun verbOf(word: String): String = FORMS[word] ?: word
 
     private fun takesTheRest(command: Command?) = command is Command.SendMessage || command is Command.Routine || command is Command.Teach || command is Command.Remember ||
-        command is Command.Remind && command.at != null
+        command is Command.Show && command.name != null || command is Command.Remind && command.at != null
 
     private fun takesAnyText(command: Command?) = command is Command.WebSearch || command is Command.PlayOn || command is Command.Navigate || command is Command.Call || command is Command.Click
 
@@ -410,6 +415,7 @@ object CommandParser {
     /** « Quand je dis la zique, ouvre Spotify » apprend un mot ; avec d'autres ordres, c'est une routine. */
     private fun routine(s: String, group: (MatchResult, Int) -> String): Command? {
         val start = TEACHING
+        rule("(?:$SHOW) (?:(?:ce qu il faut faire |quoi faire )?(?:quand|lorsque|si|des que) je (?:te )?(?:dis|dirai)|pour la phrase) (.+)").find(s)?.let { return Command.Show(group(it, 1).trim(',', ':', ' ')) }
         val taught = regex("$start(.+?) (?:tu (?:dois |vas )?(?:ouvres?|ouvrir|lances?|lancer)|ca veut dire|c est|je veux dire|ouvre|lance|je parle de) (?:l application |l appli |l app )?(.+)$").find(s)
         // Le premier mot qui ressemble à un ordre commence la liste : « quand je dis bonne nuit, coupe le son » ou « … bonne nuit, volume à zéro ».
         val words = regex(start).find(s)?.let { s.substring(it.value.length).split(' ') } ?: return null
@@ -511,8 +517,9 @@ object CommandParser {
         has(s, "video precedente|remets la video (?:precedente|d avant)") -> Command.Swipe(Direction.DOWN)
         has(s, "(?:descends?|defile|fais defiler|va|descendre)(?: (?:la page|l ecran))?(?: (?:vers le bas|en bas|plus bas|un peu))?|plus bas|en bas") && s != "va" -> Command.Scroll(Direction.DOWN)
         has(s, "(?:monte|remonte|defile|fais defiler|va|remonter)(?: (?:la page|l ecran))?(?: (?:vers le haut|en haut|plus haut|un peu))?|plus haut|en haut") && s != "va" -> Command.Scroll(Direction.UP)
-        has(s, "(?:glisse|balaie|balaye|swipe|va) (?:a |vers la )gauche") -> Command.Swipe(Direction.LEFT)
-        has(s, "(?:glisse|balaie|balaye|swipe|va) (?:a |vers la )droite") -> Command.Swipe(Direction.RIGHT)
+        has(s, "(?:glisse|balaie|balaye) (?:vers le |en )(?:haut|bas)") -> Command.Swipe(if (s.endsWith("haut")) Direction.UP else Direction.DOWN)
+        has(s, "(?:glisse|balaie|balaye|swipe|va) (?:a |vers la )(?:gauche|droite)(?: a hauteur \\d{1,2})?") ->
+            Command.Swipe(if ("gauche" in s) Direction.LEFT else Direction.RIGHT, s.substringAfter("hauteur ", "").toIntOrNull())
         has(s, "envoie(?: le| la| le message| ca)?|valide|appuie sur envoyer") -> Command.Click("Envoyer")
         has(s, "(?:(?:appuie|clique|tape) (?:sur )?(?:la touche )?entree|(?:valide|lance) (?:la |ma )?recherche)") -> Command.Enter
         has(s, SHOW) -> Command.Show(null)
@@ -594,6 +601,41 @@ object CommandParser {
         if (!sees.containsMatchIn(s)) return null
         val front = regex("(?:regarde moi|j ai dans la main|je tiens|camera avant|mon visage)").containsMatchIn(s)
         return Command.Look(original, front)
+    }
+
+    /** Ce que l'utilisateur veut faire de ce qu'il est en train de montrer. */
+    enum class Verdict { DONE, AGAIN, DROP }
+
+    /** « C'est bon, j'ai fini », pendant que Jarvis regarde faire. [called] : on a dit « Jarvis » avant, alors un seul mot suffit. Null pour toute autre phrase. */
+    fun verdict(text: String, called: Boolean = false): Verdict? {
+        val s = normalize(text).replace(POLITE_END, "")
+        val small = "(?:voila|ok|okay|bon|et|euh|ben|bah|alors|oui|la|maintenant|merci|parfait|super)"
+        fun said(pattern: String) = has(s, "(?:$small )*(?:$pattern)(?: $small)*")
+        return when {
+            said("c est (?:bon|fini|termine|tout|ok)(?: (?:c est (?:bon|fini|tout)|j ai fini|pour moi|arrete(?: de regarder)?))?|j ai (?:fini|termine)|fini[st]?|terminee?|terminer|ca y est|arrete de (?:me )?regarder") -> Verdict.DONE
+            // Une chanson peut dire « laisse tomber » : tout effacer demande de dire « Jarvis ».
+            !called -> null
+            said("(?:non )?(?:annule(?: tout| ca)?|laisse tomber|oublie(?: ca| tout))") -> Verdict.DROP
+            said("voila|stop|arrete(?: toi| tout)?|ok|fin|(?:enregistre|retiens|garde|sauvegarde|memorise)(?: ca| tout| tout ca)?") -> Verdict.DONE
+            said("(?:non )?(?:on )?(?:recommence|reprend|reprends)(?: (?:tout|depuis le debut|au debut|a zero))?|efface(?: tout)?|je me suis trompe") -> Verdict.AGAIN
+            else -> null
+        }
+    }
+
+    /** La phrase choisie pour déclencher quelque chose, telle que l'utilisateur vient de la dire. Null s'il renonce, ou si elle est trop courte. */
+    fun trigger(text: String): String? {
+        (parse(text) as? Command.Show)?.name?.let { return it }
+        val u = Utterance(text)
+        val lead = regex("^(?:(?:euh|bah|ben|alors|bon|ok|oui|d accord) )*(?:(?:ce sera |c est )?(?:quand|lorsque|si|des que) je (?:te )?(?:dis|dirai) |(?:la|ma) phrase (?:c est |ce sera |sera |est )?|(?:ce sera|disons|je (?:te )?dirai|je vais (?:te )?dire) )?").find(u.norm)!!.value.length
+        val name = if (lead >= u.norm.length) "" else u.originalOf(lead until u.norm.length).trim(',', ':', '.', '!', ' ')
+        return name.takeIf { normalize(it).length >= 3 && canTrigger(it) }
+    }
+
+    /** Une phrase qui a déjà un sens pendant qu'il travaille ou qu'il pose une question ne peut pas en prendre un autre. */
+    fun canTrigger(text: String): Boolean {
+        val command = parse(text)
+        return !has(normalize(text), "oui|ouais|yes|non|nan|d accord|vas y|confirme|jarvis|euh|bah|ben|alors|bon") && verdict(text, called = true) == null &&
+            command != Command.Stop && command != Command.Again && command != Command.Keep && command !is Command.Show && !(command is Command.AskAi && command.question == null)
     }
 
     /** « oui » → true, « non » → false, autre chose → null. */

@@ -59,6 +59,11 @@ class Settings(context: Context) {
         get() = prefs.getInt("launches", 0)
         set(value) = prefs.edit { putInt("launches", value) }
 
+    /** Combien de fois il a déjà regardé faire. */
+    var lessons: Int
+        get() = prefs.getInt("lessons", 0)
+        set(value) = prefs.edit { putInt("lessons", value) }
+
     /** L'installation guidée a été suivie ou passée. */
     var welcomed: Boolean by flag("welcomed", false)
 

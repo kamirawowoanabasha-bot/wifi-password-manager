@@ -142,13 +142,18 @@ private fun NewsCard(nav: Nav) {
     val natural by Pack.VOICE.status.collectAsStateWithLifecycle()
     if (seen >= NEWS) return
     Panel {
-        Strong("Nouveau dans Jarvis 2.1")
-        Hint("Il comprend bien mieux ce que tu dis. Et s'il ne réagit pas toujours à son nom, apprends-lui ta voix : cinq petites phrases à lire.")
-        SideButton("Lui apprendre ma voix") { nav.open(Place.EAR) }
+        Strong("Nouveau dans Jarvis 2.2")
+        Hint("Montre-lui une fois, il le refait tout seul. Dis « Jarvis, regarde-moi faire », fais les gestes dans ton appli, puis touche Terminer. Après, il les refait sans IA, donc sans crédit.")
+        SideButton("Voir comment faire") { nav.open(Place.ROUTINES) }
+        Hint("Il appuie aussi dès qu'il voit le bouton au lieu d'attendre, comprend « le troisième son », et fait défiler tout seul pour trouver.")
+        if (seen < 21) {
+            Hint("Il comprend aussi bien mieux ce que tu dis. Et s'il ne réagit pas toujours à son nom, apprends-lui ta voix : cinq petites phrases à lire.")
+            SideButton("Lui apprendre ma voix") { nav.open(Place.EAR) }
+        }
         if (seen < 20) Hint("Tu peux aussi toucher l'orbe et discuter avec lui comme au téléphone, lui faire retenir des choses, et lui demander des rappels ou des routines.")
         if (natural == PackStore.Status.Absent) SideButton("Lui donner une voix naturelle") { nav.open(Place.VOICE) }
         MainButton("J'ai compris") { settings.newsSeen = NEWS }
     }
 }
 
-const val NEWS = 21
+const val NEWS = 22

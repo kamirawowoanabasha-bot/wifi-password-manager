@@ -49,7 +49,7 @@ class MainActivity : ComponentActivity() {
         // Jarvis est toujours sombre : l'heure et la batterie doivent rester claires, même si le téléphone est en thème clair.
         enableEdgeToEdge(SystemBarStyle.dark(Color.TRANSPARENT), SystemBarStyle.dark(Color.TRANSPARENT))
         Chat.open(this)
-        Memory(this); Routines(this); Reminders(this) // Les lit, pour que les pages les affichent.
+        Memory(this); Routines(this); Reminders(this); Learned(this) // Les lit, pour que les pages les affichent.
         val settings = Settings(this)
         if (savedInstanceState == null) read(intent)
         setContent { JarvisTheme(settings) { App(refresh) { refresh++ } } }

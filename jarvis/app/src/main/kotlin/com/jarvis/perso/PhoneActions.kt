@@ -31,6 +31,7 @@ import com.jarvis.perso.core.Match
 import com.jarvis.perso.core.Media
 import com.jarvis.perso.core.NameMatcher
 import com.jarvis.perso.core.Numbers
+import com.jarvis.perso.core.Recipes
 import com.jarvis.perso.core.Safety
 import com.jarvis.perso.core.SettingsPage
 import com.jarvis.perso.core.Thing
@@ -63,7 +64,7 @@ class PhoneActions(
         get() = PhoneControlService.instance
             ?: throw NotPossible(KeepAlive.controlProblem(context))
 
-    private val finder = Finder({ control }, tell, confirm)
+    private val finder = Finder({ control }, tell, confirm, ::restart)
 
     /**
      * Renvoie la phrase à dire, ou une chaîne vide si l'action se voit d'elle-même.
@@ -87,13 +88,19 @@ class PhoneActions(
             is Command.Navigate -> navigate(command)
             is Command.OpenSettings -> settings(command.page)
             is Command.Scroll -> { finder.moving(control.screen()); done(control.scroll(command.direction), "Je n'arrive pas à faire défiler ici.") }
-            is Command.Swipe -> { finder.moving(control.screen()); done(control.swipe(command.direction), "Je n'arrive pas à glisser ici.") }
-            is Command.Click -> finder.click(command.label, command.exact, patient, command.on, approve)
+            is Command.Swipe -> { finder.moving(control.screen()); done(control.swipe(command.direction, command.at), "Je n'arrive pas à glisser ici.") }
+            is Command.Click -> when {
+                // Il a montré lui-même quoi répondre aux cookies : inutile de lui redemander à chaque fois.
+                command.maybe -> finder.maybe(command.label) { label -> COOKIES.matches(normalize(label)) || approve(label) }
+                command.nth > 1 -> finder.click(command.label, command.nth, patient, approve)
+                else -> finder.click(command.label, command.exact, patient, command.on, command.long, approve)
+            }
+            is Command.Touch -> touch(command, approve)
             is Command.Pick -> pick(command, patient, approve)
             Command.Enter -> enter(careful)
             is Command.SearchHere -> searchHere(command.query, patient)
             is Command.Teach -> teach(command)
-            is Command.TypeText -> done(control.type(command.text, append = !command.whole), "Je ne vois pas de champ où écrire. Touche d'abord la zone de texte.")
+            is Command.TypeText -> { finder.stray(); done(control.type(command.text, append = !command.whole), "Je ne vois pas de champ où écrire. Touche d'abord la zone de texte.") }
             is Command.Remind -> remind(command)
             Command.ReadReminders -> reminders.all.let { list -> if (list.isEmpty()) "Tu n'as aucun rappel." else "Tu as ${list.size} rappel${if (list.size > 1) "s" else ""}. " + list.take(5).joinToString(" ") { "${it.what.ifEmpty { "Sans titre" }.replaceFirstChar(Char::uppercase)}, ${reminders.describe(it)}." } }
             Command.CancelReminders -> cancelReminders()
@@ -117,6 +124,17 @@ class PhoneActions(
             is Command.Gestures, Command.CameraOff, is Command.Look, Command.Stop, Command.Sleep, Command.Again,
             is Command.Remember, Command.Recall, is Command.Forget, Command.Keep, is Command.AskAi, is Command.Routine, is Command.Show -> error("Géré par JarvisService")
         }
+    }
+
+    /** Un endroit sans nom. Si un bouton s'y trouve aujourd'hui, son nom compte pour savoir s'il faut demander l'accord. */
+    private suspend fun touch(command: Command.Touch, approve: suspend (String) -> Boolean): String {
+        val screen = control.screen()
+        val size = context.resources.displayMetrics
+        val (x, y) = (size.widthPixels * command.x / 100).coerceIn(1, size.widthPixels - 1) to (size.heightPixels * command.y / 100).coerceIn(1, size.heightPixels - 1)
+        val there = screen.page.firstNotNullOfOrNull { screen.under(x, y, it) }?.let(screen::element)
+        if (!approve(there?.label.orEmpty())) throw NotPossible("D'accord, je n'appuie pas.")
+        finder.moving(screen)
+        return done(control.finger(x.toFloat(), y.toFloat()), "Je n'arrive pas à toucher cet endroit.")
     }
 
     private fun done(ok: Boolean, failure: String): String = if (ok) "" else throw NotPossible(failure, aiMayHelp = true)
@@ -145,8 +163,31 @@ class PhoneActions(
     /** L'écran d'accueil, où les boutons sont des applications. */
     fun isHome(app: String?): Boolean = app != null && app == context.packageManager.resolveActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME), PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_DEFAULT_ONLY.toLong()))?.activityInfo?.packageName
 
-    /** L'ordre qui referait plus tard cet appui, ou null si aucun nom ne désigne ce bouton à coup sûr. */
-    fun order(screen: Screen, element: Element): Act? = finder.order(screen, element)
+    /** L'ordre qui referait plus tard cet appui, ou null si aucun nom ne désigne ce bouton à coup sûr. [many] : on peut dire « le 2e », parmi plusieurs du même nom. */
+    fun order(screen: Screen, element: Element, many: Boolean = false): Act? = finder.order(screen, element, many)
+
+    /** Pendant une leçon : une application s'ouvre à sa première page, et non là où on l'avait laissée. Sinon, on montrerait un chemin qui commence au milieu. */
+    var fresh = false
+
+    /** Les ordres qui suivent viennent d'une routine, ou de ce qu'il a appris : ils ont déjà marché. */
+    var known: Boolean by finder::known
+
+    private fun restart(id: String): Boolean {
+        val intent = context.packageManager.getLaunchIntentForPackage(id) ?: return false
+        return runCatching { launch(intent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TASK)) }.isSuccess
+    }
+
+    /** L'application que désigne cette icône de l'écran d'accueil : son nom et son identifiant. */
+    fun appCalled(label: String): Pair<String, String>? = Recipes.names(label).firstNotNullOfOrNull { name -> find(name)?.takeIf { it.score >= NameMatcher.SURE } }?.item?.let { it.label to it.packageName }
+
+    /** L'ordre qui ouvrira [id], ou null si cette application n'a pas d'icône. */
+    fun opener(id: String): String? {
+        if (id == SYSTEM) return "réglages rapides"
+        val app = apps().firstOrNull { it.packageName == id } ?: return null
+        // Deux applications « Messages » : celle qu'il a montrée devient la bonne.
+        if (find(app.label)?.item?.packageName != id) settings.teachApp(app.label, id)
+        return Recipes.quote("ouvre", app.label)
+    }
 
     private fun find(name: String): Match<App>? {
         val known = apps()
@@ -173,7 +214,7 @@ class PhoneActions(
         val seeing = PhoneControlService.instance != null
         if (seeing) (if (patient) finder.glimpse(name) else finder.spot(name))?.let { hit ->
             if (!approve(hit.element.label)) throw NotPossible("D'accord, je n'appuie pas.")
-            return done(finder.press(hit), "Je n'arrive pas à appuyer sur « $name ».")
+            return done(finder.enter(hit, name), "Je n'arrive pas à appuyer sur « $name ».")
         }
         if (app != null) return open(app.item, patient)
         if (seeing && inside) try { return finder.click(name, patient = patient, approve = approve) } catch (_: NotPossible) { /* Peut-être une application au nom mal entendu. */ }
@@ -204,6 +245,7 @@ class PhoneActions(
         // L'application précédente finit de s'ouvrir avant de laisser sa place.
         if (patient) settle()
         val intent = context.packageManager.getLaunchIntentForPackage(app.packageName) ?: throw NotPossible("${app.label} ne peut pas être ouverte.")
+        if (fresh) intent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TASK)
         launch(intent)
         finder.launched(app.packageName)
         return "J'ouvre ${app.label}."
@@ -292,6 +334,8 @@ class PhoneActions(
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         val from: Context = if (MainActivity.visible) PhoneControlService.instance ?: context else control
         val before = if (shows) PhoneControlService.instance?.screen() else null
+        // Le volet des notifications resterait devant.
+        if (before?.packageName == SYSTEM) control.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_DISMISS_NOTIFICATION_SHADE)
         from.startActivity(intent)
         if (before == null) return
         // L'ordre suivant attendra cette application-là, si on peut savoir laquelle c'est.
@@ -587,6 +631,7 @@ class PhoneActions(
             "hotmail" to "Outlook",
         )
         private val MAIL = Regex("(?:mes |nos |ma |la )?(?:mails?|emails?|e mails?|boite (?:mail|de reception|aux lettres)|messagerie|courriels?|hotmail)")
+        private val COOKIES = Regex("(?:tout accepter|accepter tout|accepter(?: tous)? les cookies|accepter et fermer|accept all(?: cookies)?|allow all(?: cookies)?)")
         private val SEARCH = Regex("^(?:rechercher?|search|recherche)\\b|\\brechercher\\b")
         private val FIELD = Regex("\\b(?:rechercher?|search|ecouter|listen|chercher|trouver)\\b")
         /** Un champ de recherche ou d'adresse. */

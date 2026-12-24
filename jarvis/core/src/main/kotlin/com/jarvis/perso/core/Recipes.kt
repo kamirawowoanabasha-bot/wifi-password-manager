@@ -72,20 +72,50 @@ object Recipes {
 
     private fun written(order: String): String? = QUOTED.find(order)?.takeIf { it.groupValues[1].startsWith("écris") }?.groupValues?.get(2)
 
-    /** Sans les détours : une page ouverte puis refermée, un défilement qui ne servait qu'à trouver le bouton. */
-    internal fun tidy(acts: List<Act>): List<Act> {
+    /**
+     * Sans les détours : une page ouverte puis refermée, une application quittée aussitôt, un défilement qui ne servait qu'à trouver le bouton.
+     * [shown] : ces gestes viennent de l'utilisateur, qui a pu vouloir finir en faisant défiler.
+     */
+    internal fun tidy(acts: List<Act>, shown: Boolean = false): List<Act> {
         val kept = mutableListOf<Act>()
         for (act in acts) {
             val touch = TOUCH.containsMatchIn(act.order)
-            if (touch) while (kept.lastOrNull()?.order in SCROLLS) kept.removeLast()
+            val opens = act.order.startsWith("ouvre")
+            if (touch || opens) while (kept.lastOrNull()?.order in SCROLLS) kept.removeLast()
             val last = kept.lastOrNull()
-            if (act.order == BACK && last != null && last.moved && last.order.startsWith("clique") && !Safety.needsConfirmation(last.order)) kept.removeLast() else kept += act
+            when {
+                act.order == BACK && last != null && last.moved && last.order.startsWith("clique") && !Safety.needsConfirmation(last.order) -> kept.removeLast()
+                // Une autre application aussitôt, ou un texte corrigé.
+                opens && last?.order?.startsWith("ouvre") == true || act.order.startsWith("écris") && last?.order?.startsWith("écris") == true -> kept[kept.lastIndex] = act
+                // Il s'est perdu, et a rouvert l'application pour recommencer : ce qui n'était que navigation ne compte plus.
+                opens && shown && lost(kept, act) -> { while (kept.last().order != act.order) kept.removeLast() }
+                else -> kept += act
+            }
         }
-        while (kept.lastOrNull()?.order in SCROLLS) kept.removeLast()
+        val end = kept.takeLastWhile { it.order in SCROLLS }
+        if (!shown || end.size > MAX_SCROLLS) repeat(end.size) { kept.removeLast() }
         return kept
     }
 
-    private val TOUCH = Regex("^(?:clique|coche|decoche|décoche)\\b")
+    private fun lost(kept: List<Act>, open: Act): Boolean = kept.indexOfLast { it.order == open.order }.let { at ->
+        at >= 0 && kept.drop(at + 1).all { it.order in SCROLLS || it.order == BACK || it.moved && it.order.startsWith("clique") && !Safety.needsConfirmation(it.order) }
+    }
+
+    /** Les ordres qui refont ce que l'utilisateur vient de montrer, ou null s'il n'y a rien à refaire. */
+    fun shown(acts: List<Act>): String? {
+        val steps = tidy(acts, shown = true)
+        val orders = steps.joinToString("\n") { it.order }
+        return orders.takeIf { steps.isNotEmpty() && steps.size <= MAX_SHOWN && CommandParser.plan(orders).none { it.command == null } }
+    }
+
+    /** Combien de gestes seraient retenus. */
+    fun steps(acts: List<Act>): Int = tidy(acts, shown = true).size
+
+    /** Au-delà, il cherchait quelque chose. */
+    private const val MAX_SCROLLS = 3
+    const val MAX_SHOWN = 40
+
+    private val TOUCH = Regex("^(?:si besoin, )?(?:clique|coche|décoche|appuie longtemps)\\b")
 
     /** Les ordres écrits par Jarvis lui-même. */
     const val DOWN = "descends"

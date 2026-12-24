@@ -323,7 +323,7 @@ fun MemoryPage(nav: Nav) = Page("Mémoire", nav.back) {
     }
     Heading("Ce qu'il a appris à faire")
     Panel {
-        if (ways.isNullOrEmpty()) Hint("Quand l'IA réussit une demande dans une appli, il retient ses gestes. La fois d'après, il la refait tout seul : sans IA, donc sans crédit.")
+        if (ways.isNullOrEmpty()) Hint("Quand l'IA réussit une demande dans une appli, ou quand tu lui montres comment faire (« Jarvis, regarde-moi faire »), il retient les gestes. La fois d'après, il les refait tout seul : sans IA, donc sans crédit.")
         Newest(ways.orEmpty()) { way -> Item("« ${way.request.replaceFirstChar(Char::uppercase)} »", way.orders.replace("\n", ", puis ")) { learned.forget(way) } }
     }
     Heading("Les réponses qu'il connaît")
@@ -374,6 +374,7 @@ fun RoutinesPage(nav: Nav) = Page("Routines et mots à lui", nav.back) {
     val routines = remember { Routines(context) }
     val all by Routines.flow.collectAsStateWithLifecycle()
     val words by setting { taughtWords() }
+    val running by JarvisState.running.collectAsStateWithLifecycle()
     var name by rememberSaveable { mutableStateOf("") }
     var orders by rememberSaveable { mutableStateOf("") }
     Hint("Une phrase à toi déclenche plusieurs ordres. À la voix : « Jarvis, quand je dis bonne nuit, coupe le son et éteins la lampe ».")
@@ -390,6 +391,13 @@ fun RoutinesPage(nav: Nav) = Page("Routines et mots à lui", nav.back) {
         steps.forEach { Text("${if (it.command != null) "✓" else "?"}  ${it.text}", color = if (it.command != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant) }
         if (steps.any { it.command == null }) Hint("Les lignes avec « ? » demanderont l'aide de l'IA.")
         MainButton("Enregistrer", enabled = name.isNotBlank() && orders.isNotBlank()) { routines.add(name, orders); name = ""; orders = "" }
+    }
+    Panel {
+        Strong("Ou montre-lui, une seule fois")
+        Hint("Dis « Jarvis, regarde-moi faire », donne la phrase, puis fais les gestes dans ton appli et touche Terminer. Il les note, et les refait ensuite tout seul. Il ne regarde ni les mots de passe, ni les numéros de carte, ni les applis de banque.")
+        if (running) SideButton(if (name.isBlank()) "Lui montrer les gestes" else "Lui montrer « ${name.trim().take(28)} »") {
+            JarvisService.send(context, JarvisService.ACTION_SHOW, name.trim()); name = ""; nav.open(Place.HOME)
+        } else Hint("Démarre Jarvis sur l'accueil, puis reviens ici.")
     }
     val ideas = ROUTINE_IDEAS.filter { idea -> all.orEmpty().none { it.name == idea.name } }
     if (ideas.isNotEmpty()) {
@@ -511,6 +519,7 @@ fun AboutPage(nav: Nav) = Page("À propos", nav.back) {
         Hint("Ton téléphone guette « Jarvis », reconnaît les ordres simples et lit tes gestes tout seul : rien ne sort.")
         Hint("Avec une clé d'IA, ce qu'il ne sait pas faire seul est envoyé à $ai : ta demande et son enregistrement, vos derniers échanges, ce qu'il a retenu de toi, l'écran concerné et les photos demandées. Pendant une conversation en direct, Google reçoit aussi le son du micro.")
         Hint("La discussion, la mémoire, les routines et les rappels sont gardés sur le téléphone. Ta clé est chiffrée. Jarvis ne lit jamais les applis de banque et de mots de passe.")
+        Hint("Quand tu lui montres des gestes, il note le nom des boutons touchés et ce que tu écris, pour le refaire. Cela reste sur le téléphone. Il s'arrête net devant un mot de passe, un numéro de carte ou une appli de banque, et n'en garde rien.")
     }
     Panel { Strong("Derniers arrêts"); Hint(remember { KeepAlive.lastStops(context) }.ifEmpty { listOf("Aucun") }.joinToString("\n")) }
     Panel {

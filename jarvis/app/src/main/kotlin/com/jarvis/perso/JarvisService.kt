@@ -1,6 +1,7 @@
 package com.jarvis.perso
 
 import android.Manifest
+import android.accessibilityservice.AccessibilityService
 import android.app.KeyguardManager
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -93,6 +94,8 @@ class JarvisService : LifecycleService() {
     private var bubbleJob: Job? = null
     private var bubbleText: String? = null
     @Volatile private var question: CompletableDeferred<Boolean>? = null
+    /** Une question à laquelle on répond par n'importe quelle phrase. */
+    @Volatile private var reply: CompletableDeferred<String>? = null
 
     /** On a dit « Jarvis » : la suite est pour lui. */
     private val armed = Turn()
@@ -117,6 +120,14 @@ class JarvisService : LifecycleService() {
 
     /** L'application qui était à l'écran au moment de la demande. */
     private var origin: String? = null
+
+    /** La dernière demande restée sans résultat. S'il montre alors comment faire, c'est pour elle. */
+    private class Missed(val text: String) { val at = SystemClock.elapsedRealtime() }
+    private var missed: Missed? = null
+
+    /** « Regarde-moi faire » : [phrase] refera ce qu'il montre. [request] : c'était une demande restée sans résultat. */
+    private class Showing(val phrase: String, val request: Boolean, val watcher: Watcher) { var text = "👁 Vas-y, je regarde" }
+    private var showing: Showing? = null
 
     /** Ce que l'IA a répondu en dernier, pour « retiens ta réponse », et ce qu'elle a fait pour ça. */
     private class Exchange(val question: String, val answer: String, val trail: Trail = Trail())
@@ -165,7 +176,7 @@ class JarvisService : LifecycleService() {
             onPartial = { text -> ui { onPartial(text) } },
             onPhrase = { text, audio -> ui { onPhrase(text, audio) } },
             onCut = { cut -> ui { onCut(cut) } },
-            matters = { text -> question?.let { CommandParser.yesNo(text) == null } ?: (armed.open || following.open || WakeWord.find(text) != null || WakeWord.maybe(text)) },
+            matters = { text -> question?.let { CommandParser.yesNo(text) == null } ?: (reply != null || armed.open || following.open || WakeWord.find(text) != null || WakeWord.maybe(text)) },
             clearest = ::clearest,
             onError = { ui { JarvisState.answer.value = "Le micro ne répond pas. Ferme les applications qui l'utilisent, puis relance Jarvis."; shutDown() } },
         )
@@ -196,8 +207,11 @@ class JarvisService : LifecycleService() {
         }
         when (action) {
             // En pleine conversation, ce qu'on écrit ou touche en fait partie.
-            ACTION_TEXT -> if (text.isNotBlank() && !talk.tell(text)) handle(text, typed = true)
-            ACTION_ORDER -> if (text.isNotBlank() && !talk.tell(text)) handle(text)
+            ACTION_TEXT -> if (text.isNotBlank() && reply?.complete(text) != true && !talk.tell(text)) handle(text, typed = true)
+            ACTION_ORDER -> if (text.isNotBlank() && reply?.complete(text) != true && !talk.tell(text)) handle(text)
+            ACTION_SHOW -> handle(if (text.isBlank()) "regarde-moi faire" else "regarde-moi faire quand je dis $text")
+            ACTION_SHOWN -> endShow()
+            ACTION_UNSHOW -> { dropShow(); tell("D'accord, j'oublie ce que tu m'as montré.") }
             ACTION_LISTEN -> listen()
             ACTION_HUSH -> stopEverything()
             ACTION_YES, ACTION_NO -> question?.complete(action == ACTION_YES)
@@ -250,10 +264,11 @@ class JarvisService : LifecycleService() {
     @VisibleForTesting internal fun clearest(text: String, again: (Float) -> String): String {
         val called = armed.open
         val answer = question != null
+        if (reply != null && WakeWord.find(text) == null) return text
         if (!answer && !called && WakeWord.find(text) == null && !WakeWord.maybe(text) && !WakeWord.perhaps(text)) return text
         val ai = settings.hasApiKey
         // Avec une IA, une seule relecture : elle reçoit de toute façon l'enregistrement.
-        return Hearing.clearest(text, if (ai) 1 else 2, { if (answer && CommandParser.yesNo(it) != null) Hearing.CLEAR else Hearing.clarity(it, called, ai) }, again)
+        return Hearing.clearest(text, if (ai) 1 else 2, { if (answer && CommandParser.yesNo(it) != null || routines.find(WakeWord.find(it) ?: it) != null) Hearing.CLEAR else Hearing.clarity(it, called, ai) }, again)
     }
 
     @VisibleForTesting internal fun onPartial(text: String) {
@@ -261,7 +276,7 @@ class JarvisService : LifecycleService() {
         armed.word()
         following.word()
         val wake = WakeWord.find(text)
-        if (wake == null && question == null && !armed.open) return
+        if (wake == null && question == null && reply == null && !armed.open) return
         if (JarvisState.phase.value == Phase.WAITING) { JarvisState.phase.value = Phase.LISTENING; duck() }
         if (question == null) JarvisState.heard.value = wake ?: text
         bubble("🎙 " + (wake?.ifBlank { "Je t'écoute…" } ?: text), 6_000)
@@ -279,6 +294,9 @@ class JarvisService : LifecycleService() {
             CommandParser.yesNo(wake ?: text)?.let { pending.complete(it); return }
             if (wake.isNullOrBlank()) return
         }
+        // « Jarvis » tout seul : la réponse suit.
+        reply?.let { if (wake?.isBlank() != true) it.complete(wake ?: text); return }
+        if (wake == null && !expected && judge(text, called = false)) return
         when {
             talk.active -> Unit // L'oreille du téléphone ne sert alors qu'à lui couper la parole.
             wake != null && wake.isBlank() -> arm()
@@ -389,7 +407,7 @@ class JarvisService : LifecycleService() {
         override suspend fun run(tool: String, input: JSONObject): ToolResult = try { liveTool(tool, input) } catch (e: NotPossible) { ToolResult(e.message.orEmpty(), isError = true) }
     }
 
-    private fun canTalk() = settings.live && settings.hasApiKey && !settings.usesClaude && micEnabled && talk.available && unlocked() &&
+    private fun canTalk() = showing == null && settings.live && settings.hasApiKey && !settings.usesClaude && micEnabled && talk.available && unlocked() &&
         getSystemService(ConnectivityManager::class.java).activeNetwork != null
 
     /** Discute de vive voix jusqu'au bout. Renvoie faux si Google n'a pas voulu : Jarvis se débrouille alors comme avant. */
@@ -462,6 +480,8 @@ class JarvisService : LifecycleService() {
         armJob?.cancel()
         question?.cancel()
         question = null
+        reply?.cancel()
+        reply = null
         hush()
         job?.cancel()
         job = null
@@ -474,6 +494,7 @@ class JarvisService : LifecycleService() {
 
     /** [audio] : la demande telle qu'elle a été dite, pour qu'une IA puisse la réécouter. [typed] : elle a été écrite. */
     private fun handle(text: String, audio: FloatArray? = null, typed: Boolean = false) {
+        if (judge(text, called = true)) return
         cancelWork()
         written = typed
         JarvisState.heard.value = text
@@ -488,6 +509,7 @@ class JarvisService : LifecycleService() {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: NotPossible) {
+                if (e.aiMayHelp) missed = Missed(text)
                 say(e.message.orEmpty())
             } catch (e: BrainException) {
                 say(e.message.orEmpty())
@@ -508,7 +530,8 @@ class JarvisService : LifecycleService() {
         val plan = CommandParser.plan(text)
         val only = plan.singleOrNull()
         val command = only?.command
-        if (command != null && command.aboutLast) { execute(command)?.let { say(it) }; return }
+        if (command is Command.Show || command != null && command.aboutLast) { execute(command)?.let { say(it) }; return }
+        actions.known = routine != null
         lastAsked = text
         origin = PhoneControlService.instance?.front()
 
@@ -525,7 +548,9 @@ class JarvisService : LifecycleService() {
         if (understood) lastRequest = text
         when {
             command != null && only.times == 1 -> try {
-                execute(command, careful = routine?.shown == true)?.let { say(it) }
+                val answer = execute(command, careful = routine?.shown == true)
+                showing?.watcher?.said(only, origin)
+                answer?.let { say(it) }
             } catch (e: NotPossible) {
                 if (e.aiMayHelp && settings.hasApiKey) say(think(text, audio, "Un premier essai sans IA n'a pas suffi : ${e.message}") { e.message.orEmpty() }) else throw e
             }
@@ -551,6 +576,7 @@ class JarvisService : LifecycleService() {
         Command.Keep -> keepLast()
         is Command.AskAi -> askAi(command.question)
         is Command.Routine -> learn(command)
+        is Command.Show -> show(command.name)
         Command.Again -> null
         is Command.Call -> if (careful && !confirm("J'appelle ${command.contact} ?")) "D'accord, je n'appelle pas." else actions.run(command, patient, careful)
         else -> actions.run(command, patient, careful)
@@ -569,7 +595,8 @@ class JarvisService : LifecycleService() {
             ?: learned.adapted(text, origin)?.takeIf { plan.any { step -> step.command == null || step.command is Command.OpenApp && !actions.hasApp((step.command as Command.OpenApp).name) } }
             ?: return null
         Log.i("Jarvis", "Déjà appris : $orders")
-        return follow(CommandParser.plan(orders), text, null, careful = true, strict = true, done)
+        actions.known = true
+        return try { follow(CommandParser.plan(orders), text, null, careful = true, strict = true, done) } finally { actions.known = false }
     }
 
     /** Répond à une question sans l'IA : avec ce que l'utilisateur lui a confié, ou une réponse déjà donnée qui n'a pas pu changer. */
@@ -610,7 +637,7 @@ class JarvisService : LifecycleService() {
     private fun keepLast(): String {
         val last = lastExchange ?: return "Je n'ai pas encore de réponse à retenir. Pose-moi d'abord ta question."
         return when {
-            last.trail.acts.isNotEmpty() -> if (learned.ways.any { it.means(last.question) }) "C'est déjà fait : je saurai le refaire sans l'IA." else "Ça, je ne saurai pas le refaire seul. Montre-moi une fois : dis « regarde-moi faire »."
+            last.trail.acts.isNotEmpty() -> if (learned.ways.any { it.means(last.question) }) "C'est déjà fait : je saurai le refaire sans l'IA." else { missed = Missed(last.question); "Ça, je ne saurai pas le refaire seul. Montre-moi une fois : dis « regarde-moi faire »." }
             last.trail.used -> "Cette réponse dépendait de ce que je voyais à ce moment-là. La prochaine fois, il faudra que je regarde de nouveau."
             else -> { learned.keep(Learned.Answer(last.question, last.answer.take(1_000), LocalDate.now().toEpochDay(), lasting = true)); "C'est retenu. Je te le redirai même sans l'IA." }
         }
@@ -622,12 +649,96 @@ class JarvisService : LifecycleService() {
         val gone = question == null && learned.drop(text)
         if (!settings.hasApiKey) return when {
             question != null -> "Pour demander à l'IA, il me faut une clé. Elle est gratuite, tout est expliqué dans l'application Jarvis."
-            gone -> "D'accord, je l'oublie."
-            else -> "Redis-le-moi autrement, ou montre-moi : dis « regarde-moi faire »."
+            else -> { missed = Missed(text); if (gone) "D'accord, je l'oublie. Pour me montrer comment faire, dis « regarde-moi faire »." else "Redis-le-moi autrement, ou montre-moi : dis « regarde-moi faire »." }
         }
         lastAsked = text
         val problem = if (question == null) "L'utilisateur vient de dire que ta dernière réponse, ou ce que tu viens de faire, n'était pas ce qu'il voulait : fais autrement." else null
         return think(text, null, problem) { if (gone) "D'accord, je l'oublie." else withoutAi(text) }
+    }
+
+    // --- « Regarde-moi faire » ---
+
+    /** Pose la vitre qui voit ses doigts. [name] : la phrase qui refera ses gestes, s'il l'a déjà dite. */
+    private suspend fun show(name: String?): String {
+        if (talk.active) {
+            ui { talk.leave(); withTimeoutOrNull(8_000) { while (talk.active) delay(100) }; handle("regarde-moi faire" + if (name == null) "" else " quand je dis $name") }
+            return "D'accord. On arrête de discuter, et il te montre."
+        }
+        if (PhoneControlService.instance == null) throw NotPossible(KeepAlive.controlProblem(this))
+        if (!unlocked()) return "Déverrouille d'abord ton téléphone."
+        dropShow()
+        val request = missed?.takeIf { name == null && SystemClock.elapsedRealtime() - it.at < MISSED_MS }?.text
+        val phrase = name?.takeIf(CommandParser::canTrigger) ?: request ?: trigger() ?: return "D'accord, une autre fois."
+        val control = PhoneControlService.instance ?: throw NotPossible(KeepAlive.controlProblem(this))
+        missed = null
+        control.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
+        val watcher = Watcher(control, actions, lifecycleScope, { steps, text -> showing?.let { it.text = if (steps == 0) "👁 $text" else "👁 $steps · $text"; drawBubble() } }, ::endShow)
+        // Une routine qui ne marche plus est remplacée. Une demande, elle, pourra resservir pour un autre nom.
+        showing = Showing(phrase, request != null && routines.find(request) == null, watcher)
+        JarvisState.watching.value = phrase
+        watcher.start()
+        drawBubble()
+        return "D'accord, pour « $phrase ». Montre-moi comment tu fais, puis touche Terminer." + if (settings.lessons++ < 2) " Je refais chaque geste juste après toi : c'est normal si c'est un peu moins rapide." else ""
+    }
+
+    /** Demande quelle phrase refera les gestes. Null s'il renonce. */
+    private suspend fun trigger(): String? {
+        var question = "D'accord. Quelle phrase diras-tu pour que je le refasse ?"
+        repeat(3) {
+            val said = ask(question) ?: return null
+            if (CommandParser.yesNo(said) == false || CommandParser.verdict(said, called = true) == CommandParser.Verdict.DROP) return null
+            CommandParser.trigger(said)?.let { return it }
+            question = "Celle-là veut déjà dire autre chose, ou elle est trop courte. Choisis une autre phrase."
+        }
+        return null
+    }
+
+    /** Il a fini, il recommence ou il annule. Renvoie faux si [text] parle d'autre chose, ou si on ne regarde pas. */
+    private fun judge(text: String, called: Boolean): Boolean {
+        val lesson = showing ?: return false
+        when (CommandParser.verdict(text, called) ?: return false) {
+            CommandParser.Verdict.DONE -> endShow()
+            CommandParser.Verdict.DROP -> { dropShow(); tell("D'accord, j'oublie ce que tu m'as montré.") }
+            CommandParser.Verdict.AGAIN -> {
+                lesson.watcher.again()
+                lesson.text = "👁 Vas-y, je regarde"
+                PhoneControlService.instance?.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
+                tell("On recommence. Montre-moi, puis touche Terminer.")
+            }
+        }
+        return true
+    }
+
+    /** Retient ce qu'il a montré. [why] : ce qui a arrêté la leçon, si ce n'est pas lui. */
+    private fun endShow(why: Watcher.End? = null) {
+        val lesson = showing ?: return
+        val orders = if (why == Watcher.End.SECRET || why == Watcher.End.BANK) null else lesson.watcher.orders()
+        // Lire une dernière fois l'écran a pu y trouver un mot de passe.
+        if (showing !== lesson) return
+        dropShow()
+        if (orders != null) {
+            if (lesson.request) learned.keep(Learned.Way(lesson.phrase, orders)) else routines.add(lesson.phrase, orders, shown = true)
+            Chat.add(Chat.Who.STEP, "Montré pour « ${lesson.phrase} » : ${orders.replace("\n", ", puis ")}")
+        }
+        val steps = orders?.lines()?.size ?: 0
+        val blind = lesson.watcher.nameless
+        tell(
+            when {
+                why == Watcher.End.SECRET -> "Je ne regarde pas les mots de passe ni les numéros de carte. J'arrête là, et je n'ai rien gardé. Recommence en t'arrêtant juste avant."
+                why == Watcher.End.BANK -> "Je ne regarde pas dans les applications de banque ou de mots de passe. J'arrête là, et je n'ai rien gardé."
+                orders == null -> "Je n'ai vu aucun geste, alors je n'ai rien retenu. Pour réessayer, dis « regarde-moi faire »."
+                else -> "C'est retenu, en $steps étape${if (steps > 1) "s" else ""}. Dis « ${lesson.phrase} » et je le referai." +
+                    if (blind == 0) "" else " Attention, ${if (blind == 1) "un bouton n'a pas de nom : j'ai retenu sa place" else "$blind boutons n'ont pas de nom : j'ai retenu leur place"}."
+            },
+        )
+    }
+
+    private fun dropShow() {
+        val lesson = showing ?: return
+        showing = null
+        JarvisState.watching.value = null
+        lesson.watcher.stop()
+        drawBubble()
     }
 
     // --- Mémoire et routines ---
@@ -692,7 +803,7 @@ class JarvisService : LifecycleService() {
             // Après un échec, toucher l'écran au hasard serait risqué : on ne reprend qu'aux ordres qui se suffisent.
             if (stuck && (command == null || command.dependsOnScreen)) { if (command == null) problems += "Je n'ai pas compris « ${step.text} »."; continue }
             stuck = false
-            if (command == null) { problems += "Je n'ai pas compris « ${step.text} »."; stuck = true; continue }
+            if (command == null) { problems += "Je n'ai pas compris « ${step.text} »."; stuck = true; missed = Missed(JarvisState.heard.value); continue }
             progress("${i + 1}/${plan.size}  ${step.text}")
             if (moved && command.needsCalm) { actions.settle(); moved = false }
             try {
@@ -702,6 +813,7 @@ class JarvisService : LifecycleService() {
                     if (n == 0 && command.informs) said?.takeIf { it.isNotBlank() }?.let { answers += it }
                 }
                 if (!JarvisState.running.value || command == Command.Stop) return ""
+                showing?.watcher?.said(step, origin.takeIf { i == 0 })
                 done += step.text
                 moved = moved || !command.standsAlone
                 JarvisState.phase.value = Phase.WORKING
@@ -710,6 +822,7 @@ class JarvisService : LifecycleService() {
                 if (e.aiMayHelp && settings.hasApiKey) return (answers + think(text, audio, "Un premier essai sans IA n'a pas suffi : « ${step.text} » a échoué. ${e.message}", done) { e.message.orEmpty() }).joinToString(" ")
                 problems += e.message.orEmpty()
                 stuck = true
+                if (e.aiMayHelp) missed = Missed(JarvisState.heard.value)
             }
         }
         return (answers + problems).ifEmpty { listOf("C'est fait.") }.joinToString(" ")
@@ -735,7 +848,7 @@ class JarvisService : LifecycleService() {
             old != null && (old.lasting || day == LocalDate.now()) -> old.text
             old != null -> "Le ${day!!.format(DateTimeFormatter.ofPattern(if (day.year == LocalDate.now().year) "d MMMM" else "d MMMM yyyy", Locale.FRANCE))}, l'IA m'avait répondu : ${old.text}"
             CommandParser.looksLikeQuestion(text) && unlocked() -> actions.search(text)
-            else -> "Je n'ai pas compris « $text ». Dis « Jarvis, aide » pour des exemples, ou montre-moi une fois : dis « regarde-moi faire »."
+            else -> { missed = Missed(text); "Je n'ai pas compris « $text ». Dis « Jarvis, aide » pour des exemples, ou montre-moi une fois : dis « regarde-moi faire »." }
         }
     }
 
@@ -821,6 +934,7 @@ class JarvisService : LifecycleService() {
             if (gesture == Gesture.THUMB_DOWN) pending.complete(false)
             return
         }
+        if (showing != null) return // Ses mains montrent autre chose.
         val phase = JarvisState.phase.value
         when {
             phase == Phase.OFF || phase == Phase.LOADING -> return
@@ -949,6 +1063,25 @@ class JarvisService : LifecycleService() {
         }
     }
 
+    /** Pose une question à laquelle il répond par une phrase, dite ou écrite. Null si rien ne vient. */
+    private suspend fun ask(text: String): String? {
+        JarvisState.answer.value = text
+        Chat.add(Chat.Who.JARVIS, text)
+        bubble("❓ $text")
+        val answer = CompletableDeferred<String>()
+        try {
+            JarvisState.phase.value = Phase.SPEAKING
+            reply = answer
+            answer.invokeOnCompletion { voice.stop() }
+            speak(text)
+            JarvisState.phase.value = Phase.LISTENING
+            return withTimeoutOrNull(if (written) 60_000 else 15_000) { answer.await() }?.also { JarvisState.heard.value = it; Chat.add(Chat.Who.ME, it) }
+        } finally {
+            if (reply === answer) reply = null
+            JarvisState.phase.value = Phase.WORKING
+        }
+    }
+
     private fun idle() {
         if (!JarvisState.running.value) return
         JarvisState.phase.value = Phase.WAITING
@@ -970,7 +1103,14 @@ class JarvisService : LifecycleService() {
     private fun drawBubble() {
         val control = PhoneControlService.instance ?: return
         val text = bubbleText
-        if (text == null || MainActivity.visible) control.hideBubble() else control.showBubble(text, ::stopEverything)
+        val lesson = showing
+        when {
+            MainActivity.visible -> control.hideBubble()
+            // Tant qu'il regarde, la bulle reste là pour terminer.
+            lesson != null -> control.showBubble(text ?: lesson.text, "Terminer") { endShow() }
+            text == null -> control.hideBubble()
+            else -> control.showBubble(text, onTap = ::stopEverything)
+        }
     }
 
     /** Dans l'application, tout se voit déjà : la bulle et la lueur ne servent qu'ailleurs. */
@@ -979,6 +1119,7 @@ class JarvisService : LifecycleService() {
             combine(JarvisState.phase, MainActivity.front) { phase, front -> !front && (phase == Phase.LISTENING || phase == Phase.WORKING || phase == Phase.SPEAKING) }
                 .distinctUntilChanged().collect { busy -> PhoneControlService.instance?.glow(busy && settings.glow); drawBubble() }
         }
+        lifecycleScope.launch { MainActivity.front.collect { if (showing != null) drawBubble() } }
         lifecycleScope.launch {
             combine(JarvisState.live, JarvisState.phase, JarvisState.heard, JarvisState.answer, JarvisState.doing) { live, phase, heard, answer, doing ->
                 when {
@@ -993,6 +1134,7 @@ class JarvisService : LifecycleService() {
     }
 
     private fun shutDown() {
+        dropShow()
         cancelWork()
         endLesson()
         bubble(null)
@@ -1005,6 +1147,7 @@ class JarvisService : LifecycleService() {
     }
 
     override fun onDestroy() {
+        dropShow()
         unregisterReceiver(screen)
         settings.unwatch(onSetting)
         ears.stop()
@@ -1029,6 +1172,10 @@ class JarvisService : LifecycleService() {
         const val ACTION_YES = "yes"
         const val ACTION_NO = "no"
         const val ACTION_REMIND = "remind"
+        /** « Regarde-moi faire », avec la phrase qui le refera ; puis la fin de la leçon, retenue ou oubliée. */
+        const val ACTION_SHOW = "show"
+        const val ACTION_SHOWN = "shown"
+        const val ACTION_UNSHOW = "unshow"
         const val ACTION_LESSON = "lesson"
         const val ACTION_LESSON_OVER = "lessonOver"
         /** Fait entendre la voix choisie. */
@@ -1047,6 +1194,7 @@ class JarvisService : LifecycleService() {
 
         private const val OUTDATED = "Les gestes retenus la dernière fois ne marchent plus : "
         private const val FOLLOW_MS = 6_000L
+        private const val MISSED_MS = 180_000L
         /** Personne ne lit plus : l'entraînement s'arrête, pour que Jarvis réponde de nouveau. */
         private const val READER_MS = 60_000L
         private const val MAX_NAMES = 20

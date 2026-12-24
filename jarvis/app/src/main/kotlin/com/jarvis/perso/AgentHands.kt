@@ -246,7 +246,7 @@ class AgentHands(
                 else -> Unit
             }
             tell(step.text.replaceFirstChar(Char::uppercase))
-            val chooses = command is Command.Click || command is Command.Pick
+            val chooses = command is Command.Click || command is Command.Touch || command is Command.Pick
             if (chooses) guard(control.screen()) else if (i > 0 && command !is Command.OpenApp) actions.settle()
             val place = PhoneControlService.instance?.front()
             repeat(step.times) { actions.run(command, patient = i > 0, careful = true).takeIf(String::isNotEmpty)?.let(answers::add) }

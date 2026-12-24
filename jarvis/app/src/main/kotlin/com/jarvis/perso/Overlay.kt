@@ -9,17 +9,29 @@ import android.graphics.Color
 import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.PixelFormat
+import android.graphics.Point
+import android.graphics.PointF
 import android.graphics.RadialGradient
+import android.graphics.Rect
 import android.graphics.Shader
+import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
+import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
+import android.view.WindowInsets
 import android.view.WindowManager
 import android.view.animation.LinearInterpolator
 import android.widget.LinearLayout
 import android.widget.TextView
 import kotlinx.coroutines.delay
 import kotlin.math.PI
+import kotlin.math.hypot
 import kotlin.math.sin
 
 /** Ce que Jarvis affiche par-dessus les autres applications : une bulle avec son orbe, et une lueur au bord de l'écran. */
@@ -30,18 +42,30 @@ class Overlay(private val service: AccessibilityService) {
 
     private var bubble: LinearLayout? = null
     private var label: TextView? = null
+    private var button: TextView? = null
     private var glow: GlowView? = null
+    internal var pane: Pane? = null
+        private set
+    /** Où l'utilisateur a fait glisser la bulle, pour voir ce qu'elle cachait. */
+    private var place = Point(0, 0)
 
-    @SuppressLint("SetTextI18n")
-    fun show(text: String, onTap: () -> Unit) {
+    /** [action] : ce que fait un appui dessus. */
+    fun show(text: String, action: String = "✕", onTap: () -> Unit) {
         val view = bubble ?: build().also { made ->
             val params = params(WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT, touchable = true)
-                .apply { gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL; y = dp(44) }
+                .apply { gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL; x = place.x; y = dp(44) + place.y }
             if (runCatching { windows.addView(made, params) }.isFailure) return
             bubble = made
         }
         view.setOnClickListener { onTap() }
+        view.contentDescription = if (action == "✕") "Jarvis. Appuie pour arrêter." else "Jarvis. Appuie pour terminer."
         label?.text = text
+        button?.run {
+            val word = action.length > 1
+            this.text = action
+            setTypeface(null, if (word) Typeface.BOLD else Typeface.NORMAL)
+            setTextColor(if (word) Settings(service).accent.argb.toInt() else 0xB3FFFFFF.toInt())
+        }
     }
 
     private fun build() = LinearLayout(service).apply {
@@ -50,28 +74,114 @@ class Overlay(private val service: AccessibilityService) {
         gravity = Gravity.CENTER_VERTICAL
         setPadding(dp(12), dp(9), dp(14), dp(9))
         background = GradientDrawable().apply { setColor(Color.parseColor("#F2081521")); setStroke(dp(1), accent and 0x00ffffff or 0x90000000.toInt()); cornerRadius = 30 * density }
-        contentDescription = "Jarvis. Appuie pour arrêter."
         addView(MiniOrb(service, accent), LinearLayout.LayoutParams(dp(30), dp(30)))
-        label = TextView(service).apply { setTextColor(Color.WHITE); textSize = 15f; maxLines = 4; maxWidth = dp(250); setPadding(dp(11), 0, dp(12), 0) }.also(::addView)
-        addView(TextView(service).apply { text = "✕"; setTextColor(0xB3FFFFFF.toInt()); textSize = 15f; importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO })
+        label = TextView(service).apply { setTextColor(Color.WHITE); textSize = 15f; maxLines = 4; maxWidth = dp(230); setPadding(dp(11), 0, dp(12), 0) }.also(::addView)
+        button = TextView(service).apply { textSize = 15f; importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO }.also(::addView)
+        movable(this)
     }
 
-    /** Laisse passer un appui de Jarvis sous sa propre bulle. Vrai si elle était au-dessus. */
-    fun letThrough(x: Float, y: Float): Boolean {
-        val view = bubble ?: return false
-        val corner = IntArray(2).also(view::getLocationOnScreen)
-        if (x < corner[0] || x > corner[0] + view.width || y < corner[1] || y > corner[1] + view.height) return false
-        fun touchable(on: Boolean) = runCatching {
-            val params = view.layoutParams as WindowManager.LayoutParams
-            params.flags = if (on) params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv() else params.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
-            windows.updateViewLayout(view, params)
+    /** Un appui reste un appui, mais on peut pousser la bulle si elle cache quelque chose. */
+    @SuppressLint("ClickableViewAccessibility") // Un simple appui passe toujours par performClick.
+    private fun movable(view: View) {
+        var from = PointF()
+        var start = Point()
+        var moving = false
+        view.setOnTouchListener { _, event ->
+            val (dx, dy) = event.rawX - from.x to event.rawY - from.y
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> { from = PointF(event.rawX, event.rawY); start = Point(place); moving = false }
+                MotionEvent.ACTION_MOVE -> {
+                    moving = moving || hypot(dx, dy) > dp(12)
+                    if (moving) runCatching {
+                        val screen = windows.currentWindowMetrics.bounds
+                        val side = maxOf(0, (screen.width() - view.width) / 2)
+                        place = Point((start.x + dx.toInt()).coerceIn(-side, side), (start.y + dy.toInt()).coerceIn(-dp(44), maxOf(0, screen.height() - view.height - dp(44))))
+                        windows.updateViewLayout(view, (view.layoutParams as WindowManager.LayoutParams).apply { x = place.x; y = dp(44) + place.y })
+                    }
+                }
+                MotionEvent.ACTION_UP -> if (!moving) view.performClick()
+            }
+            true
         }
-        touchable(false)
-        view.postDelayed({ touchable(true) }, 500)
-        return true
     }
 
-    fun hide() { bubble?.let { runCatching { windows.removeView(it) } }; bubble = null; label = null }
+    // --- La vitre de « regarde-moi faire » ---
+
+    /**
+     * Pose devant l'application une vitre transparente, qui voit les doigts à sa place, ou l'enlève.
+     * Elle laisse libres les barres du haut et du bas : on peut toujours revenir en arrière ou à l'accueil.
+     */
+    fun pane(fingers: Fingers?) {
+        clock.removeCallbacks(shut); clock.removeCallbacks(forgotten)
+        pane?.let { runCatching { windows.removeViewImmediate(it) } }
+        pane = null
+        if (fingers == null) { place = Point(0, 0); return }
+        val view = Pane(service, Settings(service).accent.argb.toInt(), fingers)
+        val area = room(null)
+        val params = params(area.width(), area.height(), touchable = true).apply {
+            gravity = Gravity.TOP or Gravity.START; x = area.left; y = area.top
+            fitInsetsTypes = 0
+            layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+        }
+        if (runCatching { windows.addView(view, params) }.isFailure) return
+        pane = view
+        clock.postDelayed(forgotten, ALONE_MS)
+        // La bulle repasse devant la vitre : c'est elle qui termine la leçon.
+        bubble?.let { runCatching { val same = it.layoutParams; windows.removeViewImmediate(it); windows.addView(it, same) } }
+    }
+
+    /** Recadre la vitre : le clavier, dont le haut est à [keyboard], doit rester libre. */
+    fun fit(keyboard: Int?) {
+        val view = pane ?: return
+        clock.removeCallbacks(forgotten); clock.postDelayed(forgotten, ALONE_MS)
+        val area = room(keyboard)
+        val params = view.layoutParams as? WindowManager.LayoutParams ?: return
+        if (params.x == area.left && params.y == area.top && params.width == area.width() && params.height == area.height()) return
+        params.x = area.left; params.y = area.top; params.width = area.width(); params.height = area.height()
+        runCatching { windows.updateViewLayout(view, params) }
+    }
+
+    private fun room(keyboard: Int?): Rect {
+        val metrics = windows.currentWindowMetrics
+        val bars = metrics.windowInsets.getInsets(WindowInsets.Type.systemBars())
+        val area = Rect(metrics.bounds.left + bars.left, metrics.bounds.top + bars.top, metrics.bounds.right - bars.right, metrics.bounds.bottom - bars.bottom)
+        if (keyboard != null) area.bottom = minOf(area.bottom, maxOf(keyboard, area.top + 1))
+        return area
+    }
+
+    /** Laisse passer un geste de Jarvis sous ses propres fenêtres, pendant [ms] au plus : [close] y met fin plus tôt. Vrai s'il y en avait une à cet endroit. */
+    fun letThrough(x: Float, y: Float, ms: Long = 500): Boolean {
+        fun over(view: View): Boolean {
+            val corner = IntArray(2).also(view::getLocationOnScreen)
+            return x >= corner[0] && x <= corner[0] + view.width && y >= corner[1] && y <= corner[1] + view.height
+        }
+        close()
+        opened = listOfNotNull(pane?.also { it.open = true }, bubble?.takeIf(::over))
+        opened.forEach { pass(it, true) }
+        if (opened.isNotEmpty()) clock.postDelayed(shut, ms)
+        return opened.isNotEmpty()
+    }
+
+    /** Le geste est passé : ses fenêtres reprennent les doigts. */
+    fun close() {
+        clock.removeCallbacks(shut)
+        opened.forEach { if (it is Pane) it.open = false; pass(it, false) }
+        opened = emptyList()
+    }
+
+    private var opened = emptyList<View>()
+    private val clock = Handler(Looper.getMainLooper())
+    private val shut = Runnable(::close)
+    /** Plus personne ne s'occupe de la vitre. Elle ne doit jamais rester seule : l'écran ne répondrait plus. */
+    private val forgotten = Runnable { pane(null) }
+
+    private fun pass(view: View, on: Boolean) = runCatching {
+        val params = view.layoutParams as WindowManager.LayoutParams
+        params.flags = if (on) params.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE else params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+        windows.updateViewLayout(view, params)
+    }
+
+    fun hide() { bubble?.let { runCatching { windows.removeView(it) } }; bubble = null; label = null; button = null }
 
     fun glow(on: Boolean) {
         if (!on) { glow?.let { runCatching { windows.removeView(it) } }; glow = null; return }
@@ -97,7 +207,95 @@ class Overlay(private val service: AccessibilityService) {
         try { delay(80); return block() } finally { shown.forEach { it.visibility = View.VISIBLE } }
     }
 
-    fun release() { hide(); glow(false) }
+    fun release() { pane(null); hide(); glow(false) }
+
+    private companion object { const val ALONE_MS = 4_000L }
+}
+
+/** Ce que font les doigts sur la vitre. Les places sont celles de l'écran. */
+interface Fingers {
+    /** Un doigt se pose. */
+    fun down()
+    /** [long] : il est resté posé, comme pour ouvrir un menu. */
+    fun tap(x: Float, y: Float, long: Boolean)
+    /** Il a glissé en passant par [path], pendant [ms]. [still] : il s'est arrêté avant de se lever. */
+    fun drag(path: List<PointF>, ms: Long, still: Boolean)
+    /** Plusieurs doigts à la fois. */
+    fun many()
+}
+
+/** Une vitre transparente devant une application. Un rond montre où Jarvis a vu le doigt, le temps que l'application réagisse. */
+@SuppressLint("ViewConstructor")
+internal class Pane(context: Context, private val accent: Int, private val fingers: Fingers) : View(context) {
+    /** Jarvis fait passer son propre geste : ce qui arrive ici pendant ce temps ne vient pas de l'utilisateur. */
+    var open = false
+    private val slop = ViewConfiguration.get(context).scaledTouchSlop
+    private val path = mutableListOf<PointF>()
+    private val times = mutableListOf<Long>()
+    private var started = false
+    private var moved = false
+    private var held = false
+    private var mark: PointF? = null
+    private var markedAt = 0L
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    /** Assez longtemps au même endroit : une vibration le dit, et le geste part quand le doigt se lève. Avant, Android l'annulerait. */
+    private val hold = Runnable { if (started && !moved) { held = true; performHapticFeedback(HapticFeedbackConstants.LONG_PRESS) } }
+
+    init { contentDescription = "Jarvis regarde ce que tu fais"; importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO }
+
+    @SuppressLint("ClickableViewAccessibility") // Rien à cliquer ici : tout est transmis à l'application derrière.
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                path.clear(); times.clear()
+                started = !open; moved = false; held = false
+                if (!started) return true
+                add(event.rawX, event.rawY, event.eventTime)
+                postDelayed(hold, ViewConfiguration.getLongPressTimeout().toLong())
+                fingers.down()
+            }
+            MotionEvent.ACTION_MOVE -> if (started) {
+                val (dx, dy) = event.rawX - event.x to event.rawY - event.y
+                for (i in 0 until event.historySize) add(event.getHistoricalX(i) + dx, event.getHistoricalY(i) + dy, event.getHistoricalEventTime(i))
+                add(event.rawX, event.rawY, event.eventTime)
+                if (!moved && !held && hypot(event.rawX - path[0].x, event.rawY - path[0].y) > slop) { moved = true; removeCallbacks(hold) }
+            }
+            MotionEvent.ACTION_POINTER_DOWN -> if (started) { drop(); fingers.many() }
+            MotionEvent.ACTION_UP -> if (started) {
+                add(event.rawX, event.rawY, event.eventTime)
+                val (first, last) = path.first() to path.last()
+                val ms = times.last() - times.first()
+                drop()
+                if (!moved) fingers.tap(first.x, first.y, long = held)
+                else fingers.drag(path.toList(), ms, still = times.indices.last { times[it] <= times.last() - STILL_MS || it == 0 }.let { hypot(last.x - path[it].x, last.y - path[it].y) < slop })
+            }
+            // Android a pris le geste pour lui : retour ou accueil, depuis le bord de l'écran.
+            MotionEvent.ACTION_CANCEL -> drop()
+        }
+        return true
+    }
+
+    private fun drop() { started = false; removeCallbacks(hold) }
+
+    private fun add(x: Float, y: Float, at: Long) {
+        path += PointF(x, y); times += at
+        mark = PointF(x, y); markedAt = SystemClock.uptimeMillis()
+        invalidate()
+    }
+
+    override fun onDetachedFromWindow() { drop(); super.onDetachedFromWindow() }
+
+    override fun onDraw(canvas: Canvas) {
+        val at = mark ?: return
+        val left = 1f - (SystemClock.uptimeMillis() - markedAt) / FADE_MS
+        if (left <= 0f) { mark = null; return }
+        val corner = IntArray(2).also(::getLocationOnScreen)
+        paint.color = accent and 0x00ffffff or ((110 * left).toInt() shl 24)
+        canvas.drawCircle(at.x - corner[0], at.y - corner[1], (18 + 14 * (1 - left)) * resources.displayMetrics.density, paint)
+        postInvalidateOnAnimation()
+    }
+
+    private companion object { const val FADE_MS = 450f; const val STILL_MS = 70L }
 }
 
 /** Une vue qui bouge tant qu'elle est à l'écran, au rythme de la voix. */

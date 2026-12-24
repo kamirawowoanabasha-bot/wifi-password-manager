@@ -4,7 +4,9 @@ import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.graphics.Bitmap
 import android.graphics.Path
+import android.graphics.PointF
 import android.graphics.Rect
+import android.graphics.Region
 import android.os.Bundle
 import android.view.Display
 import android.view.accessibility.AccessibilityEvent
@@ -140,6 +142,38 @@ class Screen(val packageName: String?, val elements: List<Element>, val roots: L
         page.any(::turns)
     }
 
+    /**
+     * Ce qui reçoit un appui en [x], [y] dans [window] : le plus précis de ce qui se touche là, en commençant par ce qui est dessiné au-dessus.
+     * Si rien ne s'y touche, le texte ou l'image qui s'y trouve.
+     */
+    fun under(x: Int, y: Int, window: Node): Node? {
+        fun hit(node: Node, match: (Node) -> Boolean): Node? {
+            val box = node.box
+            if (!node.visible || x < box.left || x >= box.right || y < box.top || y >= box.bottom) return null
+            return node.inside.asReversed().firstNotNullOfOrNull { hit(it, match) } ?: node.takeIf(match)
+        }
+        return hit(window) { (it.clickable || it.checkable || it.info.isEditable || it.info.isLongClickable) && it.info.isEnabled } ?: hit(window) { it.label.isNotEmpty() }
+    }
+
+    fun element(piece: Node): Element? = elements.firstOrNull { it.piece === piece }
+
+    /** Rien d'autre ne recouvre le milieu de [element] : on peut le toucher du doigt. */
+    fun clear(element: Element): Boolean {
+        val (box, piece) = element.box to element.piece
+        val top = roots.firstNotNullOfOrNull { under((box.left + box.right) / 2, (box.top + box.bottom) / 2, it) } ?: return false
+        return top === piece || top in around(piece) || piece in around(top) && !top.clickable
+    }
+
+    /** La liste ou la page qui défile de haut en bas sous ce point. */
+    fun scrollerAt(x: Int, y: Int): Node? {
+        fun find(node: Node): Node? = if (!node.visible || x < node.box.left || x >= node.box.right || y < node.box.top || y >= node.box.bottom) null
+            else node.inside.asReversed().firstNotNullOfOrNull(::find) ?: node.takeIf { it.scrollable }
+        return page.firstNotNullOfOrNull(::find)
+    }
+
+    /** Tout ce qui est écrit, compteurs et états compris : si rien n'a changé, l'appui n'a servi à rien. */
+    val detail: List<String> by lazy { elements.map { it.label + "|" + it.states } }
+
     /** Ce qui entoure [piece], du plus proche au plus lointain. */
     private fun around(piece: Node): List<Node> {
         fun path(node: Node): List<Node>? = if (node === piece) emptyList() else node.inside.firstNotNullOfOrNull { path(it) }?.plus(node)
@@ -252,12 +286,42 @@ class PhoneControlService : AccessibilityService() {
         return target?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true || touch(piece.box)
     }
 
-    private fun touch(box: Box): Boolean {
-        if (box.empty) return false
-        val (x, y) = (box.left + box.right) / 2f to (box.top + box.bottom) / 2f
-        val wait = if (overlay.letThrough(x, y)) 120L else 0L
-        return dispatchGesture(GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(Path().apply { moveTo(x, y) }, wait, 60)).build(), null, null)
+    /** Laisse le doigt posé sur [piece], comme pour ouvrir un menu. */
+    fun hold(piece: Node): Boolean {
+        val limit = maxOf(piece.box.height * 3, resources.displayMetrics.heightPixels / 4)
+        var target: AccessibilityNodeInfo? = piece.info
+        while (target != null && !target.isLongClickable) target = target.parent?.takeIf { Rect().also(it::getBoundsInScreen).height() <= limit }
+        return target?.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK) == true || touch(piece.box, HOLD_MS)
     }
+
+    /** Touche [box] du doigt, en plein milieu. */
+    fun touch(box: Box, ms: Long = TAP_MS): Boolean = !box.empty && finger((box.left + box.right) / 2f, (box.top + box.bottom) / 2f, ms)
+
+    /** Un vrai appui du doigt à cet endroit, sous les fenêtres de Jarvis s'il y en a. */
+    fun finger(x: Float, y: Float, ms: Long = TAP_MS): Boolean {
+        val wait = if (overlay.letThrough(x, y, THROUGH_MS + ms + 200)) THROUGH_MS else 0L
+        return dispatchGesture(GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(Path().apply { moveTo(x, y) }, wait, ms)).build(), passed, null)
+    }
+
+    /** Refait un geste de l'utilisateur, à la même vitesse. [still] : il s'est arrêté avant de lever le doigt, donc sans élan. */
+    suspend fun replay(path: List<PointF>, ms: Long, still: Boolean): Boolean {
+        val first = path.firstOrNull() ?: return false
+        val time = ms.coerceIn(40, if (still) 600 else 400)
+        if (overlay.letThrough(first.x, first.y, THROUGH_MS + time + 600)) delay(THROUGH_MS)
+        val line = Path().apply { moveTo(first.x, first.y); path.drop(1).forEach { lineTo(it.x.coerceAtLeast(0f), it.y.coerceAtLeast(0f)) } }
+        val stroke = GestureDescription.StrokeDescription(line, 0, time, still)
+        try {
+            if (!perform(stroke)) return false
+            return !still || path.last().let { end -> perform(stroke.continueStroke(Path().apply { moveTo(end.x, end.y); lineTo(end.x, end.y + 1) }, 0, 150, false)) }
+        } finally { overlay.close() }
+    }
+
+    /** La fenêtre qui reçoit un appui en [x], [y], sans compter celles de Jarvis. */
+    fun touched(x: Int, y: Int): AccessibilityWindowInfo? = windows.orEmpty().filter { it.type != AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY }.sortedByDescending { it.layer }
+        .firstOrNull { Region().also(it::getRegionInScreen).run { isEmpty || contains(x, y) } }
+
+    /** Le haut du clavier, s'il est ouvert. */
+    fun keyboard(): Int? = windows.orEmpty().firstOrNull { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }?.let { Rect().also(it::getBoundsInScreen) }?.takeIf { it.height() > resources.displayMetrics.heightPixels / 12 }?.top
 
     fun focusedField(): AccessibilityNodeInfo? =
         findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.takeIf { it.isEditable } ?: screen().elements.firstOrNull { it.kind == "champ" && it.node.isFocused }?.node
@@ -307,16 +371,23 @@ class PhoneControlService : AccessibilityService() {
         if (!sent && continuation.isActive) continuation.resume(false)
     }
 
-    /** Glisse le doigt dans la direction donnée. */
-    fun swipe(direction: Direction): Boolean {
+    /** Le geste est passé, ou un vrai doigt l'a interrompu. */
+    private val passed = object : GestureResultCallback() {
+        override fun onCompleted(gesture: GestureDescription?) = overlay.close()
+        override fun onCancelled(gesture: GestureDescription?) = overlay.close()
+    }
+
+    /** Glisse le doigt dans la direction donnée. [at] : à cette hauteur, en pour cent, pour aller à gauche ou à droite. */
+    fun swipe(direction: Direction, at: Int? = null): Boolean {
         val w = resources.displayMetrics.widthPixels.toFloat()
         val h = resources.displayMetrics.heightPixels.toFloat()
+        val y = h * (at ?: 50) / 100
         val path = Path().apply {
             when (direction) {
                 Direction.UP -> { moveTo(w / 2, h * 0.75f); lineTo(w / 2, h * 0.25f) }
                 Direction.DOWN -> { moveTo(w / 2, h * 0.3f); lineTo(w / 2, h * 0.8f) }
-                Direction.LEFT -> { moveTo(w * 0.85f, h / 2); lineTo(w * 0.15f, h / 2) }
-                Direction.RIGHT -> { moveTo(w * 0.15f, h / 2); lineTo(w * 0.85f, h / 2) }
+                Direction.LEFT -> { moveTo(w * 0.85f, y); lineTo(w * 0.15f, y) }
+                Direction.RIGHT -> { moveTo(w * 0.15f, y); lineTo(w * 0.85f, y) }
             }
         }
         return dispatchGesture(GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(path, 0, 220)).build(), null, null)
@@ -369,15 +440,25 @@ class PhoneControlService : AccessibilityService() {
     // --- Affichage au-dessus des applications ---
 
     /** Ce que Jarvis entend ou fait. Un appui dessus arrête tout. */
-    fun showBubble(text: String, onTap: () -> Unit) = overlay.show(text, onTap)
+    fun showBubble(text: String, action: String = "✕", onTap: () -> Unit) = overlay.show(text, action, onTap)
     fun hideBubble() = overlay.hide()
     fun glow(on: Boolean) = overlay.glow(on)
+
+    /** La vitre qui voit les doigts à la place de l'application, ou null pour l'enlever. */
+    fun pane(fingers: Fingers?) = overlay.pane(fingers)
+    internal val pane: Pane? get() = overlay.pane
+    /** Garde la vitre au-dessus du clavier, et entre les barres du téléphone. */
+    fun fitPane() = overlay.fit(keyboard())
 
     companion object {
         private const val MAX_ELEMENTS = 160
         private const val STEP_MS = 140L
         private const val CALM_MS = 400L
         private const val SLOW_MS = 700L
+        private const val TAP_MS = 60L
+        internal const val HOLD_MS = 750L
+        /** Le temps qu'Android laisse vraiment passer un geste sous une fenêtre de Jarvis. */
+        private const val THROUGH_MS = 120L
         @Volatile var instance: PhoneControlService? = null
             private set
 

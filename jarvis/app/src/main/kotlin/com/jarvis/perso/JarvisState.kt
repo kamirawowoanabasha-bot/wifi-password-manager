@@ -36,6 +36,8 @@ object JarvisState {
     val doing = MutableStateFlow("")
     /** Question à laquelle il attend « oui » ou « non ». */
     val question = MutableStateFlow<String?>(null)
+    /** « Regarde-moi faire » : la phrase qui refera ce que l'utilisateur est en train de montrer, ou null. */
+    val watching = MutableStateFlow<String?>(null)
     /** Entraînement à la voix de l'utilisateur, ou null. */
     val lesson = MutableStateFlow<Lesson?>(null)
     val heard = MutableStateFlow("")

@@ -191,7 +191,7 @@ class LearnedTest {
         assertEquals("Nora", phone.page.name)
         assertEquals(1, learned.ways.size)
         key(false)
-        assertEquals("D'accord, je l'oublie.", say("non c'est pas ça"))
+        assertEquals("D'accord, je l'oublie. Pour me montrer comment faire, dis « regarde-moi faire ».", say("non c'est pas ça"))
         assertTrue(learned.ways.isEmpty())
     }
 
