@@ -176,18 +176,29 @@ class AgentHands(
         return true
     }
 
+    /** Un ordre en français, comme l'utilisateur en dit : « clique sur le troisième son de ma playlist Akimbo sur Spotify » évite bien des allers-retours. */
     private suspend fun command(text: String): ToolResult {
-        val command = CommandParser.parse(text) ?: return ToolResult("Ordre non reconnu, utilise les autres outils.", isError = true)
-        when (command) {
-            is Command.Click, is Command.TypeText, is Command.SearchHere -> return ToolResult("Utilise tap ou type_text.", isError = true)
-            is Command.Teach, is Command.Gestures, Command.CameraOff, is Command.Look, Command.Stop, Command.Sleep, Command.Again,
-            is Command.Remember, Command.Recall, is Command.Forget, is Command.Routine, Command.CancelReminders -> return ToolResult("Ordre réservé à l'utilisateur.", isError = true)
-            is Command.Call -> if (!confirm("J'appelle ${command.contact} ?")) return ToolResult("L'utilisateur a refusé.", isError = true)
-            Command.ReadScreen -> return look()
-            else -> Unit
+        val steps = CommandParser.plan(text)
+        if (steps.any { it.command == null }) return ToolResult("Ordre non reconnu, utilise les autres outils.", isError = true)
+        val answers = mutableListOf<String>()
+        for ((i, step) in steps.withIndex()) {
+            val command = step.command!!
+            when (command) {
+                is Command.TypeText, is Command.SearchHere -> return ToolResult("Utilise tap ou type_text.", isError = true)
+                is Command.Teach, is Command.Gestures, Command.CameraOff, is Command.Look, Command.Stop, Command.Sleep, Command.Again,
+                is Command.Remember, Command.Recall, is Command.Forget, is Command.Routine, is Command.Show, Command.CancelReminders -> return ToolResult("Ordre réservé à l'utilisateur.", isError = true)
+                is Command.Call -> if (!confirm("J'appelle ${command.contact} ?")) return ToolResult("L'utilisateur a refusé.", isError = true)
+                Command.ReadScreen -> return look()
+                Command.Enter -> { if (!enter()) return REFUSED; continue }
+                else -> Unit
+            }
+            tell(step.text.replaceFirstChar(Char::uppercase))
+            val chooses = command is Command.Click || command is Command.Pick
+            if (chooses) guard(control.screen()) else if (i > 0 && command !is Command.OpenApp) actions.settle()
+            repeat(step.times) { actions.run(command, patient = i > 0, careful = true).takeIf(String::isNotEmpty)?.let(answers::add) }
+            if (chooses) { actions.settle(); if (i == steps.lastIndex) return look("Fait.") }
         }
-        tell(text.replaceFirstChar(Char::uppercase))
-        return ToolResult(actions.run(command).ifEmpty { "Fait." })
+        return ToolResult(answers.joinToString(" ").ifEmpty { "Fait." })
     }
 
     private companion object {

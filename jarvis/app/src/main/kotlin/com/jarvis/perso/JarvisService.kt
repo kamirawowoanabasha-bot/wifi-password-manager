@@ -132,7 +132,7 @@ class JarvisService : LifecycleService() {
         claude = Brain({ settings.apiKey })
         gemini = newGemini { settings.apiKey }
         talk = LiveTalk(newLink { settings.apiKey }, liveHost)
-        actions = PhoneActions(this, ::confirm)
+        actions = PhoneActions(this, ::progress, ::confirm)
         eyes = newEyes(this, ::onGesture, ::onHold)
         ContextCompat.registerReceiver(
             this, screen, IntentFilter(Intent.ACTION_SCREEN_ON).apply { addAction(Intent.ACTION_SCREEN_OFF) }, ContextCompat.RECEIVER_NOT_EXPORTED,
@@ -400,19 +400,19 @@ class JarvisService : LifecycleService() {
         for ((i, step) in orders.withIndex()) {
             val command = step.command ?: return ToolResult("« ${step.text} » n'est pas un ordre simple. Utilise use_apps.", isError = true)
             if (command is Command.Look) return ToolResult("Utilise la fonction look.", isError = true)
-            if (i > 0) actions.settle()
+            if (i > 0 && needsCalm(command)) actions.settle()
             if (command !in dictated) hands().run("phone_command", JSONObject().put("command", step.text)).let { if (it.isError) return it else answers += it.text }
-            else { progress(step.text.replaceFirstChar(Char::uppercase)); repeat(step.times) { n -> if (n > 0) delay(900); execute(command)?.takeIf { n == 0 && it.isNotBlank() }?.let { answers += it } } }
+            else { progress(step.text.replaceFirstChar(Char::uppercase)); repeat(step.times) { n -> if (n > 0) delay(900); execute(command, patient = i > 0)?.takeIf { n == 0 && it.isNotBlank() }?.let { answers += it } } }
         }
         return ToolResult(answers.joinToString(" ").ifEmpty { "Fait." })
     }
 
     private fun hands() = AgentHands(actions, ::confirm, ::photo, ::progress)
 
-    /** Montre ce qu'il fait dans les applications, étape par étape. */
-    private fun progress(step: String) {
+    /** Montre ce qu'il fait dans les applications, étape par étape. [keep] : le garde dans la discussion. */
+    private fun progress(step: String, keep: Boolean = true) {
         JarvisState.doing.value = step
-        Chat.add(Chat.Who.STEP, step)
+        if (keep) Chat.add(Chat.Who.STEP, step)
         bubble("⚙ $step")
     }
 
@@ -486,7 +486,7 @@ class JarvisService : LifecycleService() {
     }
 
     /** Renvoie ce qu'il faut dire, ou null si Jarvis a déjà répondu ou s'arrête. */
-    private suspend fun execute(command: Command): String? = when (command) {
+    private suspend fun execute(command: Command, patient: Boolean = false, careful: Boolean = false): String? = when (command) {
         Command.Stop -> { bubble("D'accord", 1_500); null }
         Command.Sleep -> { say("À plus tard."); settings.wasRunning = false; shutDown(); null }
         is Command.Gestures -> changeEyes(if (command.on) EyesMode.ON else if (settings.guardGesture) EyesMode.GUARD else EyesMode.OFF)
@@ -498,7 +498,7 @@ class JarvisService : LifecycleService() {
         is Command.Forget -> forget(command.about)
         is Command.Routine -> learn(command)
         Command.Again -> null
-        else -> actions.run(command)
+        else -> actions.run(command, patient, careful)
     }
 
     // --- Mémoire et routines ---
@@ -539,11 +539,12 @@ class JarvisService : LifecycleService() {
     }
 
     /** Fait les ordres l'un après l'autre. Si l'un coince, l'IA prend la suite quand elle est là ; sinon on fait ce qu'on peut. */
-    private suspend fun follow(plan: List<Step>, text: String, audio: FloatArray?): String {
+    private suspend fun follow(plan: List<Step>, text: String, audio: FloatArray?, careful: Boolean = false): String {
         val answers = mutableListOf<String>()
         val problems = mutableListOf<String>()
         val done = mutableListOf<String>()
         var stuck = false
+        var moved = false
         for ((i, step) in plan.withIndex()) {
             val command = step.command
             // Après un échec, toucher l'écran au hasard serait risqué : on ne reprend qu'aux ordres qui se suffisent.
@@ -551,15 +552,16 @@ class JarvisService : LifecycleService() {
             stuck = false
             if (command == null) { problems += "Je n'ai pas compris « ${step.text} »."; stuck = true; continue }
             progress("${i + 1}/${plan.size}  ${step.text}")
-            if (done.isNotEmpty()) actions.settle()
+            if (moved && needsCalm(command)) { actions.settle(); moved = false }
             try {
                 repeat(step.times) { n ->
                     if (n > 0) delay(900)
-                    val said = execute(command)
+                    val said = execute(command, patient = done.isNotEmpty(), careful)
                     if (n == 0 && informs(command)) said?.takeIf { it.isNotBlank() }?.let { answers += it }
                 }
                 if (!JarvisState.running.value || command == Command.Stop) return ""
                 done += step.text
+                moved = moved || !standsAlone(command)
                 JarvisState.phase.value = Phase.WORKING
             } catch (e: NotPossible) {
                 if (e.aiMayHelp && settings.hasApiKey) {
@@ -573,8 +575,19 @@ class JarvisService : LifecycleService() {
         return (answers + problems).ifEmpty { listOf("C'est fait.") }.joinToString(" ")
     }
 
+    /** Rien à voir avec l'écran : inutile d'attendre avant, ou après. */
+    private fun standsAlone(command: Command) = when (command) {
+        is Command.Volume, is Command.Torch, is Command.Alarm, is Command.Timer, is Command.Remind, Command.ReadReminders, Command.CancelReminders, Command.Time, Command.Date, Command.Battery,
+        is Command.Remember, Command.Recall, is Command.Forget, is Command.Teach, is Command.Routine, is Command.Gestures, Command.CameraOff, Command.Greeting, Command.Help, Command.Stop, Command.Sleep -> true
+        else -> false
+    }
+
+    /** Ceux qui cherchent un bouton patientent eux-mêmes, et pas du tout s'ils le voient déjà. Les autres attendent que l'écran se calme. */
+    private fun needsCalm(command: Command) = !standsAlone(command) && command !is Command.Click && command !is Command.Pick && command !is Command.OpenApp && command !is Command.SearchHere
+
     private fun dependsOnScreen(command: Command) = when (command) {
-        is Command.Click, is Command.TypeText, is Command.SearchHere, is Command.Swipe, is Command.Scroll, Command.Back, Command.ReadScreen, Command.TakePhoto, is Command.MediaControl -> true
+        is Command.OpenApp -> command.inside
+        is Command.Pick, Command.Enter, is Command.Click, is Command.TypeText, is Command.SearchHere, is Command.Swipe, is Command.Scroll, Command.Back, Command.ReadScreen, Command.TakePhoto, is Command.MediaControl -> true
         else -> false
     }
 

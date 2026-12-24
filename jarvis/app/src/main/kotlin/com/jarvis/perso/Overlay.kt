@@ -56,6 +56,21 @@ class Overlay(private val service: AccessibilityService) {
         addView(TextView(service).apply { text = "✕"; setTextColor(0xB3FFFFFF.toInt()); textSize = 15f; importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO })
     }
 
+    /** Laisse passer un appui de Jarvis sous sa propre bulle. Vrai si elle était au-dessus. */
+    fun letThrough(x: Float, y: Float): Boolean {
+        val view = bubble ?: return false
+        val corner = IntArray(2).also(view::getLocationOnScreen)
+        if (x < corner[0] || x > corner[0] + view.width || y < corner[1] || y > corner[1] + view.height) return false
+        fun touchable(on: Boolean) = runCatching {
+            val params = view.layoutParams as WindowManager.LayoutParams
+            params.flags = if (on) params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv() else params.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+            windows.updateViewLayout(view, params)
+        }
+        touchable(false)
+        view.postDelayed({ touchable(true) }, 500)
+        return true
+    }
+
     fun hide() { bubble?.let { runCatching { windows.removeView(it) } }; bubble = null; label = null }
 
     fun glow(on: Boolean) {

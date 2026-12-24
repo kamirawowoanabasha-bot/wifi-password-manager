@@ -155,7 +155,7 @@ class CoreTest {
         "ouvre Instagram puis descends la page" to listOf(OpenApp("Instagram"), Scroll(Direction.DOWN)),
         "baisse le volume et mets la musique en pause" to listOf(Volume(delta = -2), MediaControl(Media.PAUSE)),
         "allume la lampe torche et mets un minuteur de cinq minutes" to listOf(Torch(true), Timer(300)),
-        "va sur TikTok et passe à la vidéo suivante" to listOf(OpenApp("TikTok"), Swipe(Direction.UP)),
+        "va sur TikTok et passe à la vidéo suivante" to listOf(OpenApp("TikTok", inside = true), Swipe(Direction.UP)),
         "mets un réveil à sept heures et demie et active le mode silencieux" to listOf(Alarm(7, 30), Volume(percent = 0)),
         "est-ce que tu peux ouvrir Spotify et lancer de la musique ?" to listOf(OpenApp("Spotify"), MediaControl(Media.PLAY)),
         "retourne à l'accueil et ouvre les paramètres" to listOf(Home, OpenSettings(SettingsPage.MAIN)),

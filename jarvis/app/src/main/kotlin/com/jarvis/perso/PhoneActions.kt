@@ -24,11 +24,15 @@ import android.telephony.TelephonyManager
 import android.view.KeyEvent
 import com.jarvis.perso.core.Channel
 import com.jarvis.perso.core.Command
-import com.jarvis.perso.core.Direction
+import com.jarvis.perso.core.CommandParser
+import com.jarvis.perso.core.Listing
+import com.jarvis.perso.core.Match
 import com.jarvis.perso.core.Media
 import com.jarvis.perso.core.NameMatcher
 import com.jarvis.perso.core.Numbers
+import com.jarvis.perso.core.Safety
 import com.jarvis.perso.core.SettingsPage
+import com.jarvis.perso.core.Thing
 import com.jarvis.perso.core.VolumeFader
 import com.jarvis.perso.core.normalize
 import java.time.LocalDateTime
@@ -41,26 +45,34 @@ import android.provider.Settings as AndroidSettings
 /** Action impossible, avec l'explication à dire. [aiMayHelp] : l'IA peut tenter autrement. */
 class NotPossible(message: String, val aiMayHelp: Boolean = false) : Exception(message)
 
-class PhoneActions(private val context: Context, private val confirm: suspend (String) -> Boolean) {
+class PhoneActions(
+    private val context: Context,
+    /** Raconte ce qu'il cherche à l'écran. Le booléen dit si cela mérite de rester dans la discussion. */
+    tell: (String, Boolean) -> Unit = { _, _ -> },
+    private val confirm: suspend (String) -> Boolean,
+) {
     private data class App(val label: String, val packageName: String)
     private data class Contact(val name: String, val number: String)
 
     private val settings = Settings(context)
     private val reminders = Reminders(context)
 
-    /** Application lancée par le dernier ordre. */
-    private var opened: String? = null
-
     private val control: PhoneControlService
         get() = PhoneControlService.instance
             ?: throw NotPossible(KeepAlive.controlProblem(context))
 
-    /** Renvoie la phrase à dire, ou une chaîne vide si l'action se voit d'elle-même. */
-    suspend fun run(command: Command): String {
+    private val finder = Finder({ control }, tell, confirm)
+
+    /**
+     * Renvoie la phrase à dire, ou une chaîne vide si l'action se voit d'elle-même.
+     * [patient] : cet ordre en suit d'autres, la page peut encore charger. [careful] : ordre appris et non dicté, un bouton qui engage demande l'accord.
+     */
+    suspend fun run(command: Command, patient: Boolean = false, careful: Boolean = false): String {
         if (context.getSystemService(KeyguardManager::class.java).isKeyguardLocked && !allowedWhenLocked(command))
             throw NotPossible("Ton téléphone est verrouillé. Déverrouille-le d'abord.")
+        val approve: suspend (String) -> Boolean = { label -> !careful || approved(label) }
         return when (command) {
-            is Command.OpenApp -> openApp(command.name)
+            is Command.OpenApp -> openApp(command.name, patient, command.inside, approve)
             is Command.Call -> call(command.contact)
             is Command.SendMessage -> message(command)
             is Command.Torch -> torch(command.on)
@@ -70,12 +82,14 @@ class PhoneActions(private val context: Context, private val confirm: suspend (S
             is Command.MediaControl -> media(command.action)
             is Command.PlayOn -> play(command)
             is Command.WebSearch -> search(command.query)
-            is Command.Navigate -> navigate(command.destination)
+            is Command.Navigate -> navigate(command)
             is Command.OpenSettings -> settings(command.page)
-            is Command.Scroll -> done(control.scroll(command.direction), "Je n'arrive pas à faire défiler ici.")
-            is Command.Swipe -> done(control.swipe(command.direction), "Je n'arrive pas à glisser ici.")
-            is Command.Click -> click(command.label)
-            is Command.SearchHere -> searchHere(command.query)
+            is Command.Scroll -> { finder.moving(control.screen()); done(control.scroll(command.direction), "Je n'arrive pas à faire défiler ici.") }
+            is Command.Swipe -> { finder.moving(control.screen()); done(control.swipe(command.direction), "Je n'arrive pas à glisser ici.") }
+            is Command.Click -> finder.click(command.label, command.exact, patient, approve)
+            is Command.Pick -> pick(command, patient, approve)
+            Command.Enter -> enter()
+            is Command.SearchHere -> searchHere(command.query, patient)
             is Command.Teach -> teach(command)
             is Command.TypeText -> done(control.type(command.text, append = true), "Je ne vois pas de champ où écrire. Touche d'abord la zone de texte.")
             is Command.Remind -> remind(command)
@@ -85,7 +99,7 @@ class PhoneActions(private val context: Context, private val confirm: suspend (S
             Command.Date -> "Nous sommes le ${LocalDateTime.now().format(DateTimeFormatter.ofPattern("EEEE d MMMM yyyy", Locale.FRANCE))}."
             Command.Battery -> battery()
             Command.Home -> global(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_HOME)
-            Command.Back -> global(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
+            Command.Back -> finder.moving(control.screen()).let { global(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK) }
             Command.Recents -> global(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_RECENTS)
             Command.QuickSettings -> global(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_QUICK_SETTINGS)
             Command.Lock -> global(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_LOCK_SCREEN)
@@ -99,7 +113,7 @@ class PhoneActions(private val context: Context, private val confirm: suspend (S
             Command.Help -> "Tu peux me dire par exemple : ouvre YouTube, appelle Maman, envoie un message WhatsApp à Karim, mets un réveil à sept heures, " +
                 "rappelle-moi dans dix minutes de sortir le plat, monte le volume, lis mes notifications, ou plusieurs choses d'affilée : ouvre TikTok, scrolle trois fois et ouvre Snapchat. Tu peux aussi me dire : retiens que, puis ce que je dois savoir. Tout est dans l'application, page Aide."
             is Command.Gestures, Command.CameraOff, is Command.Look, Command.Stop, Command.Sleep, Command.Again,
-            is Command.Remember, Command.Recall, is Command.Forget, is Command.Routine -> error("Géré par JarvisService")
+            is Command.Remember, Command.Recall, is Command.Forget, is Command.Routine, is Command.Show -> error("Géré par JarvisService")
         }
     }
 
@@ -115,47 +129,67 @@ class PhoneActions(private val context: Context, private val confirm: suspend (S
             .map { App(it.loadLabel(pm).toString(), it.activityInfo.packageName) }
     }
 
-    private fun find(name: String): App? {
+    private fun find(name: String): Match<App>? {
         val known = apps()
-        settings.taughtApp(name)?.let { taught -> known.firstOrNull { it.packageName == taught }?.let { return it } }
-        fun best(wanted: String, min: Double) = NameMatcher.rank(ALIASES[normalize(wanted)] ?: wanted, known) { it.label }.firstOrNull { it.score >= min }?.item
+        settings.taughtApp(name)?.let { taught -> known.firstOrNull { it.packageName == taught }?.let { return Match(it, 1.0) } }
+        fun best(wanted: String, min: Double) = NameMatcher.rank(ALIASES[normalize(wanted)] ?: wanted, known, min) { it.label }.firstOrNull()
         best(name, 0.7)?.let { return it }
         // « Discord Swron » : la fin de la phrase s'est parfois collée au nom.
         val words = name.trim().split(' ')
-        return (words.size - 1 downTo 1).firstNotNullOfOrNull { best(words.take(it).joinToString(" "), 0.8) }
+        return (words.size - 1 downTo 1).firstNotNullOfOrNull { best(words.take(it).joinToString(" "), 0.8) }?.let { Match(it.item, 0.8) }
     }
 
-    suspend fun openApp(name: String): String {
+    /** Ouvre l'application [name], ou l'endroit qui porte ce nom à l'écran : « va dans la bibliothèque », « ouvre Akimbo ». */
+    suspend fun openApp(name: String, patient: Boolean = false, inside: Boolean = false, approve: suspend (String) -> Boolean = { true }): String {
+        if (name == CommandParser.MUSIC) return openMusic(patient)
         val wanted = normalize(name)
         val app = find(name)
         if (settings.taughtApp(name) == null) {
             if (ALIASES[wanted] == "camera") { launch(Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA)); return "J'ouvre l'appareil photo." }
             if (app == null && MAIL.matches(wanted)) { launchFirst(Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_EMAIL)); return "J'ouvre tes mails." }
         }
-        return open(app ?: guess(name))
+        if (app != null && app.score >= NameMatcher.SURE) return open(app.item, patient)
+        val seeing = PhoneControlService.instance != null
+        if (seeing) (if (patient) finder.glimpse(name) else finder.spot(name))?.let { hit ->
+            if (!approve(hit.element.label)) throw NotPossible("D'accord, je n'appuie pas.")
+            return done(finder.press(hit), "Je n'arrive pas à appuyer sur « $name ».")
+        }
+        if (app != null) return open(app.item, patient)
+        if (seeing && inside) try { return finder.click(name, patient = patient, approve = approve) } catch (_: NotPossible) { /* Peut-être une application au nom mal entendu. */ }
+        guess(name)?.let { return open(it, patient) }
+        if (seeing && !inside) try { return finder.click(name, patient = patient, approve = approve) } catch (_: NotPossible) { /* Ni application, ni bouton. */ }
+        throw NotPossible("Je ne trouve rien qui s'appelle $name. Si c'est une application, apprends-la-moi : dis par exemple, quand je dis $name, ouvre YouTube.", aiMayHelp = true)
     }
 
-    /** Nom inconnu : on propose le plus proche, et la réponse est retenue pour la prochaine fois. */
-    private suspend fun guess(name: String): App {
+    /** L'application de musique : celle qui est déjà ouverte, sinon la première installée. */
+    private suspend fun openMusic(patient: Boolean): String {
+        finder.front()?.takeIf { it in MUSIC }?.let { finder.launched(it); return "" }
+        val known = apps()
+        return open(MUSIC.keys.firstNotNullOfOrNull { id -> known.firstOrNull { it.packageName == id } } ?: throw NotPossible("Je ne trouve pas d'application de musique sur ton téléphone."), patient)
+    }
+
+    /** Nom inconnu : on propose le plus proche, et la réponse est retenue pour la prochaine fois. Null si rien n'y ressemble. */
+    private suspend fun guess(name: String): App? {
         val known = apps()
         val nicknames = known.flatMap { app -> listOf(app) + NICKNAMES[app.packageName].orEmpty().map { App(it, app.packageName) } }
-        val close = NameMatcher.rank(name, nicknames, min = 0.5) { it.label }.firstOrNull()?.item
-        if (close != null && confirm("Je ne connais pas $name. Tu veux dire ${close.label} ?")) {
-            settings.teachApp(name, close.packageName)
-            return close
-        }
-        throw NotPossible("Je ne trouve pas l'application $name. Tu peux me l'apprendre : dis par exemple, quand je dis $name, ouvre YouTube.", aiMayHelp = close == null)
+        val close = NameMatcher.rank(name, nicknames, min = 0.5) { it.label }.firstOrNull()?.item ?: return null
+        if (!confirm("Je ne connais pas $name. Tu veux dire ${close.label} ?"))
+            throw NotPossible("Je ne trouve pas l'application $name. Tu peux me l'apprendre : dis par exemple, quand je dis $name, ouvre YouTube.")
+        settings.teachApp(name, close.packageName)
+        return close
     }
 
-    private fun open(app: App): String {
+    private suspend fun open(app: App, patient: Boolean = false): String {
+        // L'application précédente finit de s'ouvrir avant de laisser sa place.
+        if (patient) settle()
         val intent = context.packageManager.getLaunchIntentForPackage(app.packageName) ?: throw NotPossible("${app.label} ne peut pas être ouverte.")
         launch(intent)
-        opened = app.packageName
+        finder.launched(app.packageName)
         return "J'ouvre ${app.label}."
     }
 
     private fun teach(command: Command.Teach): String {
-        val app = find(command.app) ?: throw NotPossible("Je ne trouve pas l'application ${command.app}. Dis son nom comme il est écrit sous son icône.")
+        val app = find(command.app)?.item ?: throw NotPossible("Je ne trouve pas l'application ${command.app}. Dis son nom comme il est écrit sous son icône.")
         settings.teachApp(command.word, app.packageName)
         return "C'est retenu. Quand tu dis ${command.word}, j'ouvre ${app.label}."
     }
@@ -164,37 +198,73 @@ class PhoneActions(private val context: Context, private val confirm: suspend (S
     fun appNames(): String = apps().map { it.label }.distinct().sorted().joinToString(", ")
 
     /** Attend que l'écran soit prêt avant l'ordre suivant : une application met un moment à s'ouvrir. */
-    suspend fun settle() {
-        val expected = opened
-        opened = null
-        val control = PhoneControlService.instance ?: return delay(1_500)
-        if (expected == null) control.settled() else control.settled(app = expected, capMs = 6_000)
+    suspend fun settle() = finder.settle()
+
+    /** Un bouton qui envoie, paie ou supprime demande l'accord, en disant ce qui partirait. */
+    private suspend fun approved(label: String): Boolean {
+        val screen = control.screen()
+        if (Safety.isSensitivePackage(screen.packageName)) throw NotPossible("Je n'appuie sur rien tout seul dans une application de banque ou de mots de passe.")
+        if (!Safety.needsConfirmation(label)) return true
+        val draft = screen.elements.firstNotNullOfOrNull { e -> if (e.kind == "champ") control.fieldText(e.node).takeIf { it.isNotBlank() } else null }
+        return confirm("J'appuie sur « ${label.take(60)} »${if (draft != null) ", avec « ${draft.take(200)} »" else ""} ?")
+    }
+
+    /** « Le dernier mail », « la première notification » : on ouvre d'abord l'endroit où ils sont. */
+    private suspend fun pick(command: Command.Pick, patient: Boolean, approve: suspend (String) -> Boolean): String {
+        val elsewhere = when (command.thing) {
+            Thing.MAIL -> finder.front() !in mailApps()
+            Thing.NOTIFICATION -> finder.front() != SYSTEM
+            else -> false
+        }
+        if (elsewhere && command.thing == Thing.MAIL) openApp("mails", patient)
+        if (elsewhere && command.thing == Thing.NOTIFICATION) { global(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_NOTIFICATIONS); finder.launched(SYSTEM) }
+        return finder.pick(command, patient || elsewhere, approve)
+    }
+
+    private fun mailApps(): Set<String> = context.packageManager
+        .queryIntentActivities(Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_EMAIL), PackageManager.ResolveInfoFlags.of(0)).mapTo(HashSet()) { it.activityInfo.packageName }
+
+    private suspend fun enter(): String {
+        val screen = control.screen()
+        if (!control.pressEnter()) throw NotPossible("Je ne vois pas de texte à valider. Touche d'abord la zone où tu écris.", aiMayHelp = true)
+        finder.moving(screen)
+        return ""
     }
 
     /** Cherche dans l'application ouverte : bouton ou champ de recherche, texte, puis touche Entrée. */
-    private suspend fun searchHere(query: String): String {
+    private suspend fun searchHere(query: String, patient: Boolean): String {
         val failure = "Je ne trouve pas la recherche dans cette application."
-        val button = control.waitFor(3_000) { _, element -> SEARCH.containsMatchIn(normalize(element.label)) } ?: throw NotPossible(failure, aiMayHelp = true)
-        val before = control.signature()
-        control.click(button)
-        control.settled(before)
-        if (control.focusedField() == null) control.waitFor(2_000) { _, element -> element.kind == "champ" }?.let { control.click(it); control.settled() }
-        if (!control.type(query)) throw NotPossible(failure, aiMayHelp = true)
+        val limit = if (patient) 15_000L else 3_000L
+        val button = finder.first("la recherche", limit) { SEARCH.containsMatchIn(normalize(it.label)) } ?: throw NotPossible(failure, aiMayHelp = true)
+        finder.press(button)
+        val field = { element: Element -> element.kind == "champ" && !element.node.isPassword }
+        // Dans certaines applications, la page de recherche s'ouvre d'abord, avec un faux champ à toucher.
+        if (finder.first("la recherche", 2_000, field) == null && control.focusedField() == null) finder.first("la recherche", 1_500) { FIELD.containsMatchIn(normalize(it.label)) && it.label != button.element.label }?.let(finder::press)
+        val target = finder.first("la recherche", 2_500, field)?.element
+        if (target != null && !target.node.isFocused) { control.click(target); control.settled(capMs = 1_200) }
+        if (!control.type(query, control.screen().elements.firstOrNull(field))) throw NotPossible(failure, aiMayHelp = true)
         delay(400)
+        val before = control.screen()
         if (!control.pressEnter()) throw NotPossible("J'ai écrit $query, mais je n'arrive pas à lancer la recherche.", aiMayHelp = true)
+        finder.moving(before)
         return ""
     }
 
     /** Android n'autorise l'ouverture d'une application en arrière-plan que par le service d'accessibilité. */
-    private fun launch(intent: Intent) {
+    private fun launch(intent: Intent, shows: Boolean = true) {
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         val from: Context = if (MainActivity.visible) PhoneControlService.instance ?: context else control
+        val before = if (shows) PhoneControlService.instance?.screen() else null
         from.startActivity(intent)
+        if (before == null) return
+        // L'ordre suivant attendra cette application-là, si on peut savoir laquelle c'est.
+        val app = intent.`package` ?: context.packageManager.resolveActivity(intent, PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_DEFAULT_ONLY.toLong()))?.activityInfo?.packageName
+        if (app != null && app != "android" && app != before.packageName) finder.launched(app) else finder.moving(before, doorway = true)
     }
 
-    private fun launchFirst(vararg intents: Intent) {
+    private fun launchFirst(vararg intents: Intent, shows: Boolean = true) {
         for (intent in intents) {
-            try { launch(intent); return } catch (_: ActivityNotFoundException) { /* On essaie le suivant. */ }
+            try { launch(intent, shows); return } catch (_: ActivityNotFoundException) { /* On essaie le suivant. */ }
         }
         throw NotPossible("Aucune application ne peut faire ça sur ton téléphone.")
     }
@@ -330,6 +400,7 @@ class PhoneActions(private val context: Context, private val confirm: suspend (S
         launchFirst(
             Intent(AlarmClock.ACTION_SET_ALARM).putExtra(AlarmClock.EXTRA_HOUR, command.hour).putExtra(AlarmClock.EXTRA_MINUTES, command.minute)
                 .putExtra(AlarmClock.EXTRA_MESSAGE, "Jarvis").putExtra(AlarmClock.EXTRA_SKIP_UI, true),
+            shows = false,
         )
         return "Réveil demandé pour ${command.hour} heure${if (command.hour > 1) "s" else ""}${if (command.minute == 0) "" else " ${command.minute}"}."
     }
@@ -351,6 +422,7 @@ class PhoneActions(private val context: Context, private val confirm: suspend (S
         launchFirst(
             Intent(AlarmClock.ACTION_SET_TIMER).putExtra(AlarmClock.EXTRA_LENGTH, seconds.coerceIn(1, 86_400))
                 .putExtra(AlarmClock.EXTRA_MESSAGE, "Jarvis").putExtra(AlarmClock.EXTRA_SKIP_UI, true),
+            shows = false,
         )
         val parts = listOfNotNull(
             (seconds / 3600).takeIf { it > 0 }?.let { "$it heure${if (it > 1) "s" else ""}" },
@@ -377,13 +449,20 @@ class PhoneActions(private val context: Context, private val confirm: suspend (S
         audio.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, key))
     }
 
-    private fun play(command: Command.PlayOn): String {
+    private suspend fun play(command: Command.PlayOn): String {
         val q = command.query
-        when (command.service) {
+        var service = command.service
+        if (service.isEmpty()) {
+            val screen = PhoneControlService.instance?.screen()
+            // « Mets le son Bottega » devant une playlist : il y est sans doute.
+            if (screen != null && screen.packageName in MUSIC && (Listing.find(screen.page, Thing.SONG)?.rows?.size ?: 0) >= 3) try { return finder.click(q) } catch (_: NotPossible) { /* On le cherche ailleurs. */ }
+            service = MUSIC[screen?.packageName] ?: apps().map { it.packageName }.let { known -> MUSIC.entries.firstOrNull { it.key in known && it.value.isNotEmpty() } }?.value ?: "youtube"
+        }
+        when (service) {
             "spotify", "deezer" -> launchFirst(
                 Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH).putExtra(SearchManager.QUERY, q)
-                    .setPackage(if (command.service == "spotify") "com.spotify.music" else "deezer.android.app"),
-                web(if (command.service == "spotify") "https://open.spotify.com/search/${Uri.encode(q)}" else "https://www.deezer.com/search/${Uri.encode(q)}"),
+                    .setPackage(if (service == "spotify") "com.spotify.music" else "deezer.android.app"),
+                web(if (service == "spotify") "https://open.spotify.com/search/${Uri.encode(q)}" else "https://www.deezer.com/search/${Uri.encode(q)}"),
             )
             "youtube music" -> launchFirst(web("https://music.youtube.com/search?q=${Uri.encode(q)}"))
             else -> launchFirst(
@@ -401,7 +480,10 @@ class PhoneActions(private val context: Context, private val confirm: suspend (S
         return "Voici ce que je trouve."
     }
 
-    private fun navigate(destination: String): String {
+    private fun navigate(command: Command.Navigate): String {
+        val destination = command.destination
+        // « Va à la bibliothèque », quand un onglet de l'écran s'appelle ainsi : pas besoin du GPS.
+        if (command.here && PhoneControlService.instance != null) finder.spot(destination, min = 0.94)?.takeIf { it.element.interactive }?.let { return done(finder.press(it), "Je n'arrive pas à appuyer sur « $destination ».") }
         launchFirst(web("google.navigation:q=${Uri.encode(destination)}"), web("geo:0,0?q=${Uri.encode(destination)}"), web("https://www.google.com/maps/search/?api=1&query=${Uri.encode(destination)}"))
         return "En route pour $destination."
     }
@@ -430,11 +512,6 @@ class PhoneActions(private val context: Context, private val confirm: suspend (S
 
     // --- Écran ---
 
-    private fun click(label: String): String {
-        val element = control.findByLabel(label) ?: throw NotPossible("Je ne vois pas « $label » à l'écran.", aiMayHelp = true)
-        return done(control.click(element), "Je n'arrive pas à appuyer sur « $label ».")
-    }
-
     private suspend fun notifications(): String {
         global(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_NOTIFICATIONS)
         delay(1_200)
@@ -458,6 +535,12 @@ class PhoneActions(private val context: Context, private val confirm: suspend (S
     }
 
     companion object {
+        private const val SYSTEM = "com.android.systemui"
+        /** Applications de musique, de la plus courante à la moins courante, et le nom sous lequel Jarvis sait y chercher. */
+        private val MUSIC = linkedMapOf(
+            "com.spotify.music" to "spotify", "deezer.android.app" to "deezer", "com.google.android.apps.youtube.music" to "youtube music", "com.apple.android.music" to "",
+            "com.soundcloud.android" to "", "com.amazon.mp3" to "", "com.sec.android.app.music" to "", "com.google.android.youtube" to "youtube",
+        )
         private val WHATSAPP = listOf("com.whatsapp", "com.whatsapp.w4b")
         private val ALIASES = mapOf(
             "appareil photo" to "camera", "photo" to "camera", "camera" to "camera", "l appareil photo" to "camera",
@@ -468,6 +551,7 @@ class PhoneActions(private val context: Context, private val confirm: suspend (S
         )
         private val MAIL = Regex("(?:mes |nos |ma |la )?(?:mails?|emails?|e mails?|boite (?:mail|de reception|aux lettres)|messagerie|courriels?|hotmail)")
         private val SEARCH = Regex("^(?:rechercher?|search|recherche)\\b|\\brechercher\\b")
+        private val FIELD = Regex("\\b(?:rechercher?|search|ecouter|listen|chercher|trouver)\\b")
 
         /** Autres noms sous lesquels on connaît certaines applications. */
         private val NICKNAMES = mapOf("com.microsoft.office.outlook" to listOf("Hotmail"), "com.google.android.gm" to listOf("Mails"), "com.twitter.android" to listOf("Twitter"))

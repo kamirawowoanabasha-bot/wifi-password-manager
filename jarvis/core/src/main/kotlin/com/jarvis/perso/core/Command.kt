@@ -7,7 +7,8 @@ enum class SettingsPage { MAIN, WIFI, BLUETOOTH, AIRPLANE, LOCATION, BATTERY, DI
 
 /** Ce que Jarvis sait faire tout seul, sans IA ni Internet. */
 sealed interface Command {
-    data class OpenApp(val name: String) : Command
+    /** [inside] : « va dans la bibliothèque » désigne plutôt un endroit de l'application ouverte. */
+    data class OpenApp(val name: String, val inside: Boolean = false) : Command
     data class Call(val contact: String) : Command
     data class SendMessage(val channel: Channel, val contact: String, val body: String) : Command
     data class Torch(val on: Boolean) : Command
@@ -20,18 +21,31 @@ sealed interface Command {
     data object ReadReminders : Command
     data object CancelReminders : Command
     data class MediaControl(val action: Media) : Command
+    /** [service] est vide si l'utilisateur ne l'a pas dit : « mets le son Bottega ». */
     data class PlayOn(val query: String, val service: String) : Command
     data class WebSearch(val query: String) : Command
-    data class Navigate(val destination: String) : Command
+    /** [here] : « va à la bibliothèque » peut aussi désigner un bouton à l'écran. */
+    data class Navigate(val destination: String, val here: Boolean = false) : Command
     data class Scroll(val direction: Direction) : Command
     data class Swipe(val direction: Direction) : Command
-    data class Click(val label: String) : Command
+    /** [exact] : le texte même du bouton, relevé à l'écran. Sinon, ce que l'utilisateur en a dit. */
+    data class Click(val label: String, val exact: Boolean = false) : Command
+    /**
+     * « Clique sur le troisième son » : l'élément numéro [rank] de la liste à l'écran, compté depuis la fin s'il est négatif. Zéro : s'arrêter au bout du chemin.
+     * [path] : par où passer d'abord, comme dans « le troisième son de ma playlist Akimbo sur Spotify ».
+     * [of] : ne compter que les lignes qui en parlent, comme dans « le deuxième son de Jul ».
+     */
+    data class Pick(val rank: Int, val thing: Thing? = null, val path: List<Command> = emptyList(), val of: String? = null) : Command
+    /** La touche Entrée du clavier. */
+    data object Enter : Command
     /** Recherche dans l'application déjà ouverte. */
     data class SearchHere(val query: String) : Command
     /** « Quand je dis [word], ouvre [app] ». */
     data class Teach(val word: String, val app: String) : Command
     /** « Quand je dis [name], [orders] » : plusieurs ordres d'un coup. */
     data class Routine(val name: String, val orders: String) : Command
+    /** « Regarde-moi faire » : Jarvis retient les gestes de l'utilisateur, pour les refaire quand il dira [name]. */
+    data class Show(val name: String?) : Command
     /** « Retiens que [fact] ». */
     data class Remember(val fact: String) : Command
     data object Recall : Command

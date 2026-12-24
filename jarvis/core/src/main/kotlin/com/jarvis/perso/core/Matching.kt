@@ -15,6 +15,9 @@ object NameMatcher {
             .sortedByDescending { it.score }
     }
 
+    /** De 0 à 1 : à quel point [candidate] est ce que [spoken] désigne. */
+    fun likeness(spoken: String, candidate: String): Double = rank(spoken, listOf(candidate), min = 0.0) { it }.firstOrNull()?.score ?: 0.0
+
     private fun score(wanted: String, candidate: String): Double {
         if (candidate.isEmpty()) return 0.0
         if (wanted == candidate) return 1.0

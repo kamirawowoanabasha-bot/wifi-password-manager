@@ -11,22 +11,143 @@ import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction
 import android.view.accessibility.AccessibilityWindowInfo
+import com.jarvis.perso.core.Box
 import com.jarvis.perso.core.Direction
-import com.jarvis.perso.core.NameMatcher
+import com.jarvis.perso.core.Piece
 import com.jarvis.perso.core.normalize
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
 
+/** Un morceau d'écran, lu une seule fois : chaque question posée à Android prend du temps. */
+class Node(val info: AccessibilityNodeInfo, override val box: Box, override val visible: Boolean, override val inside: List<Node>) : Piece {
+    override val type = info.className?.toString().orEmpty()
+    override val id: String? = info.viewIdResourceName
+    override val label = labelOf(info)
+    override val clickable = info.isClickable
+    override val heading = info.isHeading
+    override val position = info.collectionItemInfo?.rowIndex
+    override val scrollable = info.isScrollable && !sideways()
+
+    /** Un carrousel, ou des onglets que l'on glisse : ils ne font pas défiler la page. */
+    private fun sideways(): Boolean {
+        val actions = info.actionList.map { it.id }
+        if (DOWN.any { it in actions }) return false
+        if (ACROSS.any { it in actions } || "Pager" in type || "Horizontal" in type) return true
+        val shown = inside.filter { it.visible && !it.box.empty }
+        return shown.size > 1 && shown.map { it.box.top }.distinct().size == 1
+    }
+
+    /** Ce que disent les morceaux visibles qu'il contient. */
+    fun innerText(): String {
+        val parts = mutableListOf<String>()
+        fun walk(node: Node) { for (child in node.inside) if (child.visible && parts.size <= 8) { if (child.label.isNotEmpty()) parts += child.label; walk(child) } }
+        walk(this)
+        return parts.joinToString(" · ")
+    }
+
+    companion object {
+        private val DOWN = listOf(AccessibilityAction.ACTION_SCROLL_DOWN, AccessibilityAction.ACTION_SCROLL_UP, AccessibilityAction.ACTION_PAGE_DOWN, AccessibilityAction.ACTION_PAGE_UP).map { it.id }
+        private val ACROSS = listOf(AccessibilityAction.ACTION_SCROLL_LEFT, AccessibilityAction.ACTION_SCROLL_RIGHT, AccessibilityAction.ACTION_PAGE_LEFT, AccessibilityAction.ACTION_PAGE_RIGHT).map { it.id }
+        private const val MAX_NODES = 900
+        private val SPACES = Regex("\\s+")
+
+        private fun labelOf(info: AccessibilityNodeInfo): String {
+            if (info.isPassword) return "[mot de passe masqué]"
+            val text = info.text?.toString().orEmpty()
+            val shown = if (info.isEditable && text.isEmpty()) info.hintText?.toString().orEmpty() else text
+            return shown.ifBlank { info.contentDescription?.toString().orEmpty() }.replace(SPACES, " ").trim()
+        }
+
+        /** [tall] : hauteur au-delà de laquelle un bloc n'est plus une ligne de liste. */
+        fun read(root: AccessibilityNodeInfo, tall: Int): Node? {
+            var left = MAX_NODES
+            fun read(info: AccessibilityNodeInfo, hidden: Int): Node? {
+                val visible = info.isVisibleToUser
+                if (left-- <= 0 || !visible && hidden == 0) return null
+                val area = Rect().also(info::getBoundsInScreen)
+                // D'une ligne coupée par le bord de l'écran, on lit aussi ce qui dépasse.
+                val deeper = if (!visible) hidden - 1 else if (area.height() < tall) 3 else 0
+                val inside = (0 until info.childCount).mapNotNull { i -> info.getChild(i)?.let { read(it, deeper) } }
+                return Node(info, Box(area.left, area.top, area.right, area.bottom), visible, inside)
+            }
+            return read(root, 0)
+        }
+    }
+}
+
 /** Un élément visible à l'écran. */
-class Element(val id: Int, val kind: String, val label: String, val viewId: String?, val states: String, val node: AccessibilityNodeInfo) {
+class Element(val id: Int, val kind: String, val label: String, val states: String, val piece: Node) {
+    val node get() = piece.info
+    val box get() = piece.box
+    val viewId get() = piece.id
     val interactive get() = kind != "texte"
+    /** Son titre, sans les détails qui suivent. */
+    val short get() = label.substringBefore(" · ").take(60)
     override fun toString() = "[$id] $kind « $label »" + (if (states.isEmpty()) "" else " ($states)")
 }
 
-class Screen(val packageName: String?, val elements: List<Element>) {
+/** Ce que montre le téléphone à un instant. [roots] : les fenêtres, celle du dessus en premier. */
+class Screen(val packageName: String?, val elements: List<Element>, val roots: List<Node>, private val height: Int) {
     override fun toString() = "Application : ${packageName ?: "inconnue"}\n" +
         if (elements.isEmpty()) "(aucun élément lisible, essaie view_screenshot)" else elements.joinToString("\n")
+
+    /** Les fenêtres de l'application au premier plan. */
+    val page: List<Node> get() = roots.filter { it.info.packageName?.toString() == packageName }.ifEmpty { roots }
+
+    val texts: Set<String> by lazy { elements.mapTo(HashSet()) { it.label.take(60) } }
+
+    /** Résume l'écran en un nombre : il change dès que quelque chose bouge, sauf un compteur (« 1:23 »). */
+    val signature: Int by lazy {
+        elements.fold(packageName.hashCode()) { sum, e -> sum * 31 + (if (COUNTER.matches(e.label)) 0 else e.label.hashCode() * 7) + e.states.hashCode() * 3 + e.box.hashCode() }
+    }
+
+    /** Assez de choses ont changé pour que ce soit une autre page. */
+    fun differs(before: Set<String>): Boolean = texts.count { it !in before } + before.count { it !in texts } >= maxOf(3, before.size * 3 / 10)
+
+    /** La liste ou la page qui défile de haut en bas. Un cadre qui en contient une autre presque aussi grande lui laisse la place. */
+    val scroller: Node? by lazy {
+        var best: Node? = null
+        fun walk(node: Node) {
+            if (!node.visible) return
+            if (node.scrollable && node.box.height > height / 3 && node.box.area * 10 >= (best?.box?.area ?: 0) * 6) best = node
+            node.inside.forEach(::walk)
+        }
+        page.forEach(::walk)
+        best
+    }
+
+    /** La barre « en cours de lecture », en bas des applis de musique : elle montre un titre, mais appuyer dessus ne le lance pas. */
+    val player: Box? by lazy {
+        fun plays(node: Node): Boolean = node.visible && (node.clickable && PLAY.matches(normalize(node.label)) || node.inside.any(::plays))
+        fun walk(node: Node): Box? {
+            if (!node.visible || node.scrollable) return null
+            val low = node.box.top > height * 55 / 100 && node.box.height in 1..height * 16 / 100
+            if (low && (node.id?.let(PLAYER::containsMatchIn) == true || plays(node))) return node.box
+            return node.inside.firstNotNullOfOrNull(::walk)
+        }
+        page.firstNotNullOfOrNull(::walk)
+    }
+
+    /** Un rond qui tourne : la page n'est pas finie. */
+    val loading: Boolean by lazy {
+        fun turns(node: Node): Boolean = node.visible && ("ProgressBar" in node.type && node.info.rangeInfo == null && node.box.height * 4 > node.box.width || node.inside.any(::turns))
+        page.any(::turns)
+    }
+
+    /** Un onglet du bas de l'écran. */
+    fun isTab(piece: Node): Boolean = piece.box.top > height * 84 / 100 && piece.box.top >= (scroller?.box?.bottom ?: 0)
+    fun isHigh(piece: Node): Boolean = piece.box.bottom < height * 16 / 100
+    /** Une conversation ouverte : on y écrit en bas, et le dernier message est en bas aussi. */
+    val isChat get() = elements.any { it.kind == "champ" && it.box.top > height * 4 / 10 }
+
+    fun inPlayer(element: Element): Boolean = player?.let { element.box.top >= it.top && element.box.bottom <= it.bottom } == true
+
+    private companion object {
+        val COUNTER = Regex("[\\d\\s:.,/%+-]+")
+        val PLAYER = Regex("(?i)now_?playing|mini_?player|player_?bar|playback_?bar")
+        val PLAY = Regex("(?:lecture|lire|pause|play|mettre en pause|reprendre|mettre la lecture en pause|arreter la lecture)(?: .{0,40})?")
+    }
 }
 
 /** Les « mains » de Jarvis : lit l'écran, touche, écrit et fait défiler, grâce au service d'accessibilité d'Android. */
@@ -54,23 +175,25 @@ class PhoneControlService : AccessibilityService() {
     // --- Lecture de l'écran ---
 
     fun screen(): Screen {
+        val height = resources.displayMetrics.heightPixels
         val roots = windows.orEmpty()
             .filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION || (it.type == AccessibilityWindowInfo.TYPE_SYSTEM && (it.isActive || it.isFocused)) }
             .sortedByDescending { it.layer }
             .mapNotNull { it.root }
             .ifEmpty { listOfNotNull(rootInActiveWindow) }
+            .mapNotNull { Node.read(it, tall = height / 3) }
         val elements = mutableListOf<Element>()
         roots.forEach { collect(it, false, elements) }
-        val active = rootInActiveWindow?.packageName ?: roots.firstOrNull()?.packageName
-        return Screen(active?.toString(), elements)
+        val active = rootInActiveWindow?.packageName ?: roots.firstOrNull()?.info?.packageName
+        return Screen(active?.toString(), elements, roots, height)
     }
 
-    private fun collect(node: AccessibilityNodeInfo, insideControl: Boolean, out: MutableList<Element>) {
-        if (out.size >= MAX_ELEMENTS || !node.isVisibleToUser) return
+    private fun collect(piece: Node, insideControl: Boolean, out: MutableList<Element>) {
+        if (out.size >= MAX_ELEMENTS || !piece.visible) return
+        val node = piece.info
         val control = node.isClickable || node.isEditable || node.isCheckable
-        val own = ownLabel(node)
-        if (control || (own.isNotEmpty() && !insideControl)) {
-            val label = own.ifEmpty { if (control) innerText(node) else "" }.ifEmpty { node.viewIdResourceName?.substringAfter("/")?.replace('_', ' ') ?: "" }
+        if (control || (piece.label.isNotEmpty() && !insideControl)) {
+            val label = piece.label.ifEmpty { if (control) piece.innerText() else "" }.ifEmpty { piece.id?.substringAfter("/")?.replace('_', ' ') ?: "" }
             if (label.isNotEmpty() || node.isEditable) {
                 val kind = when {
                     node.isEditable -> "champ"
@@ -85,50 +208,30 @@ class PhoneControlService : AccessibilityService() {
                     "désactivé".takeIf { !node.isEnabled },
                     "mot de passe".takeIf { node.isPassword },
                 )
-                out += Element(out.size, kind, label.take(300), node.viewIdResourceName, states.joinToString(", "), node)
+                out += Element(out.size, kind, label.take(300), states.joinToString(", "), piece)
             }
         }
-        for (i in 0 until node.childCount) node.getChild(i)?.let { collect(it, insideControl || control, out) }
-    }
-
-    private fun ownLabel(node: AccessibilityNodeInfo): String {
-        if (node.isPassword) return "[mot de passe masqué]"
-        val text = node.text?.toString().orEmpty()
-        val shown = if (node.isEditable && text.isEmpty()) node.hintText?.toString().orEmpty() else text
-        return shown.ifBlank { node.contentDescription?.toString().orEmpty() }.replace(Regex("\\s+"), " ").trim()
-    }
-
-    private fun innerText(node: AccessibilityNodeInfo): String {
-        val parts = mutableListOf<String>()
-        fun walk(n: AccessibilityNodeInfo) {
-            for (i in 0 until n.childCount) {
-                val child = n.getChild(i) ?: continue
-                if (child.isVisibleToUser) { ownLabel(child).takeIf { it.isNotEmpty() }?.let(parts::add); walk(child) }
-                if (parts.size > 8) return
-            }
-        }
-        walk(node)
-        return parts.joinToString(" · ")
+        piece.inside.forEach { collect(it, insideControl || control, out) }
     }
 
     // --- Actions ---
 
-    fun click(element: Element): Boolean = click(element.node)
+    fun click(element: Element): Boolean = click(element.piece)
 
-    private fun click(node: AccessibilityNodeInfo): Boolean {
-        var target: AccessibilityNodeInfo? = node
-        while (target != null && !target.isClickable) target = target.parent
-        if (target?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true) return true
-        val area = Rect().also(node::getBoundsInScreen)
-        if (area.isEmpty) return false
-        val path = Path().apply { moveTo(area.exactCenterX(), area.exactCenterY()) }
-        return dispatchGesture(GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(path, 0, 60)).build(), null, null)
+    /** Appuie sur [piece], sur le bouton qui l'entoure de près, ou sinon avec le doigt, en plein milieu. */
+    fun click(piece: Node): Boolean {
+        val limit = maxOf(piece.box.height * 3, resources.displayMetrics.heightPixels / 4)
+        var target: AccessibilityNodeInfo? = piece.info
+        while (target != null && !target.isClickable) target = target.parent?.takeIf { Rect().also(it::getBoundsInScreen).height() <= limit }
+        return target?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true || touch(piece.box)
     }
 
-    fun findByLabel(label: String): Element? =
-        NameMatcher.rank(label, screen().elements) { it.label.take(80) }
-            .filter { it.score >= 0.75 }
-            .maxByOrNull { it.score + if (it.item.interactive) 0.05 else 0.0 }?.item
+    private fun touch(box: Box): Boolean {
+        if (box.empty) return false
+        val (x, y) = (box.left + box.right) / 2f to (box.top + box.bottom) / 2f
+        val wait = if (overlay.letThrough(x, y)) 120L else 0L
+        return dispatchGesture(GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(Path().apply { moveTo(x, y) }, wait, 60)).build(), null, null)
+    }
 
     fun focusedField(): AccessibilityNodeInfo? =
         findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.takeIf { it.isEditable }
@@ -151,21 +254,31 @@ class PhoneControlService : AccessibilityService() {
     fun pressEnter(): Boolean = focusedField()?.performAction(AccessibilityAction.ACTION_IME_ENTER.id) == true
 
     fun scroll(direction: Direction): Boolean {
-        val action = if (direction == Direction.DOWN) AccessibilityNodeInfo.ACTION_SCROLL_FORWARD else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
-        var best: AccessibilityNodeInfo? = null
-        var bestArea = 0
-        fun walk(n: AccessibilityNodeInfo) {
-            if (!n.isVisibleToUser) return
-            if (n.isScrollable) {
-                val r = Rect().also(n::getBoundsInScreen)
-                // Les carrousels horizontaux ne comptent pas : on veut faire défiler la page.
-                if (r.height() > resources.displayMetrics.heightPixels / 3 && r.width() * r.height() > bestArea) { best = n; bestArea = r.width() * r.height() }
-            }
-            for (i in 0 until n.childCount) n.getChild(i)?.let(::walk)
-        }
-        rootInActiveWindow?.let(::walk)
-        if (best?.performAction(action) == true) return true
+        val list = screen().scroller
+        if (list != null && turn(list, down = direction == Direction.DOWN)) return true
         return swipe(if (direction == Direction.DOWN) Direction.UP else Direction.DOWN)
+    }
+
+    /** Avance ou recule [list] d'une page. Faux si elle est au bout, ou ne sait pas le faire. */
+    fun turn(list: Node, down: Boolean): Boolean =
+        list.info.performAction(if (down) AccessibilityNodeInfo.ACTION_SCROLL_FORWARD else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)
+
+    /** Tire [list] du doigt, sans élan, pour les listes qui ne défilent pas autrement. */
+    suspend fun drag(list: Node, down: Boolean): Boolean {
+        val box = list.box
+        val x = (box.left + box.right) / 2f
+        val (from, to) = (box.top + box.height * 0.8f to box.top + box.height * 0.3f).let { (low, high) -> if (down) low to high else high to low }
+        val pull = GestureDescription.StrokeDescription(Path().apply { moveTo(x, from); lineTo(x, to) }, 0, 350, true)
+        if (!perform(pull)) return false
+        return perform(pull.continueStroke(Path().apply { moveTo(x, to); lineTo(x, to + 1) }, 0, 150, false))
+    }
+
+    private suspend fun perform(stroke: GestureDescription.StrokeDescription): Boolean = suspendCancellableCoroutine { continuation ->
+        val sent = dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), object : GestureResultCallback() {
+            override fun onCompleted(gesture: GestureDescription?) { if (continuation.isActive) continuation.resume(true) }
+            override fun onCancelled(gesture: GestureDescription?) { if (continuation.isActive) continuation.resume(false) }
+        }, null)
+        if (!sent && continuation.isActive) continuation.resume(false)
     }
 
     /** Glisse le doigt dans la direction donnée. */
@@ -183,39 +296,34 @@ class PhoneControlService : AccessibilityService() {
         return dispatchGesture(GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(path, 0, 220)).build(), null, null)
     }
 
-    /** Résume l'écran en un nombre : il change dès que quelque chose bouge. */
-    fun signature(): Int = screen().let { screen ->
-        val area = Rect()
-        screen.elements.fold(screen.packageName.hashCode()) { sum, element -> element.node.getBoundsInScreen(area); sum * 31 + element.label.hashCode() * 7 + area.hashCode() }
-    }
+    fun signature(): Int = screen().signature
 
     /**
      * Attend que l'écran ait fini de bouger, au lieu de patienter à l'aveugle : deux lectures identiques de suite.
      * [before] : l'écran d'avant l'action, pour lui laisser le temps de réagir. [app] : l'application qui doit s'ouvrir.
      */
     suspend fun settled(before: Int? = null, app: String? = null, capMs: Long = 2_200) {
-        val start = System.nanoTime()
-        fun elapsed() = (System.nanoTime() - start) / 1_000_000
+        val start = now()
         var last = signature()
-        while (elapsed() < capMs) {
+        while (now() - start < capMs) {
             delay(STEP_MS)
-            val next = signature()
-            val time = elapsed()
-            val reacted = if (before == null) time >= CALM_MS else next != before || time >= SLOW_MS
-            if (next == last && reacted && (app == null || time >= SLOW_MS && screen().packageName == app)) return
-            last = next
+            val screen = screen()
+            val time = now() - start
+            val reacted = if (before == null) time >= CALM_MS else screen.signature != before || time >= SLOW_MS
+            if (screen.signature == last && reacted && (app == null || time >= SLOW_MS && screen.packageName == app)) return
+            last = screen.signature
         }
     }
 
     /** Attend qu'un élément apparaisse, par exemple le bouton « Envoyer » d'une conversation qui s'ouvre. */
     suspend fun waitFor(timeoutMs: Long, match: (Screen, Element) -> Boolean): Element? {
-        val end = System.currentTimeMillis() + timeoutMs
-        while (System.currentTimeMillis() < end) {
+        val end = now() + timeoutMs
+        while (true) {
             val screen = screen()
             screen.elements.firstOrNull { it.interactive && it.node.isEnabled && match(screen, it) }?.let { return it }
-            delay(350)
+            if (now() >= end) return null
+            delay(STEP_MS)
         }
-        return null
     }
 
     /** Image de l'écran, sans la bulle ni la lueur de Jarvis. */
@@ -245,6 +353,9 @@ class PhoneControlService : AccessibilityService() {
         private const val SLOW_MS = 700L
         @Volatile var instance: PhoneControlService? = null
             private set
+
+        /** L'heure, en millisecondes. Les tests la remplacent pour ne pas attendre vraiment. */
+        internal var now: () -> Long = { System.nanoTime() / 1_000_000 }
 
         private val SEND_ID = Regex("(?:^|[_:/])send(?:_?(?:button|btn|message|container))?(?:[_:/].*)?$")
 

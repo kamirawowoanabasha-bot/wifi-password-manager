@@ -10,11 +10,11 @@ object CommandParser {
     /** Verbes en « -er » qui peuvent commencer un ordre, même au milieu d'une phrase. */
     private val STARTERS = words(
         "lance envoie appelle clique appuie cherche recherche allume active desactive baisse monte remonte augmente diminue regarde scrolle passe retourne ferme coupe joue montre affiche " +
-            "verrouille raccroche decroche arrete swipe quitte ecoute supprime ajoute valide",
+            "verrouille raccroche decroche arrete swipe quitte ecoute supprime ajoute valide rentre",
     )
     /** Ceux-ci ne coupent pas une phrase en deux. */
     private val OTHER_VERBS = words(
-        "reveille rappelle emmene amene donne annule efface enleve oublie note memorise relance continue recommence termine refuse accepte bloque navigue trouve tape defile demarre hausse compose guide selectionne",
+        "reveille rappelle emmene amene donne annule efface enleve oublie note memorise relance continue recommence termine refuse accepte bloque navigue trouve tape defile demarre hausse compose guide selectionne entre observe",
     )
     private fun words(list: String) = list.split(' ')
 
@@ -40,10 +40,10 @@ object CommandParser {
         "conduit" to "conduis", "conduisez" to "conduis", "conduire" to "conduis", "reduit" to "reduis", "reduisez" to "reduis", "reduire" to "reduis", "choisit" to "choisis", "choisissez" to "choisis",
     )
     private val FORMS = STARTER_FORMS + OTHER_FORMS + INFINITIVES
-    private val VERBS = INFINITIVES.values.toSet() + STARTER_FORMS.keys - setOf("mais", "fait") + setOf("dis", "defile", "emmene", "navigue", "trouve", "tape")
+    private val VERBS = INFINITIVES.values.toSet() + STARTER_FORMS.keys - setOf("mais", "fait") + setOf("dis", "defile", "emmene", "navigue", "trouve", "tape", "entre", "selectionne", "choisis")
 
     /** Verbes assez clairs pour commencer un nouvel ordre sans « et » ni pause : « ouvre Discord scrolle ». */
-    private val BARE = VERBS - setOf("dis", "fais", "faites", "tape", "trouve", "montes", "joues", "coupes") - listOf("ajoute", "supprime", "regarde", "passe").flatMap { verb -> listOf("", "s", "nt", "z").map { verb + it } }.toSet()
+    private val BARE = VERBS - setOf("dis", "fais", "faites", "tape", "trouve", "montes", "joues", "coupes", "entre", "selectionne", "choisis", "rentres", "rentrent") - listOf("ajoute", "supprime", "regarde", "passe").flatMap { verb -> listOf("", "s", "nt", "z").map { verb + it } }.toSet()
     private val LINKS = setOf("et", "puis", "ensuite", "apres")
     /** Ordres sans verbe : « volume à fond ». */
     private val NOUNS = setOf("volume", "son", "minuteur", "minuterie", "timer", "reveil", "alarme", "capture", "screenshot", "pause", "accueil", "musique", "chanson", "video")
@@ -53,7 +53,20 @@ object CommandParser {
     /** « WhatsApp à » est souvent transcrit d'une drôle de façon par le modèle de voix. */
     private val HEARD_WHATSAPP = Regex("(?:\\b(?:de |sur )?(?:whatsappa|watsappa|ouate ?sapa|où happe à|ou happe à|au[ -]dessap{1,2}a|au tsap{1,2}a))\\b", RegexOption.IGNORE_CASE)
 
-    fun parse(text: String): Command? = read(text) ?: Slips.fix(text)?.let(::read)
+    fun parse(text: String): Command? = quoted(text) ?: read(text) ?: Slips.fix(text)?.let(::read)
+
+    /** « Clique sur « Ma liste » » : entre guillemets, le texte est exact et peut contenir n'importe quoi. */
+    private fun quoted(text: String): Command? {
+        val (order, label) = regex("^\\s*([^«»]+?)\\s*«\\s*([^«»]+?)\\s*»?[\\s.!,;]*$").find(text)?.destructured ?: return null
+        val words = normalize(order).split(' ')
+        return when (FORMS[words[0]] ?: words[0]) {
+            "clique", "appuie", "touche", "selectionne", "choisis" -> Command.Click(label, exact = true)
+            "ouvre", "lance" -> Command.OpenApp(label)
+            "va", "rentre", "entre" -> Command.OpenApp(label, inside = true)
+            "ecris", "tape" -> if (words.getOrNull(1) == "sur") Command.Click(label, exact = true) else Command.TypeText(label)
+            else -> null
+        }
+    }
 
     private fun read(text: String): Command? {
         val u = Utterance(text.replace(HEARD_WHATSAPP, "WhatsApp à"))
@@ -77,26 +90,34 @@ object CommandParser {
 
         // Les messages passent avant tout : leur texte peut contenir n'importe quel mot.
         message(s, ::group)?.let { return it }
-        rx("(?:ecris|ecrit|tape|saisis|saisi) (?!un |une |le |a )(.+)")?.let { return Command.TypeText(group(it, 1)) }
+        rx("(?:ecris|ecrit|tape|saisis|saisi) (?!un |une |le |a |sur le |sur la |sur l )(.+)")?.let { return Command.TypeText(group(it, 1)) }
 
         routine(s, ::group)?.let { return it }
         memory(s, ::group)?.let { return it }
         reminder(s, u, start)?.let { return it }
 
+        /** Des mots de la phrase nettoyée, tels qu'ils ont été dits. */
+        fun original(words: String): String = s.indexOf(words).takeIf { it >= 0 && words.isNotEmpty() }?.let { u.originalOf(it + start until it + start + words.length) } ?: words
+
         simple(s)?.let { return it }
+        pick(s, ::original)?.let { return it }
         quantities(Numbers.toDigits(s))?.let { return it }
 
         rx("(?:appelle|appel|appeler|telephone a|telephoner a|passe un appel a|compose le) (?:moi )?(.+)")?.let { return Command.Call(group(it, 1)) }
         rx("(?:mets|met|joue|lance|lis|ecoute|cherche|recherche)(?: moi)? (?:la video |la musique |la chanson |le son |une video de |des videos de |de la musique de )?(.+?) (?:sur|dans) (youtube|spotify|deezer|youtube music)")
-            ?.let { return Command.PlayOn(group(it, 1), it.groupValues[2]) }
+            // « Le dernier son de Jul » : chercher Jul donne un meilleur résultat que ces mots-là.
+            ?.let { return Command.PlayOn(group(it, 1).let { said -> regex("(?i)^(?:le |la |un |une )?(?:tout )?(?:dernier|dernière|nouveau|nouvelle|premier|première) (?:son|titre|musique|chanson|morceau|clip) (?:de |d['’]|du )(.+)$").find(said)?.groupValues?.get(1) ?: said }, it.groupValues[2]) }
+        // « Mets le son Bottega », sans dire où : ce qui est à l'écran, sinon l'appli de musique.
+        rx("(?:mets|met|joue|lance|ecoute)(?: moi)? (?:(?:la |le |un |une )(?:musique|chanson|son|sont|titre|morceau)|(de la musique))(?: de | d )? ?(?!(?:plus|moins|a|au|en|du|des|sur|dans|pour|un|trop|tres|et|la|le|l)\\b)(.+)")
+            ?.let { return Command.PlayOn(listOf(if (it.groupValues[1].isEmpty()) "" else "musique", group(it, 2)).filter(String::isNotEmpty).joinToString(" "), "") }
         rx("(?:emmene moi|amene moi|en memoire|et mene moi|en mene moi|conduis moi|guide moi|navigue|itineraire|va|on va|l itineraire|donne moi l itineraire)(?: (?:pour aller|vers|jusqu|pour))? (?:a la|a l|a|au|aux|chez|vers|jusqu a) (.+)")
-            ?.let { return Command.Navigate(group(it, 1)) }
+            ?.let { return Command.Navigate(group(it, 1), here = first == "va") }
         rx("(?:cherche|recherche|google|fais une recherche sur|trouve)(?: moi)? (.+?)(?: (?:sur|dans) (?:internet|google|le web|chrome))?")
             ?.let { return Command.WebSearch(group(it, 1)) }
-        rx("(?:clique|clic|appuie|appui|touche|tape|selectionne|choisis) (?:sur |a )?(?:le bouton |la touche |l onglet |le |la |l |les )?(.+)")
+        rx("(?:clique|clic|appuie|appui|touche|tape|selectionne|choisis) (?:sur |a |dans )?(?:le bouton |la touche |l onglet |le |la |l |les )?(.+)")
             ?.let { return Command.Click(group(it, 1)) }
-        rx("(?:ouvre|ouvrir|ouvres|ouvert|lance|lancer|demarre|va sur|va dans|affiche)(?: moi)? (?:l application |l appli |l app |application |le |la |les |l |mon |ma |mes )?(.+)")
-            ?.let { return openApp(group(it, 1)) }
+        rx("(?:ouvre|ouvrir|ouvres|ouvert|lance|lancer|demarre|affiche|(?:va|rentre|entre|retourne|reviens) (?:sur|dans))(?: moi)? (?:l application |l appli |l app |application |le |la |les |l |mon |ma |mes )?(.+)")
+            ?.let { return openApp(group(it, 1), inside = first in ENTER) }
         return look(s, u.original)
     }
 
@@ -151,9 +172,11 @@ object CommandParser {
     private fun cuts(text: String, words: List<Word>): List<Cut> = buildList {
         val lead = POLITE.find(words.joinToString(" ") { it.norm })?.value?.count { it == ' ' } ?: 0
         val infinitives = words.getOrNull(lead)?.norm in INFINITIVES
+        val quotes = regex("«[^»]*»").findAll(text).map { it.range }.toList()
         fun isVerb(i: Int) = words[i].norm in VERBS || infinitives && words[i].norm in INFINITIVES
         var i = maxOf(1, lead + 1)
         while (i < words.size) {
+            if (quotes.any { words[i - 1].from in it && words[i].from in it }) { i++; continue } // Un texte entre guillemets reste entier.
             val pause = regex("[,;.!?:…]").containsMatchIn(text.substring(words[i - 1].to, words[i].from))
             var next = i
             while (next < words.size && words[next].norm in LINKS) next++
@@ -178,6 +201,9 @@ object CommandParser {
 
     fun isOrder(text: String): Boolean = plan(text).first().command != null
 
+    /** « Clique sur le troisième son », et non « le troisième son ». */
+    internal fun startsWithVerb(text: String): Boolean = normalize(text).substringBefore(' ') in VERBS
+
     private fun takesTheRest(command: Command?) = command is Command.SendMessage || command is Command.Routine || command is Command.Teach || command is Command.Remember ||
         command is Command.Remind && command.at != null
 
@@ -196,8 +222,14 @@ object CommandParser {
     /** Un ordre prend parfois son sens de l'application ouverte juste avant : « ouvre YouTube et cherche… ». */
     private fun inContext(steps: List<Step>): List<Step> {
         val result = mutableListOf<Step>()
-        for (step in steps) {
+        for (step in steps.flatMap(::unfold)) {
             val app = (result.lastOrNull()?.command as? Command.OpenApp)?.name?.let(::normalize)
+            val command = step.command
+            // « Ouvre Spotify et mets le troisième son de ma playlist » : l'appli est déjà choisie.
+            if (command == Command.OpenApp(MUSIC) && result.any { it.command is Command.OpenApp }) continue
+            // « Ouvre Spotify et va à la bibliothèque » : pas besoin du GPS.
+            if (command is Command.Navigate && command.here && result.any { it.command is Command.OpenApp && !regex("maps|waze|plans").containsMatchIn(normalize(it.command.name)) }) { result += step.copy(command = Command.Click(command.destination)); continue }
+            if (command is Command.PlayOn && command.service.isEmpty() && app in SERVICES) { result[result.lastIndex] = Step(step.text, Command.PlayOn(command.query, app!!)); continue }
             val query = (step.command as? Command.WebSearch)?.query
             val music = if (step.command == null) regex("^(?:mets|met|joue|lance|ecoute) (?:moi )?(?:la musique |la chanson |le son |du |de la )?(.+)$").find(normalize(step.text))?.groupValues?.get(1) else null
             when {
@@ -209,13 +241,30 @@ object CommandParser {
         return result
     }
 
+    /** « Le troisième son de ma playlist Akimbo » : chaque étape du chemin devient un ordre. */
+    private fun unfold(step: Step): List<Step> {
+        val pick = step.command as? Command.Pick ?: return listOf(step)
+        if (pick.path.isEmpty()) return listOf(step)
+        return pick.path.map { Step(describe(it), it) } + if (pick.rank == 0) emptyList() else listOf(Step("clique sur le ${Ranks.describe(pick.rank, pick.thing)}", pick.copy(path = emptyList())))
+    }
+
+    private fun describe(command: Command): String = when (command) {
+        is Command.OpenApp -> if (command.name == MUSIC) "ouvre ta musique" else "ouvre ${command.name}"
+        is Command.Click -> "clique sur « ${command.label} »"
+        is Command.PlayOn -> "cherche ${command.query} sur YouTube"
+        else -> command.toString()
+    }
+
     private val SERVICES = setOf("youtube", "spotify", "deezer", "youtube music")
     private val BROWSERS = setOf("chrome", "google", "google chrome", "internet", "navigateur", "firefox", "opera", "edge", "brave", "samsung internet")
 
-    private fun openApp(name: String): Command? {
+    /** « Va dans… » mène à un endroit de l'application ouverte autant qu'à une application. */
+    private val ENTER = setOf("va", "rentre", "entre", "retourne", "reviens")
+
+    private fun openApp(name: String, inside: Boolean): Command? {
         val n = normalize(name)
         // « ouvre WhatsApp dans la conversation de Paul » demande de l'IA.
-        return if (n.split(' ').size > 4) null else Command.OpenApp(name)
+        return if (n.split(' ').size > 4) null else Command.OpenApp(name, inside)
     }
 
     private fun message(s: String, group: (MatchResult, Int) -> String): Command? {
@@ -241,6 +290,99 @@ object CommandParser {
         return null
     }
 
+    // --- « Le troisième son », et le chemin pour y arriver ---
+
+    /** L'appli de musique de l'utilisateur, quand il ne l'a pas nommée. */
+    const val MUSIC = "application de musique"
+    /** Le libellé de l'onglet qui mène aux playlists. */
+    const val LIBRARY = "bibliothèque"
+
+    /** Les applications que l'on nomme volontiers au bout d'une phrase : « … de ma bibliothèque Spotify ». */
+    internal const val APPS = "spotif[a-z]*|deezer|soundcloud|apple music|amazon music|youtube music|youtube|you tube|tiktok|tik tok|instagram|insta|facebook|messenger|whatsapp|snapchat|snap|twitter|telegram|discord|netflix|prime video|twitch|gmail|outlook|chrome|pinterest|reddit|vinted|leboncoin|amazon"
+
+    /** « Regarde-moi faire » : il retient les gestes. */
+    private const val SHOW = "(?:regarde|observe)(?: moi)?(?: bien)?(?: (?:faire|ce que je fais|comment (?:je fais|je fait|on fait|faire|je m y prends)|et apprends))|observe moi|(?:je (?:vais )?(?:te |t )(?:montre|montrer)|laisse moi te montrer)(?: (?:comment (?:faire|on fait|je fais|ca marche|ca se fait)|une fois|ca))?|apprends (?:de moi|en me regardant|a le faire|ce que je fais)|(?:enregistre|retiens|note) (?:ce que je fais|mes gestes)|fais comme moi"
+
+    private const val PICK_VERB = "(?:clique|clic|appuie|appui|touche|tape|selectionne|choisis|ouvre|lance|joue|mets|met|ecoute|va|passe|regarde|montre|affiche|demarre|rentre|entre|retourne|reviens|prends|essaie)"
+    private const val PLACES = "playlist|album|dossier|chaine|conversation|discussion|groupe|salon|serveur|categorie|rubrique|page|onglet"
+    /** Verbes qui touchent l'écran. « Mets le premier son de Jul » cherche un artiste, « clique sur le premier son de Jul » non. */
+    private val TOUCHES = setOf("clique", "clic", "appuie", "appui", "touche", "tape", "selectionne", "choisis", "ouvre", "va", "rentre", "entre")
+    private val MUSICAL = setOf(Thing.SONG, Thing.PLAYLIST, Thing.ALBUM, Thing.ARTIST)
+
+    private fun pick(said: String, original: (String) -> String): Command? {
+        val s = said.replace(regex("\\b(?:play|ple|plai|plaie|plait|pre) ?listes?\\b|\\bplay lists?\\b"), "playlist")
+        // « Mets ma playlist Akimbo », « ouvre mes titres likés » : on y va, et le premier son lance la suite.
+        regex("^($PICK_VERB)(?: moi)?(?: sur| dans)? (?:(ma|la|mes) )?(?:playlists? (?!(?:$APPS)$)(.+)|($LIKED)( .+)?)$").find(s)?.let { found ->
+            val (verb, whose, playlist, liked, where) = found.destructured
+            val rest = playlist.ifEmpty { liked + where }
+            val named = regex("^(.+?)(?: (?:sur|dans|de) (?:$APPS))?$").find(rest)!!.groupValues[1]
+            val mine = whose == "ma" || whose == "mes"
+            // « La playlist … sur Spotify » peut être celle d'un autre : Spotify la cherchera.
+            if ((mine || verb !in TOUCHES && named == rest) && named !in setOf("au hasard", "aleatoire", "en aleatoire"))
+                return place("de ma playlist $rest", Thing.SONG, verb, original)?.let { Command.Pick(if (verb in TOUCHES) 0 else 1, Thing.SONG, it.steps) }
+        }
+        val ranked = Ranks.toDigits(s)
+        val lead = "(?:($PICK_VERB)(?: moi)?(?: directement)? (?:sur |a |au |dans )?)?(?:(?:le|la|l|les|mon|ma|ton|ta|ce|cette|au) )?"
+        val ordinal = regex("^$lead(?:tout |toute )?#(-?\\d+)(?: (${Thing.WORDS}))?(?: (.+))?$").find(ranked)
+        val numbered = if (ordinal == null && regex("\\b(?:numero|no)\\b").containsMatchIn(ranked)) regex("^$lead(${Thing.WORDS}) (?:numero|no) (\\d+)(?: (.+))?$").find(Numbers.toDigits(ranked)) else null
+        val found = ordinal ?: numbered ?: return null
+        val verb = found.groupValues[1]
+        val number = found.groupValues[if (ordinal != null) 2 else 3].toIntOrNull() ?: return null
+        val thing = Thing.ALL[found.groupValues[if (ordinal != null) 3 else 2]]
+        var rest = found.groupValues[4]
+        // Il faut au moins savoir quoi compter, ou qu'on demande clairement de toucher quelque chose : « ouvre le troisième ».
+        if (thing == null && (verb.isEmpty() || !regex("\\b(?:le|la|l|au) (?:tout |toute )?#").containsMatchIn(ranked))) return null
+        val fromEnd = regex("(?:^| )(?:en (?:partant|commencant) (?:du bas|de la fin|par la fin|par le bas)|a partir (?:du bas|de la fin)|en bas)$")
+        val rank = if (fromEnd.containsMatchIn(rest)) { rest = rest.replace(fromEnd, ""); -kotlin.math.abs(number) } else number
+        if (rank == 0 || rank > MAX_RANK) return null
+        // « La première vidéo de Squeezie sur YouTube » : une recherche, puis un clic.
+        regex("^(?:de |d )(.+) (?:sur|dans) (youtube|you tube)$").find(rest)?.takeIf { thing == Thing.VIDEO }?.let {
+            return Command.Pick(rank, thing, listOf(Command.PlayOn(original(it.groupValues[1]), "youtube")))
+        }
+        val place = place(rest, thing, verb, original) ?: return null
+        return Command.Pick(rank, thing, place.steps, place.of)
+    }
+
+    private const val MAX_RANK = 500
+    private const val LIKED = "(?:titres?|sons?|musiques?|chansons?|morceaux) (?:que j ai )?(?:likes?|aimes?|aimees?|favoris|favorites|preferes|preferees)"
+
+    /** Où compter : les étapes pour y aller, et [of], ce que les lignes doivent dire. */
+    private class Place(val steps: List<Command>, val of: String?)
+
+    /** « De ma playlist Akimbo sur Spotify » : ouvrir Spotify, puis la bibliothèque, puis Akimbo. Null si ce n'est pas un endroit. */
+    private fun place(rest: String, thing: Thing?, verb: String, original: (String) -> String): Place? {
+        var left = " $rest "
+        var app: String? = null
+        var library = false
+        // « Le dernier mail d'Amazon » vient d'Amazon, « le premier son de Spotify » est dans Spotify.
+        val inside = if (thing == Thing.MAIL || thing == Thing.NOTIFICATION) "sur|dans" else "sur|dans|de|d"
+        left = left.replace(regex("(?: (?:$inside)(?: (?:(?:l |mon |ma )?(?:application|appli|app)|le|la))?)${if (inside.endsWith("d")) "?" else ""} ($APPS)(?= )")) { app = it.groupValues[1]; "" }
+        left = left.replace(regex("(?: (?:de|dans|sur|a|en))?(?: (?:la|ma|ta|sa|cette|mes))? (?:bibliotheque|biblioteque|bibli)(?= )")) { library = true; "" }
+        // « De la liste », « à l'écran » : là où l'on est déjà.
+        left = left.replace(regex("(?: (?:de|dans|sur|a|d)(?: (?:la|le|l|ma|mon|cette|cet|ce))? (?:liste|page|ecran|playlist|album|appli|application|conversation|discussion)| (?:qui est )?affichee?| (?:que (?:tu vois|je vois|j ai)|qui s affiche|en haut|en partant du haut)) $"), " ")
+        val name = left.trim().replace(regex(" +"), " ")
+        var goal: String? = null
+        var of: String? = null
+        var playlist = false
+        if (name.isNotEmpty()) {
+            val (link, kind, said) = regex("^(de|d|dans|sur) (?:(?:la|le|l|ma|mon|mes|les|ta|ton|cette|ce) )?(?:($PLACES) )?(.+)$").find(name)?.destructured ?: return null
+            when {
+                regex(LIKED).matches(said) || said == "favoris" || said == "coups de coeur" -> { playlist = true; goal = "titres likés" }
+                kind.isNotEmpty() || library || link == "dans" || link == "sur" -> { playlist = kind == "playlist"; goal = original(said) }
+                // « Mets le dernier son de Jul » : à l'IA ou à Spotify de savoir lequel c'est. « Clique sur le deuxième son de Jul » : il est à l'écran.
+                thing in MUSICAL && verb !in TOUCHES -> return null
+                else -> of = original(said)
+            }
+        }
+        val service = app?.let { if (it.startsWith("spotif")) "Spotify" else original(it) }
+        val steps = buildList {
+            if (service != null) add(Command.OpenApp(service)) else if (playlist || library && thing in MUSICAL) add(Command.OpenApp(MUSIC))
+            if (library || playlist && (service == null || service == "Spotify")) add(Command.Click(LIBRARY))
+            goal?.let { add(Command.Click(it)) }
+        }
+        return Place(steps, of)
+    }
+
     private const val TEACHING = "^(?:apprends que |retiens que )?(?:quand|lorsque|si|des que) je (?:te )?dis "
 
     /** « Quand je dis la zique, ouvre Spotify » apprend un mot ; avec d'autres ordres, c'est une routine. */
@@ -250,15 +392,19 @@ object CommandParser {
         // Le premier mot qui ressemble à un ordre commence la liste : « quand je dis bonne nuit, coupe le son » ou « … bonne nuit, volume à zéro ».
         val words = regex(start).find(s)?.let { s.substring(it.value.length).split(' ') } ?: return null
         fun understood(from: Int) = plan(words.drop(from).joinToString(" ")).all { it.command != null }
-        val first = (1 until words.size).firstOrNull { words[it] in VERBS || words[it] in INFINITIVES || words[it] in NOUNS && understood(it) }
+        fun begins(at: Int) = words[at] in VERBS || words[at] in INFINITIVES || words[at] in NOUNS && understood(at)
+        var first = (1 until words.size).firstOrNull(::begins)
         // « … bonne nuit lampe éteinte et coupe le son » : la liste a commencé plus tôt, par un ordre que Jarvis ne comprend pas.
         if (first != null && words[first - 1] in LINKS) return null
+        // « Quand je dis bébé fais-moi plaisir, mets… » : une courte expression incomprise fait encore partie de la phrase à dire.
+        if (first != null && !understood(first)) first = (first + 2..minOf(first + 4, words.lastIndex)).firstOrNull { begins(it) && words[it - 1] !in LINKS && understood(it) } ?: first
         if (first != null) {
             val split = regex("$start((?:\\S+ ){${first - 1}}\\S+) (.+)$").find(s)!!
             val name = group(split, 1).trim(',', ':', ' ').replace(regex("(?i) (?:tu|tu dois|tu vas|alors|il faut que tu|je veux que tu)$"), "").trim(',', ':', ' ')
             val orders = group(split, 2)
             if (regex("^(?:fais|dis|reponds) (?:quoi|comment)\\b").containsMatchIn(normalize(orders))) return null // Une question, pas une consigne.
             val steps = plan(orders)
+            if (name.isNotBlank() && steps.singleOrNull()?.command is Command.Show) return Command.Show(name)
             if (name.isNotBlank() && (steps.size > 1 || steps.single().command !is Command.OpenApp)) return Command.Routine(name, orders)
         }
         return taught?.let { Command.Teach(group(it, 1).trim(',', ' '), group(it, 2)) }
@@ -311,8 +457,8 @@ object CommandParser {
         has(s, "bonjour|salut|coucou|bonsoir|ca va|comment ca va|tu es la|t es la|merci") -> Command.Greeting
         has(s, "(?:allume|active|mets)(?: moi)? (?:la |ma |a )?(?:lampe(?: de poche| du telephone| [a-z]+)?|lente torche|torche|lumiere|flash)") -> Command.Torch(true)
         has(s, "(?:eteins|eteint|etends|coupe|desactive|arrete)(?: moi)? (?:la |ma )?(?:lampe(?: de poche| du telephone| [a-z]+)?|lente torche|torche|lumiere|flash)") -> Command.Torch(false)
-        has(s, "(?:monte|augmente|hausse)(?: (?:un peu))?(?: le)? (?:volumet?|son)(?: un peu)?|(?:mets )?plus forte?") -> Command.Volume(delta = 2)
-        has(s, "(?:baisse|diminue|reduis)(?: (?:un peu))?(?: le)? (?:volumet?|son)(?: un peu)?|(?:mets )?moins forte?") -> Command.Volume(delta = -2)
+        has(s, "(?:monte|augmente|hausse)(?: (?:un peu))?(?: le)? (?:volumet?|son)(?: un peu)?|(?:mets )?plus forte?|(?:mets )?(?:le |la )(?:son|volume|musique) (?:un peu )?plus (?:fort|haut)e?") -> Command.Volume(delta = 2)
+        has(s, "(?:baisse|diminue|reduis)(?: (?:un peu))?(?: le)? (?:volumet?|son)(?: un peu)?|(?:mets )?moins forte?|(?:mets )?(?:le |la )(?:son|volume|musique) (?:un peu )?(?:moins (?:fort|haut)e?|plus bas(?:se)?)") -> Command.Volume(delta = -2)
         has(s, "(?:coupe|enleve|desactive)(?: le)? (?:volume|son)|(?:mets(?: toi)?|passe)(?: le telephone| mon telephone)? en (?:silencieux|muet|mode silencieux)|(?:active |mets )?(?:le )?(?:mo[nd]+es? )?silencieux") -> Command.Volume(percent = 0)
         has(s, "(?:mets )?(?:le )?(?:volume|son) (?:a fond|au maximum|au max)") -> Command.Volume(percent = 100)
         has(s, "(?:mets |met )?(?:en )?pause|(?:mets |met )?(?:la musique |la video |le son )?en $PAUSE|(?:arrete|coupe|stoppe)(?: la)? (?:musique|video|chanson|lecture)") -> Command.MediaControl(Media.PAUSE)
@@ -344,6 +490,8 @@ object CommandParser {
         has(s, "(?:glisse|balaie|balaye|swipe|va) (?:a |vers la )gauche") -> Command.Swipe(Direction.LEFT)
         has(s, "(?:glisse|balaie|balaye|swipe|va) (?:a |vers la )droite") -> Command.Swipe(Direction.RIGHT)
         has(s, "envoie(?: le| la| le message| ca)?|valide|appuie sur envoyer") -> Command.Click("Envoyer")
+        has(s, "(?:(?:appuie|clique|tape) (?:sur )?(?:la touche )?entree|(?:valide|lance) (?:la |ma )?recherche)") -> Command.Enter
+        has(s, SHOW) -> Command.Show(null)
         else -> settings(s) ?: if (has(s, "(?:ferme|quitte)(?: [a-z0-9]+){0,3}")) Command.Home else null
     }
 
