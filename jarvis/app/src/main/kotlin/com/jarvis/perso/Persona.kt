@@ -13,9 +13,12 @@ class Persona(private val settings: Settings, private val memory: Memory, privat
     /** Consignes d'une conversation en direct. */
     fun live(situation: String): String = buildString {
         append(LIVE_RULES).append("\n\n").append(about())
-        if (routines.all.isNotEmpty()) append("\nSes phrases à lui : ").append(routines.all.joinToString(", ") { "« ${it.name} »" }).append(". Quand il en dit une, appelle phone_command avec exactement cette phrase.")
+        phrases()?.let { append('\n').append(it) }
         append("\n\n").append(situation)
     }
+
+    /** Ses routines : l'IA les reconnaît même quand l'oreille du téléphone les écrit mal. */
+    fun phrases(): String? = routines.all.takeIf { it.isNotEmpty() }?.joinToString(", ", "Ses phrases à lui : ", ". Quand il en dit une, appelle phone_command avec exactement cette phrase.") { "« ${it.name} »" }
 
     private companion object {
         val LIVE_RULES = """

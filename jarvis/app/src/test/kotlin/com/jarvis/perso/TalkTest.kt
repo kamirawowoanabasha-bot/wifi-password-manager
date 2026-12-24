@@ -194,6 +194,69 @@ class TalkTest {
         assertEquals(listOf(Chat.Who.ME, Chat.Who.JARVIS, Chat.Who.JARVIS), Chat.lines.value.map { it.who })
     }
 
+    // --- Le nom d'une routine, mal écrit par la petite oreille ---
+
+    private fun quiet() { app.getSystemService(AudioManager::class.java).setStreamVolume(AudioManager.STREAM_MUSIC, 0, 0); settle(20_000) }
+    /** Dit une phrase, que la petite oreille avait d'abord écrite [first]. Renvoie vrai si la routine est partie. */
+    private fun launches(text: String, first: String = text): Boolean { quiet(); jarvis.onPhrase(text, FloatArray(0), first); settle(9_000); return volume == loudest }
+    private fun answer(text: String) { jarvis.onPhrase(text, FloatArray(0)); settle(9_000) }
+
+    @Test fun `il retient comment l'oreille ecrit le nom d'une routine`() {
+        Routines(app).add("en bien bien", "volume à fond")
+        assertTrue("ça s'entend pareil", launches("Gervi sent bien"))
+        assertFalse(launches("Jarvi, en gain bien")); assertFalse(launches("J’ai ravisant bien"))
+        // L'écoute précise a mieux compris.
+        assertTrue(launches("Jarvis, en bien bien.", first = "Jarvi, en gain bien")); assertTrue(launches("Jarvis, en bien bien.", first = "J’ai ravisant bien"))
+        assertEquals(setOf("en gain bien"), Routines(app).all.single().heard); assertEquals(setOf("j ai ravisant bien"), Routines(app).all.single().calls)
+        Routines.reload(); assertEquals("c'est gardé sur le téléphone", 1, Routines(app).all.single().calls.size)
+        assertTrue("la fois d'après, la petite oreille suffit", launches("Jarvi, en gain bien")); assertTrue(launches("J’ai ravisant bien"))
+        assertFalse("sans son nom, ce n'est pas pour lui", launches("en gain bien"))
+        Routines(app).add("En bien bien", "volume à fond, puis pause")
+        assertEquals("refaire la routine ne le fait pas oublier", 1, Routines(app).all.single().heard.size)
+        // Ce qui n'a rien à voir, ou qui est déjà un ordre, n'est pas retenu.
+        for (other in listOf("Jarvis, quelle heure est-il", "Jarvis", "Jarvis, raconte-moi une histoire", "On mange quoi ce soir")) launches("Jarvis, en bien bien.", first = other)
+        assertEquals(setOf("en gain bien"), Routines(app).all.single().heard); assertEquals(1, Routines(app).all.single().calls.size)
+        // Ce n'était pas ça.
+        assertTrue(launches("Jarvi, en gain bien")); answer("Jarvis, c'est pas ça")
+        assertTrue(Routines(app).all.single().heard.isEmpty()); assertFalse(launches("Jarvi, en gain bien"))
+    }
+
+    @Test fun `dans le doute, il demande une seule fois`() {
+        Routines(app).add("en bien bien", "volume à fond")
+        assertFalse(launches("Jarvis, un bien"))
+        assertEquals("Tu veux que je lance « en bien bien » ?", JarvisState.question.value)
+        answer("oui"); assertEquals(loudest, volume)
+        assertTrue("il s'en souvient", launches("Jarvis, un bien"))
+        assertFalse(launches("Jarvis, c'est bien")); assertEquals("Tu veux que je lance « en bien bien » ?", JarvisState.question.value)
+        answer("non"); assertEquals(0, volume); assertTrue(JarvisState.answer.value, "Je n'ai pas compris « c'est bien »" in JarvisState.answer.value)
+        assertFalse(launches("Jarvis, c'est bien")); assertEquals("il ne redemande pas", null, JarvisState.question.value)
+        assertFalse(launches("Jarvis, raconte-moi un truc")); assertEquals(null, JarvisState.question.value)
+    }
+
+    @Test fun `juste apres une reponse, une routine n'a pas besoin de son nom`() {
+        Routines(app).add("au boulot", "volume à fond")
+        jarvis.onPhrase("jarvis coupe le son", FloatArray(0))
+        repeat(100) { if (!JarvisState.followUp.value) settle(100) }
+        assertTrue(JarvisState.followUp.value); assertEquals(0, volume)
+        jarvis.onPhrase("il est au boulot demain", FloatArray(0)); settle(500); assertEquals(0, volume)
+        jarvis.onPhrase("au boulot", FloatArray(0)); settle(500)
+        assertEquals(loudest, volume)
+    }
+
+    @Test fun `l'IA peut reconnaitre une routine, mais pas l'inventer`() {
+        key("AIza-test"); Routines(app).add("en bien bien", "volume à fond")
+        val contexts = mutableListOf<String>(); val answers = mutableListOf<ToolResult>()
+        controller.destroy()
+        JarvisService.newGemini = { object : Ai { override suspend fun ask(request: String, context: String, image: ByteArray?, hands: Hands, audio: ByteArray?): String {
+            asked += request; contexts += context; answers += hands.run("phone_command", JSONObject().put("command", "en bien bien")); return "Voilà."
+        } } }
+        controller = Robolectric.buildService(JarvisService::class.java, Intent()).create().startCommand(0, 1); JarvisState.phase.value = Phase.WAITING
+        assertTrue(launches("Jarvi, en gain bien pu"))
+        assertTrue(contexts.single(), "« en bien bien »" in contexts.single()); assertFalse(answers.single().isError)
+        assertTrue("la fois d'après, sans l'IA", launches("Jarvi, en gain bien pu")); assertEquals(1, asked.size)
+        assertFalse("il n'a rien dit de tel", launches("Jarvis, raconte-moi une histoire")); assertTrue(answers.last().isError)
+    }
+
     /** Google répond de vive voix ; s'il refuse, l'ancienne façon prend le relais sans que la demande se perde. */
     @Test fun `une question part en conversation, sinon a l'IA ordinaire`() {
         val server = MockWebServer().apply { start() }

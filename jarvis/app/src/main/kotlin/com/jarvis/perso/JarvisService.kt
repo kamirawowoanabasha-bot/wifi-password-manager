@@ -30,6 +30,7 @@ import com.jarvis.perso.core.Facts
 import com.jarvis.perso.core.Gesture
 import com.jarvis.perso.core.Hearing
 import com.jarvis.perso.core.NameLearner
+import com.jarvis.perso.core.Phrasebook
 import com.jarvis.perso.core.Questions
 import com.jarvis.perso.core.Recipes
 import com.jarvis.perso.core.Reply
@@ -45,6 +46,7 @@ import com.jarvis.perso.core.standsAlone
 import com.jarvis.perso.core.toShorts
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
@@ -118,6 +120,12 @@ class JarvisService : LifecycleService() {
 
     /** Dernière demande, comprise ou non, pour « c'est pas ça ». */
     private var lastAsked: String? = null
+    /** Ce que la petite oreille a écrit de la demande en cours, puis de cette dernière demande. */
+    private var draft: Draft? = null
+    private var lastDraft: Draft? = null
+    /** Ces phrases ressemblent au nom d'une routine, mais il a dit que ce n'était pas ça. */
+    private val unlike = mutableSetOf<String>()
+
     /** Les étapes de cette demande que l'IA a faites, ou lui avait apprises. */
     private val helped = mutableListOf<String>()
 
@@ -177,9 +185,10 @@ class JarvisService : LifecycleService() {
             assets,
             onReady = { ui { if (JarvisState.phase.value == Phase.LOADING) { idle(); if (JarvisState.lesson.value == null) greet() } } },
             onPartial = { text -> ui { onPartial(text) } },
-            onPhrase = { text, audio -> ui { onPhrase(text, audio) } },
+            onPhrase = { text, audio, first -> ui { onPhrase(text, audio, first) } },
             onCut = { cut -> ui { onCut(cut) } },
             matters = { text -> question?.let { CommandParser.yesNo(text) == null } ?: (reply != null || armed.open || following.open || WakeWord.find(text) != null || WakeWord.maybe(text)) },
+            sure = { text -> Hearing.sure(text, called = armed.open) },
             clearest = ::clearest,
             onError = { ui { JarvisState.answer.value = "Le micro ne répond pas. Ferme les applications qui l'utilisent, puis relance Jarvis."; shutDown() } },
         )
@@ -202,7 +211,7 @@ class JarvisService : LifecycleService() {
             JarvisState.running.value = true
             JarvisState.phase.value = Phase.LOADING
             settings.wasRunning = true
-            if (micEnabled) { ears.start(); plugEngines() }
+            if (micEnabled) { ears.start(); plugEngines(); lifecycleScope.launch(Dispatchers.Default) { actions.warmUp() } }
             guard()
         } else if (MainActivity.visible) {
             goForeground() // La caméra a pu être autorisée depuis le démarrage.
@@ -271,7 +280,7 @@ class JarvisService : LifecycleService() {
         if (!answer && !called && WakeWord.find(text) == null && !WakeWord.maybe(text) && !WakeWord.perhaps(text)) return text
         val ai = settings.hasApiKey
         // Avec une IA, une seule relecture : elle reçoit de toute façon l'enregistrement.
-        return Hearing.clearest(text, if (ai) 1 else 2, { if (answer && CommandParser.yesNo(it) != null || routines.find(WakeWord.find(it) ?: it) != null) Hearing.CLEAR else Hearing.clarity(it, called, ai) }, again)
+        return Hearing.clearest(text, if (ai) 1 else 2, { if (answer && CommandParser.yesNo(it) != null) Hearing.CLEAR else Hearing.clarity(it, called, ai) }, again)
     }
 
     @VisibleForTesting internal fun onPartial(text: String) {
@@ -285,7 +294,8 @@ class JarvisService : LifecycleService() {
         bubble("🎙 " + (wake?.ifBlank { "Je t'écoute…" } ?: text), 6_000)
     }
 
-    @VisibleForTesting internal fun onPhrase(text: String, audio: FloatArray) {
+    /** [first] : ce que la petite oreille avait écrit avant toute réécoute. */
+    @VisibleForTesting internal fun onPhrase(text: String, audio: FloatArray, first: String = text) {
         if (JarvisState.lesson.value?.phrase != null) { recite(text); return }
         val wake = WakeWord.find(text)
         val expected = armed.open
@@ -300,13 +310,14 @@ class JarvisService : LifecycleService() {
         // « Jarvis » tout seul : la réponse suit.
         reply?.let { if (wake?.isBlank() != true) it.complete(wake ?: text); return }
         if (wake == null && !expected && judge(text, called = false)) return
+        val draft = WakeWord.find(first)?.let { Draft(it) } ?: Draft(first, call = wake != null)
         when {
             talk.active -> Unit // L'oreille du téléphone ne sert alors qu'à lui couper la parole.
             wake != null && wake.isBlank() -> arm()
-            wake != null -> { handle(wake, audio); learnFrom(wake) }
-            expected -> { handle(text, audio); learnFrom(text) }
+            wake != null -> { handle(wake, audio, draft = draft); learnFrom(wake) }
+            expected -> { handle(text, audio, draft = draft); learnFrom(text) }
             // Personne n'a dit « Jarvis » : seulement un ordre sans ambiguïté, pour ne pas obéir à la télé.
-            followUp && !Echo.repeats(text, JarvisState.answer.value) && CommandParser.plan(text).all { it.command != null } -> handle(text, audio)
+            followUp && !Echo.repeats(text, JarvisState.answer.value) && (routines.find(text) != null || CommandParser.plan(text).all { it.command != null }) -> handle(text, audio, draft = draft)
             else -> { learner.ignored(text, SystemClock.elapsedRealtime()); if (JarvisState.phase.value == Phase.LISTENING) idle() }
         }
     }
@@ -451,18 +462,29 @@ class JarvisService : LifecycleService() {
         return ToolResult(digest(task, gemini.ask(task, context(problem, done), null, hands(trail)), trail, listOfNotNull(said)))
     }
 
+    /**
+     * L'IA a reconnu l'une de ses phrases. Une routine est un accord donné d'avance, à condition que ce soit bien lui qui l'ait dite : ce qu'on a entendu doit y ressembler.
+     * Renvoie sa réponse, ou null si ce n'en est pas une.
+     */
+    private suspend fun routineFromAi(text: String): String? {
+        val routine = routines.find(text)?.takeIf { !actions.known } ?: return null
+        val first = draft?.also { draft = null }
+        val heard = JarvisState.heard.value
+        fun like(said: String) = normalize(routine.name) in normalize(said) || Phrasebook.plausible(routine.name, said)
+        if (!like(WakeWord.find(heard) ?: heard) && (first == null || !like(first.text))) return null
+        first?.let { routines.heard(routine, it) }
+        actions.paths.start()
+        actions.known = true
+        helped.clear()
+        return try { follow(actions.direct(CommandParser.plan(routine.orders), true, routine.shown).merged(), routine.orders, null, careful = routine.shown, routine = true).ifEmpty { "Fait." } } finally { actions.known = false }
+    }
+
     /** Un ordre transmis par l'IA. Ceux que l'utilisateur vient de dire lui-même n'ont pas besoin d'être confirmés. */
     private suspend fun orderFromTalk(text: String): ToolResult {
+        routineFromAi(text)?.let { return ToolResult(it) }
         val heard = JarvisState.heard.value
         val routine = routines.find(text)
         val orders = actions.direct(CommandParser.plan(routine?.orders ?: text), routine != null, routine?.shown == true)
-        // Une routine est un accord donné d'avance, à condition que ce soit bien lui qui l'ait dite.
-        if (routine != null && normalize(routine.name) in normalize(heard)) {
-            actions.paths.start()
-            actions.known = true
-            helped.clear()
-            return try { ToolResult(follow(orders.merged(), routine.orders, null, careful = routine.shown, routine = true).ifEmpty { "Fait." }) } finally { actions.known = false }
-        }
         val dictated = actions.direct(CommandParser.plan(heard)).mapNotNull { it.command }.toSet()
         val answers = mutableListOf<String>()
         for ((i, step) in orders.withIndex()) {
@@ -475,7 +497,7 @@ class JarvisService : LifecycleService() {
         return ToolResult(answers.joinToString(" ").ifEmpty { "Fait." })
     }
 
-    private fun hands(trail: Trail = Trail()) = AgentHands(actions, ::confirm, ::photo, ::progress, trail)
+    private fun hands(trail: Trail = Trail()) = AgentHands(actions, ::confirm, ::photo, ::progress, trail, ::routineFromAi)
 
     /** Montre ce qu'il fait dans les applications, étape par étape. [keep] : le garde dans la discussion. */
     private fun progress(step: String, keep: Boolean = true) {
@@ -504,11 +526,12 @@ class JarvisService : LifecycleService() {
     /** Appui sur la bulle, « stop », ou ✋ : plus rien ne se passe. */
     private fun stopEverything() { cancelWork(); bubble(null); idle() }
 
-    /** [audio] : la demande telle qu'elle a été dite, pour qu'une IA puisse la réécouter. [typed] : elle a été écrite. */
-    private fun handle(text: String, audio: FloatArray? = null, typed: Boolean = false) {
+    /** [audio] : la demande telle qu'elle a été dite, pour qu'une IA puisse la réécouter. [typed] : elle a été écrite. [draft] : ce que la petite oreille en avait d'abord écrit. */
+    private fun handle(text: String, audio: FloatArray? = null, typed: Boolean = false, draft: Draft? = null) {
         if (judge(text, called = true)) return
         cancelWork()
         written = typed
+        this.draft = draft
         JarvisState.heard.value = text
         JarvisState.answer.value = ""
         JarvisState.phase.value = Phase.WORKING
@@ -539,7 +562,7 @@ class JarvisService : LifecycleService() {
         var audio = recording
         if (CommandParser.parse(said) == Command.Again) { text = lastRequest ?: return say("Je n'ai encore rien fait à recommencer."); audio = null }
         val asked = text
-        val routine = routines.find(text)?.also { text = it.orders; audio = null }
+        val routine = routines.find(text)?.also { found -> draft?.let { routines.heard(found, it) }; text = found.orders; audio = null }
         val plan = actions.direct(CommandParser.plan(text), routine != null, routine?.shown == true).let { if (routine == null) it else it.merged() }
         val only = plan.singleOrNull()
         val command = only?.command
@@ -547,6 +570,7 @@ class JarvisService : LifecycleService() {
         actions.paths.start()
         actions.known = routine != null
         lastAsked = text
+        lastDraft = draft
         helped.clear()
         origin = PhoneControlService.instance?.front()
 
@@ -561,6 +585,7 @@ class JarvisService : LifecycleService() {
             if (settings.hasApiKey) { say(think(text, audio, OUTDATED + e.message, done) { if (understood) follow(plan, text, null) else e.message.orEmpty() }); return }
         }
         if (!understood && !staged) known(text)?.let { say(it); return }
+        if (routine == null && only != null && command == null) meant(text)?.let { process(it, null); return }
 
         if (understood || staged) lastRequest = asked
         when {
@@ -578,6 +603,14 @@ class JarvisService : LifecycleService() {
             only != null && command == null -> say(withoutAi(text))
             else -> say(follow(plan, text, audio, careful = routine?.shown == true))
         }
+    }
+
+    /** Sa phrase ressemble au nom d'une routine, sans certitude. Il le confirme une fois, et Jarvis s'en souvient. */
+    private suspend fun meant(text: String): String? {
+        val routine = routines.near(text)?.takeIf { normalize(text) !in unlike } ?: return null
+        if (confirm("Tu veux que je lance « ${routine.name} » ?")) return routine.name
+        unlike += normalize(text)
+        return null
     }
 
     /** Renvoie ce qu'il faut dire, ou null si Jarvis a déjà répondu ou s'arrête. */
@@ -665,7 +698,7 @@ class JarvisService : LifecycleService() {
     private suspend fun askAi(question: String?): String {
         val text = question ?: lastAsked ?: return "Dis-moi d'abord ce que tu veux."
         val gone = question == null && (helped + text).map(learned::drop).any { it }
-        if (question == null) actions.paths.forgetRecent()
+        if (question == null) { actions.paths.forgetRecent(); lastDraft?.let(routines::unheard) }
         if (!settings.hasApiKey) return when {
             question != null -> "Pour demander à l'IA, il me faut une clé. Elle est gratuite, tout est expliqué dans l'application Jarvis."
             else -> { missed = Missed(text); if (gone) "D'accord, je l'oublie. Pour me montrer comment faire, dis « regarde-moi faire »." else "Redis-le-moi autrement, ou montre-moi : dis « regarde-moi faire »." }
@@ -904,7 +937,9 @@ class JarvisService : LifecycleService() {
     private suspend fun think(text: String, audio: FloatArray?, problem: String? = null, done: List<String> = emptyList(), otherwise: suspend () -> String): String {
         if (!unlocked()) return "Déverrouille d'abord ton téléphone."
         val trail = Trail(done, origin)
-        return fallback.answer({ digest(text, ai.ask(text, context(problem, done), null, hands(trail), audio?.takeIf { it.isNotEmpty() }?.let(::wav)), trail) }, otherwise)
+        // Une demande incomprise est peut-être le nom d'une routine, mal entendu.
+        val about = problem ?: persona.phrases().takeIf { done.isEmpty() }
+        return fallback.answer({ digest(text, ai.ask(text, context(about, done), null, hands(trail), audio?.takeIf { it.isNotEmpty() }?.let(::wav)), trail) }, otherwise)
     }
 
     private fun context(problem: String?, done: List<String>) = listOfNotNull(situation(line), persona.about(), problem, done.takeIf { it.isNotEmpty() }?.joinToString(" ; ", "Déjà fait, sans l'IA : ", ".")).joinToString("\n")

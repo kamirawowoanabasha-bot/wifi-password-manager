@@ -7,6 +7,8 @@ import android.util.Log
 import com.jarvis.perso.core.Echo
 import com.jarvis.perso.core.Gain
 import com.jarvis.perso.core.Pause
+import com.jarvis.perso.core.Phrases
+import com.jarvis.perso.core.Scribe
 import com.jarvis.perso.core.WakeWord
 import com.jarvis.perso.core.toFloats
 import com.k2fsa.sherpa.onnx.FeatureConfig
@@ -25,12 +27,14 @@ const val SAMPLE_RATE = 16_000
  * Transforme le son en phrases, entièrement sur le téléphone.
  * Un détecteur de voix très léger tourne en continu ; la transcription ne démarre que si quelqu'un parle.
  */
-class Transcriber(assets: AssetManager?, dir: String = "models", private val onPartial: (String) -> Unit, private val onPhrase: (String, FloatArray) -> Unit) {
+class Transcriber(
+    assets: AssetManager?, dir: String = "models", onPartial: (String) -> Unit, onPhrase: (String, FloatArray) -> Unit, pauseAfter: (String) -> Int = Pause::after, mine: (String) -> Boolean = { false },
+) {
     private val vad = Vad(
         assets,
         VadModelConfig(
             sileroVadModelConfig = SileroVadModelConfig(
-                model = "$dir/silero_vad.onnx", threshold = 0.45f, minSilenceDuration = SILENCE_MS / 1000f, minSpeechDuration = 0.15f,
+                model = "$dir/silero_vad.onnx", threshold = 0.45f, minSilenceDuration = Phrases.SILENCE_MS / 1000f, minSpeechDuration = 0.15f,
                 windowSize = WINDOW, maxSpeechDuration = 20f,
             ),
             sampleRate = SAMPLE_RATE, numThreads = 1, provider = "cpu",
@@ -47,21 +51,27 @@ class Transcriber(assets: AssetManager?, dir: String = "models", private val onP
             enableEndpoint = false, decodingMethod = "greedy_search",
         ),
     )
-    private val before = ArrayDeque<FloatArray>()
-    private var stream: OnlineStream? = null
-    private val heard = ArrayList<FloatArray>()
-    private var length = 0
+    private val scribe = object : Scribe {
+        private var stream: OnlineStream? = null
+        override var text = ""
+            private set
 
-    /** Échantillons de silence depuis la fin de la voix, et le silence à atteindre pour que la phrase soit finie. */
-    private var quiet = 0
-    private var pause = Pause.NORMAL_MS
+        override fun open() { drop(); stream = recognizer.createStream("") }
+        override fun hear(samples: FloatArray): Int {
+            val s = stream ?: return 0
+            s.acceptWaveform(samples, SAMPLE_RATE)
+            return decode(s).also { if (it > 0) text = recognizer.getResult(s).text.trim() }
+        }
+        override fun close(): String { val s = stream ?: return ""; stream = null; text = ""; return close(s) }
+        override fun drop() { stream?.release(); stream = null; text = "" }
+    }
+    private val phrases = Phrases(scribe, ::hears, onPartial, onPhrase, pauseAfter, mine)
 
     /** Une phrase est en cours. */
-    val busy: Boolean get() = stream != null
+    val busy: Boolean get() = phrases.busy
 
     /** Ce qui est compris pour l'instant de la phrase en cours. */
-    var partial = ""
-        private set
+    val partial: String get() = phrases.partial
 
     /** Dit seulement si quelqu'un parle, sans transcrire. */
     fun hears(samples: FloatArray): Boolean {
@@ -71,53 +81,13 @@ class Transcriber(assets: AssetManager?, dir: String = "models", private val onP
     }
 
     /** [samples] : exactement [WINDOW] échantillons entre -1 et 1. */
-    fun accept(samples: FloatArray) {
-        val speaking = hears(samples)
-        val current = stream
-        if (current == null) {
-            before.addLast(samples)
-            if (before.size > PRE_ROLL) before.removeFirst()
-            if (!speaking) return
-            // On rejoue la dernière demi-seconde pour ne pas couper le début de « Jarvis ».
-            stream = recognizer.createStream("").also { s -> before.forEach { s.acceptWaveform(it, SAMPLE_RATE) } }
-            heard += before
-            before.clear()
-            length = 0
-            quiet = 0
-            pause = Pause.NORMAL_MS
-        } else {
-            current.acceptWaveform(samples, SAMPLE_RATE)
-            heard += samples
-        }
-        val active = stream ?: return
-        decode(active)
-        length += samples.size
-        quiet = if (speaking) 0 else quiet + samples.size
-        val text = recognizer.getResult(active).text.trim()
-        if (text != partial && text.isNotEmpty()) { partial = text; pause = Pause.after(text); onPartial(text) }
-        if (quiet > 0 && SILENCE_MS + quiet * 1000 / SAMPLE_RATE >= pause || length > MAX_PHRASE) finish()
-    }
+    fun accept(samples: FloatArray) = phrases.accept(samples)
 
     /** Oublie ce qui est en cours, par exemple la propre voix de Jarvis. */
     fun reset() {
-        stream?.release()
-        stream = null
-        partial = ""
-        before.clear()
-        heard.clear()
+        phrases.reset()
         vad.reset()
         vad.clear()
-    }
-
-    private fun finish() {
-        val done = stream ?: return
-        val text = close(done)
-        stream = null
-        partial = ""
-        val audio = FloatArray(heard.sumOf { it.size })
-        heard.fold(0) { at, part -> part.copyInto(audio, at); at + part.size }
-        heard.clear()
-        if (text.isNotEmpty()) onPhrase(text, audio)
     }
 
     /**
@@ -139,23 +109,15 @@ class Transcriber(assets: AssetManager?, dir: String = "models", private val onP
         return recognizer.getResult(s).text.trim().also { s.release() }
     }
 
-    private fun decode(s: OnlineStream) { while (recognizer.isReady(s)) recognizer.decode(s) }
+    private fun decode(s: OnlineStream): Int { var slices = 0; while (recognizer.isReady(s)) { recognizer.decode(s); slices++ }; return slices }
 
     fun release() {
-        stream?.release()
-        stream = null
+        scribe.drop()
         recognizer.release()
         vad.release()
     }
 
-    companion object {
-        const val WINDOW = 512
-        private const val PRE_ROLL = 20
-        private const val MAX_PHRASE = SAMPLE_RATE * 25
-
-        /** Silence après lequel la voix est jugée arrêtée ; la phrase, elle, attend [Pause]. */
-        private const val SILENCE_MS = 300
-    }
+    companion object { const val WINDOW = 512 }
 }
 
 /** Écoute le micro dans son propre fil d'exécution. */
@@ -163,11 +125,13 @@ class Ears(
     private val assets: AssetManager,
     private val onReady: () -> Unit,
     private val onPartial: (String) -> Unit,
-    private val onPhrase: (String, FloatArray) -> Unit,
+    /** La phrase telle qu'elle est comprise au bout du compte, le son, puis ce que la petite oreille avait d'abord écrit. */
+    private val onPhrase: (String, FloatArray, String) -> Unit,
     /** On vient de couper la parole à Jarvis. */
     private val onCut: (Echo.Cut) -> Unit,
-    /** Vrai si cette phrase vaut une deuxième écoute. */
+    /** Vrai si cette phrase est pour Jarvis : elle vaut une deuxième écoute, sauf si [sure] le dit. */
     private val matters: (String) -> Boolean,
+    private val sure: (String) -> Boolean,
     /** Sans l'écoute précise : choisit entre cette phrase et ses relectures, chacune décalée de quelques dixièmes de seconde. */
     private val clearest: (String, (Float) -> String) -> String,
     private val onError: (String) -> Unit,
@@ -222,8 +186,8 @@ class Ears(
     private fun phrase(text: String, audio: FloatArray, again: (Float) -> String) {
         val own = spoken
         if (own != null) { interrupt(text, own); return }
-        val better = if (matters(text) || WakeWord.perhaps(text)) fine?.transcribe(audio) else null
-        onPhrase(if (better != null) bestOf(text, better) else clearest(text, again), audio)
+        val better = if ((matters(text) || WakeWord.perhaps(text)) && !sure(text)) fine?.transcribe(audio) else null
+        onPhrase(if (better != null) bestOf(text, better) else clearest(text, again), audio, text)
     }
 
     /** Dès cet instant la phrase est pour Jarvis : la suite arrive normalement dans [onPhrase]. */
@@ -239,7 +203,10 @@ class Ears(
         var transcriber: Transcriber? = null
         var mic: Mic? = null
         try {
-            val listener = Transcriber(assets, onPartial = { if (!muted) partial(it) }, onPhrase = { text, audio -> if (!muted) phrase(text, audio) { shift -> transcriber?.again(audio, shift).orEmpty() } })
+            val listener = Transcriber(
+                assets, onPartial = { if (!muted) partial(it) }, onPhrase = { text, audio -> if (!muted) phrase(text, audio) { shift -> transcriber?.again(audio, shift).orEmpty() } },
+                mine = { !muted && spoken == null && matters(it) },
+            )
             transcriber = listener
             // Chaque réglage du micro a son propre niveau : la voix de Jarvis ne doit pas assourdir l'écoute qui suit.
             val gains = mapOf(true to Gain(), false to Gain())

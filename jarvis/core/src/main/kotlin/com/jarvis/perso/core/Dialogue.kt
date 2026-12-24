@@ -46,6 +46,8 @@ object Pause {
         "et", "puis", "ensuite", "apres", "a", "au", "aux", "de", "du", "des", "d", "l", "le", "la", "les", "un", "une", "mon", "ma", "mes", "ton", "ta", "tes", "son", "sa", "ses",
         "pour", "que", "qu", "qui", "sur", "dans", "avec", "euh", "heu", "hum", "en", "par", "dis", "dire", "est", "c", "j", "je", "tu", "si", "quand", "ou", "mais", "donc", "alors", "ce", "cette",
     )
+    /** Tout est dit, et rien ne peut suivre. */
+    const val NOW_MS = 400
     const val SHORT_MS = 550
     const val NORMAL_MS = 850
     const val LONG_MS = 1_500
@@ -55,8 +57,11 @@ object Pause {
         val words = normalize(request).split(' ').filter { it.isNotEmpty() }
         return when {
             words.isEmpty() -> NORMAL_MS // « Jarvis » tout seul : la demande suit souvent.
+            // Une de ses phrases est complète par définition.
+            Phrasebook.exact(request) != null -> if (Phrasebook.unfinished(request)) NORMAL_MS else NOW_MS
             // « Son » est aussi le volume : « monte le son » est complet.
             words.last() in HANGING && !(words.last() == "son" && words.getOrNull(words.size - 2) in setOf("le", "du")) -> LONG_MS
+            Phrasebook.find(request) != null -> if (Phrasebook.unfinished(request)) NORMAL_MS else NOW_MS
             CommandParser.yesNo(request) != null && words.size <= 3 -> SHORT_MS
             CommandParser.plan(request).all { it.command != null && complete(it.command) } -> SHORT_MS
             else -> NORMAL_MS

@@ -15,9 +15,24 @@ object Hearing {
     fun clarity(text: String, called: Boolean = false, ai: Boolean = false): Double {
         val request = WakeWord.find(text) ?: if (called) text else return 0.0
         if (request.isBlank()) return 0.5
+        if (Phrasebook.find(request) != null) return CLEAR
         if (ai && CommandParser.looksLikeQuestion(request)) return CLEAR
         val steps = CommandParser.plan(request)
         return 1 + steps.count { it.command != null }.toDouble() / steps.size
+    }
+
+    /** Une réécoute n'apprendrait rien : c'est l'une des phrases de l'utilisateur, ou un ordre tout simple, sans nom ni nombre. */
+    fun sure(text: String, called: Boolean = false): Boolean {
+        val request = WakeWord.find(text) ?: if (called) text else return false
+        return Phrasebook.find(request) != null || CommandParser.plan(request).all { it.command != null && simple(it.command) }
+    }
+
+    private fun simple(command: Command) = when (command) {
+        is Command.Volume -> command.percent == null
+        is Command.Swipe -> command.at == null
+        is Command.Torch, is Command.MediaControl, is Command.Scroll, is Command.Gestures, Command.CameraOff, Command.Home, Command.Back, Command.Recents, Command.ReadNotifications, Command.QuickSettings,
+        Command.Screenshot, Command.Lock, Command.ReadScreen, Command.TakePhoto, Command.Time, Command.Date, Command.Battery, Command.Stop, Command.Help, Command.Greeting, Command.Recall, Command.ReadReminders -> true
+        else -> false
     }
 
     /** Relit une phrase, au plus [tries] fois, tant qu'elle n'est pas claire. [again] la relit avec un décalage. */

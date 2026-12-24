@@ -49,6 +49,8 @@ class AgentHands(
     /** Raconte à l'utilisateur ce qui se passe, étape par étape. */
     private val tell: (String) -> Unit = {},
     private val trail: Trail = Trail(),
+    /** Fait une routine que l'utilisateur vient de dire, et renvoie ce qu'elle répond. Null si ce n'en est pas une. */
+    private val routine: suspend (String) -> String? = { null },
 ) : Hands {
     private var seen: Screen? = null
 
@@ -231,6 +233,7 @@ class AgentHands(
 
     /** Un ordre en français, comme l'utilisateur en dit : « clique sur le troisième son de ma playlist Akimbo sur Spotify » évite bien des allers-retours. */
     private suspend fun command(text: String): ToolResult {
+        routine(text)?.let { trail.once = true; return ToolResult(it) }
         val steps = CommandParser.plan(text)
         if (steps.any { it.command == null }) return ToolResult("Ordre non reconnu, utilise les autres outils.", isError = true)
         val answers = mutableListOf<String>()

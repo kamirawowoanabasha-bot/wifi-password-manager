@@ -170,7 +170,7 @@ class PhoneActions(
 
     /** Leurs noms, gardés : aller les lire dans chaque application prend du temps. Une mise à jour, ou une autre langue, les fait relire. */
     private val labels = ConcurrentHashMap<String, String>()
-    private var installed: Pair<Long, List<App>>? = null
+    @Volatile private var installed: Pair<Long, List<App>>? = null
     private fun apps(): List<App> {
         installed?.let { (at, list) -> if (PhoneControlService.now() - at in 0..LISTED_MS) return list }
         return listApps().also { installed = PhoneControlService.now() to it }
@@ -185,8 +185,8 @@ class PhoneActions(
         }
     }
 
-    /** Lit d'avance le nom des applications : le premier « ouvre… » n'aura pas à attendre. */
-    fun warmUp() { runCatching { listApps() } }
+    /** Lit d'avance le nom des applications, et prépare la compréhension : la première demande n'aura pas à attendre. */
+    fun warmUp() { runCatching { apps(); CommandParser.plan("une phrase que personne ne dit") } }
 
     /** « Mon profil sur TikTok » : ce qu'on y veut, et l'application, si elle est installée. */
     private fun within(name: String): Pair<String, App>? {

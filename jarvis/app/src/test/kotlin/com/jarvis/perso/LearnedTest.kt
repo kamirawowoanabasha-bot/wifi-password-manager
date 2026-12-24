@@ -340,7 +340,8 @@ class LearnedTest {
         assertFalse("l'écran ne la regarde pas", "Messages, 2 nouveaux" in contexts.single())
     }
 
-    @Test fun `ce que fait la conversation en direct est appris aussi`() {
+    /** Google imité : il écrit [heard], appelle [tool], puis dit « Voilà. ». */
+    private fun live(heard: String, tool: String, args: JSONObject, block: (MockWebServer) -> Unit) {
         val server = MockWebServer().apply { start() }
         server.enqueue(MockResponse.Builder().webSocketUpgrade(object : WebSocketListener() {
             override fun onMessage(webSocket: WebSocket, text: String) {
@@ -348,8 +349,8 @@ class LearnedTest {
                 fun content(field: String, value: Any) = webSocket.send(JSONObject().put("serverContent", JSONObject().put(field, value)).toString())
                 if (message.has("setup")) webSocket.send("""{"setupComplete":{}}""")
                 if (message.optJSONObject("realtimeInput")?.optBoolean("audioStreamEnd") == true) {
-                    content("inputTranscription", JSONObject().put("text", "Ouvre la conversation de Karim sur Insta."))
-                    webSocket.send("""{"toolCall":{"functionCalls":[{"id":"c","name":"use_apps","args":{"task":"Ouvrir la conversation avec Karim sur Instagram"}}]}}""")
+                    content("inputTranscription", JSONObject().put("text", heard))
+                    webSocket.send("""{"toolCall":{"functionCalls":[{"id":"c","name":"$tool","args":$args}]}}""")
                 }
                 if (message.has("toolResponse")) { content("outputTranscription", JSONObject().put("text", "Voilà.")); content("turnComplete", true) }
             }
@@ -363,6 +364,25 @@ class LearnedTest {
         try {
             controller = Robolectric.buildService(JarvisService::class.java, Intent()).create()
             JarvisState.running.value = true; JarvisState.phase.value = Phase.WAITING
+            block(server)
+        } finally { JarvisService.micEnabled = false; JarvisService.newLink = realLink; server.close() }
+    }
+
+    @Test fun `une routine lancee par la conversation en direct se fait etape par etape`() {
+        Routines(app).add("en bien bien", "ouvre Instagram, mets-toi dans les messages, clique sur Karim et écris je suis en retard")
+        live("Hein, bien bien.", "phone_command", JSONObject().put("command", "en bien bien")) {
+            ai = { tap("Messages"); "C'est fait." }
+            controller.get().onPhrase("jarvi en gain bien", FloatArray(16_000))
+            repeat(1_500) { if (JarvisState.answer.value != "Voilà.") { phone.run(40); Thread.sleep(2) } }
+            assertEquals("Voilà.", JarvisState.answer.value)
+            assertEquals("Karim Benali", phone.page.name); assertEquals("je suis en retard", typed)
+            assertEquals("l'autre IA n'a fait que l'étape incomprise", listOf("mets-toi dans les messages"), asked)
+            assertEquals("et la petite oreille saura la reconnaître", setOf("en gain bien"), Routines(app).all.single().heard)
+        }
+    }
+
+    @Test fun `ce que fait la conversation en direct est appris aussi`() =
+        live("Ouvre la conversation de Karim sur Insta.", "use_apps", JSONObject().put("task", "Ouvrir la conversation avec Karim sur Instagram")) { server ->
             ai = { reach("Karim"); "Voilà ta conversation avec Karim." }
             controller.get().onPhrase("jarvis ouvre la conversation de karim sur insta", FloatArray(16_000))
             repeat(1_500) { if (JarvisState.answer.value != "Voilà.") { phone.run(40); Thread.sleep(2) } }
@@ -375,8 +395,7 @@ class LearnedTest {
             controller.get().onPhrase("jarvis ouvre la conversation de karim sur insta", FloatArray(16_000))
             phone.run(30_000) { phone.page.name == "Karim Benali" }
             assertEquals("Karim Benali", phone.page.name); assertEquals(1, asked.size); assertEquals(1, server.requestCount)
-        } finally { JarvisService.micEnabled = false; JarvisService.newLink = realLink; server.close() }
-    }
+        }
 
     @Test fun `la memoire survit au redemarrage, et les anciennes routines aussi`() {
         app.getSharedPreferences("notes", 0).edit().putString("routines", """[{"nom":"bonne nuit","ordres":"coupe le son"}]""").commit()

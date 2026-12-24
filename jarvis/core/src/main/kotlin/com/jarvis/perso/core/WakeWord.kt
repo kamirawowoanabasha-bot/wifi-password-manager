@@ -62,19 +62,20 @@ object WakeWord {
             lengths.firstOrNull { it <= 2 && matches(candidate(i, it), i, called = i > 0 && it == 1 && words[i - 1] in CALLS) }?.let { return rest(i, it) }
             if (i == 0 || i == 1 && words[0] in HEARD_CALLS) lengths.firstOrNull { sounds(candidate(i, it), rest(i, it), first = i == 0) }?.let { return rest(i, it) }
         }
+        Phrasebook.call(text)?.let { return it.name }
         if (learned.isEmpty()) return null
         return (1..minOf(3, words.size - 1)).firstOrNull { val name = words.take(it).joinToString(" "); name in learned && ordered(name, rest(0, it)) }?.let { rest(0, it) }
     }
 
     /** Un nom approximatif suffit s'il est tout ce qui est dit (« Gerdis ! »), ou si un ordre suit aussitôt (« Jarly, ouvre YouTube »). */
     private fun sounds(candidate: String, rest: String, first: Boolean): Boolean =
-        ' ' !in candidate && almost(candidate) && (rest.isEmpty() || CommandParser.looksLikeOrder(rest)) ||
+        ' ' !in candidate && almost(candidate) && (rest.isEmpty() || CommandParser.looksLikeOrder(rest) || Phrasebook.find(rest) != null) ||
             first && (candidate in SOUND_ALIKES || regex(NEARLY).matches(candidate) && candidate !in FALSE_FRIENDS) && ordered(candidate, rest)
 
     private fun ordered(name: String, rest: String) = !(regex("^(?:j (?:ai|avais)|on|tu|il|elle)\\b").containsMatchIn(name) && regex(PARTICIPLE).matches(rest.lowercase().substringBefore(' '))) && firm(rest)
 
     /** Un ordre sans ambiguïté : « lance la partie sans moi » n'ouvre aucune application. */
-    private fun firm(text: String): Boolean = when (val command = CommandParser.plan(text).first().command) {
+    private fun firm(text: String): Boolean = Phrasebook.find(text) != null || when (val command = CommandParser.plan(text).first().command) {
         // « Regarde-moi faire », « c'est pas ça » et « le troisième son » se disent aussi à quelqu'un d'autre.
         null, is Command.Show, is Command.AskAi, Command.Keep -> false
         is Command.Pick -> CommandParser.startsWithVerb(text)

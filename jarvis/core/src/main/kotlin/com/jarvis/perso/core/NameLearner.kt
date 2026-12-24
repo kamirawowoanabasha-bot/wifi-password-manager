@@ -5,7 +5,7 @@ package com.jarvis.perso.core
  * Un nom retenu ne compte que suivi d'un ordre clair : voir [WakeWord.learned].
  */
 class NameLearner {
-    private class Missed(val name: String, val orders: List<Command?>, val at: Long)
+    private class Missed(val name: String, val orders: List<Any?>, val at: Long)
 
     private var missed: Missed? = null
     private val once = mutableSetOf<String>()
@@ -39,8 +39,8 @@ class NameLearner {
         /** À lire pendant l'entraînement. Les débuts sont variés : le « s » de « Jarvis » se colle au mot qui suit. */
         val LESSON = listOf("Jarvis, quelle heure est-il ?", "Jarvis, ouvre YouTube", "Jarvis, monte le son", "Jarvis, vidéo suivante", "Jarvis, baisse la luminosité")
 
-        private fun meaning(order: String) = CommandParser.plan(order).map { it.command }
-        private fun kind(order: String) = meaning(order).first()?.let { it::class }
+        private fun meaning(order: String): List<Any?> = Phrasebook.find(order)?.let { listOf(it.name) } ?: CommandParser.plan(order).map { it.command }
+        private fun kind(order: String) = CommandParser.plan(order).first().command?.let { it::class }
 
         /** [asked] : la phrase à lire. [heard] : ce que l'oreille en a fait. */
         fun lesson(asked: String, heard: String): Heard {

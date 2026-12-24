@@ -2,9 +2,12 @@ package com.jarvis.perso
 
 import android.content.Context
 import androidx.core.content.edit
+import com.jarvis.perso.core.CommandParser
 import com.jarvis.perso.core.Facts
+import com.jarvis.perso.core.Phrasebook
 import com.jarvis.perso.core.Questions
 import com.jarvis.perso.core.Recipes
+import com.jarvis.perso.core.WakeWord
 import com.jarvis.perso.core.levenshtein
 import com.jarvis.perso.core.normalize
 import com.jarvis.perso.core.similarity
@@ -162,31 +165,75 @@ class Learned(context: Context) {
     }
 }
 
-/** « Quand je dis bonne nuit, coupe le son et éteins la lampe ». [shown] : ses gestes ont été montrés une fois, et non dictés. */
-data class Routine(val name: String, val orders: String, val shown: Boolean = false)
+/** Ce que la petite oreille a écrit d'une demande. [call] : c'est la phrase entière, car elle n'y a pas reconnu « Jarvis ». */
+class Draft(val text: String, val call: Boolean = false)
+
+/**
+ * « Quand je dis bonne nuit, coupe le son et éteins la lampe ». [shown] : ses gestes ont été montrés une fois, et non dictés.
+ * [heard], [calls] : ce que la petite oreille a déjà écrit à la place de [name], voir [Phrasebook.Entry].
+ */
+data class Routine(val name: String, val orders: String, val shown: Boolean = false, val heard: Set<String> = emptySet(), val calls: Set<String> = emptySet())
 
 class Routines(context: Context) {
     private val shelf = Shelf(context, "routines")
 
-    init { if (current.value == null) current.value = shelf.read().map { Routine(it.getString("nom"), it.getString("ordres"), it.optBoolean("montree")) } }
+    init { if (current.value == null) show(shelf.read().map { Routine(it.getString("nom"), it.getString("ordres"), it.optBoolean("montree"), it.texts("entendu"), it.texts("appels")) }) }
 
     val all: List<Routine> get() = current.value.orEmpty()
 
-    private fun save(routines: List<Routine>) { current.value = routines; shelf.write(routines.map { JSONObject().put("nom", it.name).put("ordres", it.orders).put("montree", it.shown) }) }
+    private fun JSONObject.texts(key: String): Set<String> = optJSONArray(key)?.let { list -> List(list.length()) { list.getString(it) }.toSet() }.orEmpty()
 
-    fun add(name: String, orders: String, shown: Boolean = false) = save(all.filterNot { normalize(it.name) == normalize(name) } + Routine(name.trim(), orders.trim(), shown))
-    fun remove(routine: Routine) = save(all - routine)
+    private fun save(routines: List<Routine>) {
+        show(routines)
+        shelf.write(routines.map { JSONObject().put("nom", it.name).put("ordres", it.orders).put("montree", it.shown).put("entendu", JSONArray(it.heard)).put("appels", JSONArray(it.calls)) })
+    }
 
-    /** La routine dont [text] est le nom, à une faute de transcription près. */
-    fun find(text: String): Routine? {
-        val said = normalize(text)
-        if (said.isEmpty()) return null
-        return all.firstOrNull { normalize(it.name) == said } ?: all.filter { it.name.length > 5 }.maxByOrNull { similarity(it.name, text) }?.takeIf { similarity(it.name, text) >= 0.85 }
+    private fun change(routine: Routine) = save(all.map { if (it.name == routine.name) routine else it })
+
+    /** Refaire une routine ne fait pas oublier comment la petite oreille écrit son nom. */
+    fun add(name: String, orders: String, shown: Boolean = false) {
+        val old = all.firstOrNull { normalize(it.name) == normalize(name) }
+        save(all.filterNot { it === old } + Routine(name.trim(), orders.trim(), shown, old?.heard.orEmpty(), old?.calls.orEmpty()))
+    }
+
+    fun remove(routine: Routine) = save(all.filterNot { it.name == routine.name })
+
+    /** La routine dont [text] est le nom, même mal écrit par la petite oreille. */
+    fun find(text: String): Routine? = named(Phrasebook.find(text))
+
+    /** Celle dont le nom y ressemble, sans certitude. */
+    fun near(text: String): Routine? = named(Phrasebook.near(text))
+
+    private fun named(entry: Phrasebook.Entry?) = entry?.let { found -> all.firstOrNull { it.name == found.name } }
+
+    /** Il a bien dit cette routine, et la petite oreille avait écrit [draft] : la prochaine fois, elle partira aussitôt. */
+    fun heard(routine: Routine, draft: Draft) {
+        val text = normalize(draft.text)
+        if (text.length < 4 || Phrasebook.find(text) != null || CommandParser.isOrder(text)) return
+        // Une phrase entière sans « Jarvis » doit être assez longue pour ne jamais être dite par hasard.
+        if (draft.call && text.count { it == ' ' } < 2 && !WakeWord.maybe(text)) return
+        if (!Phrasebook.plausible(if (draft.call) "jarvis ${routine.name}" else routine.name, text)) return
+        val now = all.firstOrNull { it.name == routine.name } ?: return
+        change(if (draft.call) now.copy(calls = (now.calls + text).toList().takeLast(MAX).toSet()) else now.copy(heard = (now.heard + text).toList().takeLast(MAX).toSet()))
+    }
+
+    /** [draft] voulait dire autre chose. */
+    fun unheard(draft: Draft) {
+        val text = normalize(draft.text)
+        all.filter { text in it.heard || text in it.calls }.forEach { change(it.copy(heard = it.heard - text, calls = it.calls - text)) }
     }
 
     companion object {
+        /** Autant de façons d'écrire chaque nom. */
+        private const val MAX = 12
         private val current = MutableStateFlow<List<Routine>?>(null)
         val flow: StateFlow<List<Routine>?> get() = current
-        internal fun reload() { current.value = null }
+
+        private fun show(routines: List<Routine>) {
+            current.value = routines
+            Phrasebook.entries = routines.map { Phrasebook.Entry(it.name, it.heard, it.calls) }
+        }
+
+        internal fun reload() { current.value = null; Phrasebook.entries = emptyList() }
     }
 }
