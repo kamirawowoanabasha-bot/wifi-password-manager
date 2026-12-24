@@ -1,0 +1,183 @@
+package com.jarvis.perso
+
+import android.Manifest
+import android.app.Application
+import android.content.Intent
+import android.media.AudioManager
+import android.net.ConnectivityManager
+import android.os.Looper
+import androidx.test.core.app.ApplicationProvider
+import com.jarvis.perso.JarvisState.Phase
+import com.jarvis.perso.core.Echo
+import kotlinx.coroutines.CompletableDeferred
+import mockwebserver3.MockResponse
+import mockwebserver3.MockWebServer
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import org.json.JSONObject
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.android.controller.ServiceController
+import java.time.Duration
+import java.util.concurrent.CopyOnWriteArrayList
+
+/** Ce qui se passe quand on parle à Jarvis : quand il écoute, à qui il passe la demande, et quand il se tait. */
+@RunWith(RobolectricTestRunner::class)
+class TalkTest {
+    private val app = ApplicationProvider.getApplicationContext<Application>()
+    private val settings = Settings(app)
+    private val asked = CopyOnWriteArrayList<String>()
+    private lateinit var controller: ServiceController<JarvisService>
+    private val jarvis get() = controller.get()
+    private val realGemini = JarvisService.newGemini
+    private val realLink = JarvisService.newLink
+    private var reply: suspend (String) -> String = { "Réponse de l'IA." }
+
+    @Before fun start() {
+        shadowOf(app).grantPermissions(Manifest.permission.RECORD_AUDIO)
+        JarvisService.micEnabled = false
+        JarvisService.newGemini = { object : Ai { override suspend fun ask(request: String, context: String, image: ByteArray?, hands: Hands, audio: ByteArray?): String { asked += request; return reply(request) } } }
+        settings.apiKey = null
+        Chat.open(app); Chat.clear()
+        controller = Robolectric.buildService(JarvisService::class.java, Intent()).create().startCommand(0, 1)
+        JarvisState.phase.value = Phase.WAITING // Sans micro, le chargement ne se termine pas.
+        MainActivity.front.value = true
+        settle()
+    }
+
+    @After fun stop() {
+        controller.destroy()
+        JarvisService.newGemini = realGemini; JarvisService.newLink = realLink
+        MainActivity.front.value = false
+        Routines(app).apply { all.forEach(::remove) }; Memory(app).clear(); Chat.clear()
+    }
+
+    /** Le coffre-fort d'Android n'existe pas ici : la clé est donnée déjà ouverte. */
+    private fun key(value: String) { Settings.known = "coffre" to value; app.getSharedPreferences("jarvis", 0).edit().putString("key", "coffre").commit() }
+    private fun settle(ms: Long = 0) = shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(ms))
+    private fun hear(text: String) { jarvis.onPartial(text); jarvis.onPhrase(text, FloatArray(1_600)); settle(9_000) }
+    private fun send(action: String, text: String? = null) { controller.withIntent(Intent().setAction(action).putExtra(JarvisService.EXTRA_TEXT, text)).startCommand(0, 2); settle() }
+    private val volume get() = app.getSystemService(AudioManager::class.java).getStreamVolume(AudioManager.STREAM_MUSIC)
+    private val loudest get() = app.getSystemService(AudioManager::class.java).getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+
+    @Test fun `on enchaine sans redire son nom, mais seulement un ordre clair`() {
+        jarvis.onPhrase("volume à fond", FloatArray(0)); settle(9_000)
+        assertFalse("sans son nom, rien ne bouge", volume == loudest)
+        jarvis.onPhrase("jarvis volume à fond", FloatArray(0)); settle(5_200)
+        assertEquals(loudest, volume)
+        assertTrue(JarvisState.followUp.value)
+        jarvis.onPhrase("il a dit que la réunion était annulée", FloatArray(0)); settle(100)
+        assertTrue("une conversation autour n'est pas pour lui", asked.isEmpty() && JarvisState.heard.value == "volume à fond")
+        jarvis.onPhrase("coupe le son", FloatArray(0)); settle(100)
+        assertEquals(0, volume)
+        settle(20_000)
+        assertFalse(JarvisState.followUp.value)
+        jarvis.onPhrase("volume à fond", FloatArray(0)); settle(100)
+        assertEquals("trop tard", 0, volume)
+    }
+
+    @Test fun `« Jarvis » tout seul attend la suite`() {
+        jarvis.onPhrase("jarvis", FloatArray(0)); settle(100)
+        assertEquals(Phase.LISTENING, JarvisState.phase.value)
+        settle(6_000)
+        jarvis.onPartial("volume"); settle(2_500); jarvis.onPartial("volume à"); settle(1_500)
+        assertEquals("il ne coupe pas quelqu'un qui parle encore", Phase.LISTENING, JarvisState.phase.value)
+        jarvis.onPhrase("volume à fond", FloatArray(0)); settle(100)
+        assertEquals(loudest, volume)
+        jarvis.onPhrase("jarvis", FloatArray(0)); settle(9_000)
+        assertEquals("personne n'a rien dit : il retourne guetter", Phase.WAITING, JarvisState.phase.value)
+    }
+
+    @Test fun `stop et Jarvis lui coupent la parole`() {
+        key("AIza-test")
+        val slow = CompletableDeferred<String>()
+        reply = { slow.await() }
+        jarvis.onPhrase("jarvis raconte et explique", FloatArray(0)); settle(100)
+        assertEquals(Phase.WORKING, JarvisState.phase.value)
+        jarvis.onCut(Echo.Cut.Hush); settle()
+        assertEquals(Phase.WAITING, JarvisState.phase.value)
+        slow.complete("trop tard"); settle(5_000)
+        assertFalse(JarvisState.answer.value == "trop tard")
+        jarvis.onCut(Echo.Cut.Called("")); settle()
+        assertEquals(Phase.LISTENING, JarvisState.phase.value)
+        jarvis.onPhrase("jarvis volume à fond", FloatArray(0)); settle(100)
+        assertEquals(loudest, volume)
+    }
+
+    @Test fun `memoire, routine et encore`() {
+        hear("jarvis retiens que ma voiture est au deuxième sous-sol")
+        assertEquals("C'est noté.", JarvisState.answer.value)
+        hear("jarvis que sais-tu de moi")
+        assertTrue(JarvisState.answer.value, "deuxième sous-sol" in JarvisState.answer.value)
+        hear("jarvis quand je dis bonne nuit volume à 0 et mets un minuteur de cinq minutes")
+        assertTrue(JarvisState.answer.value, JarvisState.answer.value.startsWith("D'accord. Quand tu diras « bonne nuit »"))
+        hear("jarvis volume à fond"); assertEquals(loudest, volume)
+        hear("jarvis bonne nuit"); assertEquals(0, volume)
+        hear("jarvis monte le son"); val once = volume
+        hear("jarvis encore"); assertTrue(volume > once)
+        hear("jarvis oublie ma voiture")
+        assertTrue(Memory(app).facts.isEmpty())
+    }
+
+    @Test fun `ecrire donne une reponse ecrite, et un bouton repond a une question`() {
+        Memory(app).apply { remember("Ma voiture est rouge"); remember("Ma voiture est garée loin") }
+        send(JarvisService.ACTION_TEXT, "oublie ma voiture"); settle(1_000)
+        assertTrue(JarvisState.question.value.orEmpty(), "J'oublie ces 2 choses" in JarvisState.question.value.orEmpty())
+        send(JarvisService.ACTION_YES); settle(1_000)
+        assertTrue(Memory(app).facts.isEmpty()); assertEquals(null, JarvisState.question.value)
+        assertEquals(listOf(Chat.Who.ME, Chat.Who.JARVIS, Chat.Who.JARVIS), Chat.lines.value.map { it.who })
+    }
+
+    /** Google répond de vive voix ; s'il refuse, l'ancienne façon prend le relais sans que la demande se perde. */
+    @Test fun `une question part en conversation, sinon a l'IA ordinaire`() {
+        val server = MockWebServer().apply { start() }
+        val setups = CopyOnWriteArrayList<JSONObject>()
+        fun google(answer: (WebSocket) -> Unit) = server.enqueue(MockResponse.Builder().webSocketUpgrade(object : WebSocketListener() {
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                val message = JSONObject(text)
+                if (message.has("setup")) { setups += message.getJSONObject("setup"); webSocket.send("""{"setupComplete":{}}""") }
+                if (message.optJSONObject("realtimeInput")?.optBoolean("audioStreamEnd") == true) answer(webSocket)
+            }
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) { webSocket.close(1000, null) }
+        }).build())
+        fun until(what: String, stepMs: Long = 20, condition: () -> Boolean) { repeat(400) { if (condition()) return; settle(stepMs); Thread.sleep(5) }; throw AssertionError("Jamais arrivé : $what (${JarvisState.phase.value}, ${JarvisState.answer.value})") }
+
+        key("AIza-test")
+        Memory(app).remember("Je suis allergique aux arachides"); Routines(app).add("bonne nuit", "volume à 0")
+        JarvisService.newLink = { key -> LiveLink(key, server.url("/").toString()) }
+        shadowOf(app.getSystemService(ConnectivityManager::class.java)).setDefaultNetworkActive(true)
+        controller.destroy()
+        JarvisService.micEnabled = true
+        try {
+            // Le micro n'existe pas ici : on appelle l'oreille à la main.
+            controller = Robolectric.buildService(JarvisService::class.java, Intent()).create()
+            JarvisState.running.value = true; JarvisState.phase.value = Phase.WAITING
+
+            google { ws ->
+                ws.send("""{"serverContent":{"inputTranscription":{"text":"Quel temps fait-il à Lyon ?"}}}""")
+                ws.send("""{"serverContent":{"outputTranscription":{"text":"Grand soleil."}}}"""); ws.send("""{"serverContent":{"turnComplete":true}}""")
+            }
+            jarvis.onPhrase("jarvis kel temps fait il a lyon", FloatArray(16_000))
+            until("la réponse parlée") { JarvisState.answer.value == "Grand soleil." }
+            assertTrue(JarvisState.live.value); assertTrue("l'IA ordinaire n'est pas dérangée", asked.isEmpty())
+            assertEquals("la transcription de Google remplace la nôtre", "Quel temps fait-il à Lyon ?", Chat.lines.value.first { it.who == Chat.Who.ME }.text)
+            val instruction = setups.single().getJSONObject("systemInstruction").toString()
+            assertTrue(instruction, "allergique aux arachides" in instruction && "bonne nuit" in instruction)
+            until("la fin après un silence", stepMs = 60) { !JarvisState.live.value && JarvisState.phase.value == Phase.WAITING }
+
+            google { ws -> ws.close(1011, "You exceeded your current quota, per day") }
+            jarvis.onPhrase("jarvis raconte moi une histoire", FloatArray(16_000))
+            until("l'autre IA prend la suite") { JarvisState.answer.value == "Réponse de l'IA." }
+            assertEquals(listOf("raconte moi une histoire"), asked.toList())
+            assertTrue(JarvisState.liveProblem.value.orEmpty(), "épuisée" in JarvisState.liveProblem.value.orEmpty())
+        } finally { JarvisService.micEnabled = false; JarvisState.liveProblem.value = null; server.close() }
+    }
+}

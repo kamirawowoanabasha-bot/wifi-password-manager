@@ -2,22 +2,15 @@ package com.jarvis.perso
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
-import android.annotation.SuppressLint
 import android.graphics.Bitmap
-import android.graphics.Color
 import android.graphics.Path
-import android.graphics.PixelFormat
 import android.graphics.Rect
-import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.view.Display
-import android.view.Gravity
-import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction
 import android.view.accessibility.AccessibilityWindowInfo
-import android.widget.TextView
 import com.jarvis.perso.core.Direction
 import com.jarvis.perso.core.NameMatcher
 import com.jarvis.perso.core.normalize
@@ -38,7 +31,7 @@ class Screen(val packageName: String?, val elements: List<Element>) {
 
 /** Les « mains » de Jarvis : lit l'écran, touche, écrit et fait défiler, grâce au service d'accessibilité d'Android. */
 class PhoneControlService : AccessibilityService() {
-    private var bubble: TextView? = null
+    private val overlay = Overlay(this)
 
     override fun onServiceConnected() {
         instance = this
@@ -52,7 +45,7 @@ class PhoneControlService : AccessibilityService() {
     override fun onInterrupt() = Unit
 
     override fun onDestroy() {
-        hideBubble()
+        overlay.release()
         if (instance === this) instance = null
         JarvisState.controlEnabled.value = false
         super.onDestroy()
@@ -190,6 +183,30 @@ class PhoneControlService : AccessibilityService() {
         return dispatchGesture(GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(path, 0, 220)).build(), null, null)
     }
 
+    /** Résume l'écran en un nombre : il change dès que quelque chose bouge. */
+    fun signature(): Int = screen().let { screen ->
+        val area = Rect()
+        screen.elements.fold(screen.packageName.hashCode()) { sum, element -> element.node.getBoundsInScreen(area); sum * 31 + element.label.hashCode() * 7 + area.hashCode() }
+    }
+
+    /**
+     * Attend que l'écran ait fini de bouger, au lieu de patienter à l'aveugle : deux lectures identiques de suite.
+     * [before] : l'écran d'avant l'action, pour lui laisser le temps de réagir. [app] : l'application qui doit s'ouvrir.
+     */
+    suspend fun settled(before: Int? = null, app: String? = null, capMs: Long = 2_200) {
+        val start = System.nanoTime()
+        fun elapsed() = (System.nanoTime() - start) / 1_000_000
+        var last = signature()
+        while (elapsed() < capMs) {
+            delay(STEP_MS)
+            val next = signature()
+            val time = elapsed()
+            val reacted = if (before == null) time >= CALM_MS else next != before || time >= SLOW_MS
+            if (next == last && reacted && (app == null || time >= SLOW_MS && screen().packageName == app)) return
+            last = next
+        }
+    }
+
     /** Attend qu'un élément apparaisse, par exemple le bouton « Envoyer » d'une conversation qui s'ouvre. */
     suspend fun waitFor(timeoutMs: Long, match: (Screen, Element) -> Boolean): Element? {
         val end = System.currentTimeMillis() + timeoutMs
@@ -201,7 +218,10 @@ class PhoneControlService : AccessibilityService() {
         return null
     }
 
-    suspend fun screenshot(): Bitmap? = suspendCancellableCoroutine { continuation ->
+    /** Image de l'écran, sans la bulle ni la lueur de Jarvis. */
+    suspend fun screenshot(): Bitmap? = overlay.aside { capture() }
+
+    private suspend fun capture(): Bitmap? = suspendCancellableCoroutine { continuation ->
         takeScreenshot(Display.DEFAULT_DISPLAY, mainExecutor, object : TakeScreenshotCallback {
             override fun onSuccess(result: ScreenshotResult) {
                 val bitmap = result.hardwareBuffer.use { Bitmap.wrapHardwareBuffer(it, result.colorSpace)?.copy(Bitmap.Config.ARGB_8888, false) }
@@ -211,42 +231,18 @@ class PhoneControlService : AccessibilityService() {
         })
     }
 
-    // --- Bulle affichée au-dessus des applications ---
+    // --- Affichage au-dessus des applications ---
 
-    @SuppressLint("ClickableViewAccessibility")
-    fun showBubble(text: String, onTap: () -> Unit) {
-        val density = resources.displayMetrics.density
-        val view = bubble ?: TextView(this).apply {
-            setTextColor(Color.WHITE)
-            textSize = 15f
-            maxLines = 4
-            maxWidth = (320 * density).toInt()
-            val pad = (14 * density).toInt()
-            setPadding(pad + pad / 2, pad, pad + pad / 2, pad)
-            background = GradientDrawable().apply {
-                setColor(Color.parseColor("#F20B1D2B"))
-                setStroke((1.5f * density).toInt(), Color.parseColor("#5CE1FF"))
-                cornerRadius = 26 * density
-            }
-            val params = WindowManager.LayoutParams(
-                WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT,
-                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
-                PixelFormat.TRANSLUCENT,
-            ).apply { gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL; y = (48 * density).toInt() }
-            runCatching { getSystemService(WindowManager::class.java).addView(this, params) }.onSuccess { bubble = this }
-        }
-        view.setOnClickListener { onTap() }
-        view.text = text
-    }
-
-    fun hideBubble() {
-        bubble?.let { runCatching { getSystemService(WindowManager::class.java).removeView(it) } }
-        bubble = null
-    }
+    /** Ce que Jarvis entend ou fait. Un appui dessus arrête tout. */
+    fun showBubble(text: String, onTap: () -> Unit) = overlay.show(text, onTap)
+    fun hideBubble() = overlay.hide()
+    fun glow(on: Boolean) = overlay.glow(on)
 
     companion object {
         private const val MAX_ELEMENTS = 160
+        private const val STEP_MS = 140L
+        private const val CALM_MS = 400L
+        private const val SLOW_MS = 700L
         @Volatile var instance: PhoneControlService? = null
             private set
 

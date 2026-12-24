@@ -88,6 +88,22 @@ class SafetyTest {
         assertTrue(run("type_text", "text" to "abc", "id" to 0).isError)
     }
 
+    private fun steps(vararg steps: Pair<String, String>) = run("do_steps", "steps" to org.json.JSONArray(steps.map { (action, value) -> JSONObject().put("action", action).put("value", value) }))
+
+    @Test fun `plusieurs gestes d'un coup, avec les memes garde-fous`() {
+        val send = node("com.whatsapp", id = "com.whatsapp:id/send", clickable = true).apply { contentDescription = "Envoyer" }
+        show("com.whatsapp", node("com.whatsapp", "Karim", clickable = true), node("com.whatsapp", "J'arrive", editable = true), send)
+        val refused = steps("tap" to "Karim", "tap" to "Envoyer", "tap" to "Karim")
+        assertTrue(refused.text, refused.isError)
+        assertEquals("il s'arrête au refus", listOf("Karim"), clicks.filter { it == "Karim" }); assertFalse(clicked("com.whatsapp:id/send"))
+        val lost = steps("tap" to "Karim", "tap" to "Paramètres")
+        assertTrue(lost.text, lost.isError && "Fait : tap Karim." in lost.text && "« Paramètres » n'est pas à l'écran" in lost.text && "bouton « Karim »" in lost.text)
+        show("com.example", node("com.example", "Supprimer la photo", clickable = true), node("com.example", "Supprimer la photo", clickable = true))
+        assertTrue("deux boutons pareils : il ne choisit pas au hasard", "Plusieurs éléments" in steps("tap" to "Supprimer la photo").text)
+        show("fr.boursorama.android", node("fr.boursorama.android", "Virement", clickable = true))
+        assertTrue(steps("tap" to "Virement").isError); assertFalse(clicked("Virement"))
+    }
+
     @Test fun `un appel decide par l'IA demande toujours l'accord`() {
         assertTrue(run("phone_command", "command" to "appelle Maman").isError)
         assertEquals("J'appelle Maman ?", questions.single())

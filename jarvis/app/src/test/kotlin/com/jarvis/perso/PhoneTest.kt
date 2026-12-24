@@ -6,7 +6,6 @@ import android.content.Intent
 import android.media.AudioManager
 import android.os.Looper
 import android.provider.AlarmClock
-import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import com.jarvis.perso.core.Command
 import kotlinx.coroutines.runBlocking
@@ -29,8 +28,11 @@ class PhoneTest {
 
     private fun run(command: Command) = runBlocking { actions.run(command) }
 
+    /** Comme si l'application était à l'écran : Android la laisse alors en ouvrir d'autres. */
+    private fun inFront(block: () -> Unit) { MainActivity.front.value = true; try { block() } finally { MainActivity.front.value = false } }
+
     @Test fun `regle un reveil et le volume`() {
-        ActivityScenario.launch(MainActivity::class.java).use {
+        inFront {
             shadowOf(app).clearNextStartedActivities()
             assertEquals("Réveil demandé pour 7 heures 30.", run(Command.Alarm(7, 30)))
             val alarm = shadowOf(app).nextStartedActivity
@@ -76,7 +78,7 @@ class PhoneTest {
         var yes = false
         val asked = mutableListOf<String>()
         val phone = PhoneActions(app) { asked += it; yes }
-        ActivityScenario.launch(MainActivity::class.java).use {
+        inFront {
             fun opens(name: String): String? { shadowOf(app).clearNextStartedActivities(); runBlocking { phone.run(Command.OpenApp(name)) }; return shadowOf(app).nextStartedActivity?.`package` ?: shadowOf(app).nextStartedActivity?.component?.packageName }
             assertEquals("J'ouvre Discord.", runBlocking { phone.run(Command.OpenApp("discore swron")) })
             assertEquals("J'ouvre Outlook.", runBlocking { phone.run(Command.OpenApp("hotmail")) })
@@ -111,7 +113,7 @@ class PhoneTest {
 
     @Test fun `plusieurs ordres sont faits l'un apres l'autre`() {
         val audio = app.getSystemService(AudioManager::class.java)
-        ActivityScenario.launch(MainActivity::class.java).use {
+        inFront {
             shadowOf(app).clearNextStartedActivities()
             assertEquals("Minuteur lancé pour 5 minutes.", service("mets le volume à fond et mets un minuteur de cinq minutes"))
             assertEquals(audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC), audio.getStreamVolume(AudioManager.STREAM_MUSIC))
@@ -120,7 +122,7 @@ class PhoneTest {
     }
 
     @Test fun `sans IA, fait ce qu'il comprend et dit ce qui manque`() {
-        ActivityScenario.launch(MainActivity::class.java).use {
+        inFront {
             val said = service("ouvre machin truc bidule chose chouette et mets un minuteur de cinq minutes")
             assertTrue(said, said.contains("Minuteur lancé") && said.contains("Je n'ai pas compris"))
         }

@@ -53,7 +53,7 @@ class GeminiTest {
         assertEquals("Discord est ouvert.", answer)
         assertEquals(listOf("""tap {"id":3}"""), used)
         assertEquals("cle-google", key)
-        assertEquals("gemini-flash-lite-latest:generateContent", paths[0])
+        assertEquals("${Gemini.MODELS[0]}:generateContent", paths[0])
 
         val asked = bodies[0].getJSONArray("contents").getJSONObject(0).getJSONArray("parts")
         assertEquals("audio/wav", asked.getJSONObject(0).getJSONObject("inlineData").getString("mimeType"))
@@ -71,21 +71,21 @@ class GeminiTest {
     @Test fun `quota du jour epuise en pleine tache, un autre modele continue sans refaire`() {
         val gemini = gemini(reply(tap), quota("GenerateRequestsPerDayPerProjectPerModel-FreeTier"), reply("""{"text":"Fini."}"""), reply("""{"text":"Encore."}"""))
         assertEquals("Fini.", runBlocking { gemini.ask("x", "", hands = hands) })
-        assertEquals("gemini-flash-latest:generateContent", paths[2])
+        assertEquals("${Gemini.MODELS[1]}:generateContent", paths[2])
         val restart = bodies[2].getJSONArray("contents")
         assertEquals(1, restart.length())
         assertTrue(restart.toString().contains("à ne pas refaire") && restart.toString().contains("tap"))
         runBlocking { gemini.ask("y", "", hands = hands) }
-        assertEquals("le modèle épuisé n'est pas rappelé le même jour", "gemini-flash-latest:generateContent", paths[3])
+        assertEquals("le modèle épuisé n'est pas rappelé le même jour", "${Gemini.MODELS[1]}:generateContent", paths[3])
     }
 
     @Test fun `plus aucun quota, Jarvis se debrouille sans l'IA jusqu'au lendemain`() {
         val spent = quota("GenerateRequestsPerDayPerProjectPerModel-FreeTier")
-        val gemini = gemini(spent, spent, spent, reply("""{"text":"De retour."}"""))
+        val gemini = gemini(spent, spent, spent, spent, reply("""{"text":"De retour."}"""))
         fun ask() = runBlocking { FreeFallback().answer({ gemini.ask("x", "", hands = hands) }, { "Voici." }) }
         assertTrue(ask().startsWith("Voici. J'ai utilisé toutes les demandes gratuites"))
-        assertEquals(3, paths.size)
-        ask(); assertEquals("aucun appel inutile", 3, paths.size)
+        assertEquals(4, paths.size)
+        ask(); assertEquals("aucun appel inutile", 4, paths.size)
         time = Instant.parse("2026-12-24T08:01:00Z").toEpochMilli() // Minuit passé en Californie.
         assertEquals("De retour.", ask())
     }
@@ -93,7 +93,7 @@ class GeminiTest {
     @Test fun `trop de demandes par minute, passe au modele suivant`() {
         val gemini = gemini(quota("GenerateRequestsPerMinutePerProjectPerModel-FreeTier", """,{"retryDelay":"21s"}"""), reply("""{"text":"Oui."}"""))
         assertEquals("Oui.", runBlocking { gemini.ask("x", "", hands = hands) })
-        assertEquals(listOf("gemini-flash-lite-latest:generateContent", "gemini-flash-latest:generateContent"), paths)
+        assertEquals(Gemini.MODELS.take(2).map { "$it:generateContent" }, paths)
     }
 
     @Test fun `explique les erreurs simplement`() {

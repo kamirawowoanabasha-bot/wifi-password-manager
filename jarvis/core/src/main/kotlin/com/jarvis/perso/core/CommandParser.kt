@@ -31,6 +31,8 @@ object CommandParser {
     /** Verbes assez clairs pour commencer un nouvel ordre sans « et » ni pause : « ouvre Discord scrolle ». */
     private val BARE = VERBS - setOf("dis", "fais", "tape", "ajoute", "supprime", "regarde", "trouve", "passe", "passes", "passez", "montes", "joues", "coupes")
     private val LINKS = setOf("et", "puis", "ensuite", "apres")
+    /** Ordres sans verbe : « volume à fond ». */
+    private val NOUNS = setOf("volume", "son", "minuteur", "minuterie", "timer", "reveil", "alarme", "capture", "screenshot", "pause", "accueil", "musique", "chanson", "video")
     private const val PAUSE = "(?:pau[a-z]*|peaux?|pots?|poux|pose|poste?)"
     private const val SCROLL_END = "(?: (?:la page|l ecran|le fil|un peu|un coup|vers le bas|en bas|plus bas|dedans|dessus))*"
 
@@ -61,8 +63,9 @@ object CommandParser {
         message(s, ::group)?.let { return it }
         rx("(?:ecris|ecrit|tape|saisis|saisi) (?!un |une |le |a )(.+)")?.let { return Command.TypeText(group(it, 1)) }
 
-        rx("(?:apprends que |retiens que )?quand je dis (.+?) (?:tu (?:dois |vas )?(?:ouvres?|ouvrir|lances?|lancer)|ca veut dire|c est|je veux dire|ouvre|lance|je parle de) (?:l application |l appli |l app )?(.+)")
-            ?.let { return Command.Teach(group(it, 1).trim(',', ' '), group(it, 2)) }
+        routine(s, ::group)?.let { return it }
+        memory(s, ::group)?.let { return it }
+        reminder(s, u, start)?.let { return it }
 
         simple(s)?.let { return it }
         quantities(Numbers.toDigits(s))?.let { return it }
@@ -89,6 +92,8 @@ object CommandParser {
         val clean = text.replace(HEARD_WHATSAPP, "WhatsApp à").trim()
         val words = Regex("[\\p{L}\\p{M}\\p{N}]+").findAll(clean).map { Word(normalize(it.value), it.range.first, it.range.last + 1) }.toList()
         if (words.isEmpty()) return listOf(Step(clean, null))
+        // « Quand je dis… » se comprend en entier ou pas du tout : la suite n'est pas à faire maintenant.
+        if (Regex(TEACHING).containsMatchIn(words.joinToString(" ") { it.norm }.replace(POLITE, ""))) return listOf(step(clean))
         val cuts = cuts(clean, words)
         val best = arrayOfNulls<List<Step>>(words.size)
 
@@ -98,13 +103,13 @@ object CommandParser {
             fun segment(end: Int) = step(clean.substring(words[start].from, words[end - 1].to))
 
             val whole = segment(words.size)
-            // Le texte d'un message peut contenir « et ouvre… » : il va toujours jusqu'au bout.
-            val message = whole.command is Command.SendMessage
-            if (message || after.none { it.kind == Kind.ORDER } || whole.command is Command.TypeText || whole.command is Command.Teach) candidates += listOf(whole)
+            // Le texte d'un message peut contenir « et ouvre… » : il va toujours jusqu'au bout. De même pour une routine ou une chose à retenir.
+            val message = takesTheRest(whole.command)
+            if (message || after.none { it.kind == Kind.ORDER } || whole.command is Command.TypeText) candidates += listOf(whole)
             if (!message) for (cut in after) {
                 val head = segment(cut.end)
                 val sendsText = head.command is Command.TypeText
-                if (head.command !is Command.SendMessage) {
+                if (!takesTheRest(head.command) || head.command is Command.Remind && cut.kind == Kind.ORDER) {
                     val tail = from(cut.next)
                     val follows = tail.first().command
                     val allowed = when {
@@ -156,6 +161,9 @@ object CommandParser {
     }
 
     fun isOrder(text: String): Boolean = plan(text).first().command != null
+
+    private fun takesTheRest(command: Command?) = command is Command.SendMessage || command is Command.Routine || command is Command.Teach || command is Command.Remember ||
+        command is Command.Remind && command.at != null
 
     private fun takesAnyText(command: Command?) = command is Command.WebSearch || command is Command.PlayOn || command is Command.Navigate || command is Command.Call || command is Command.Click
 
@@ -217,10 +225,70 @@ object CommandParser {
         return null
     }
 
-    private fun has(s: String, pattern: String) = Regex("^(?:$pattern)$").containsMatchIn(s)
+    private const val TEACHING = "^(?:apprends que |retiens que )?(?:quand|lorsque|si|des que) je (?:te )?dis "
+
+    /** « Quand je dis la zique, ouvre Spotify » apprend un mot ; avec d'autres ordres, c'est une routine. */
+    private fun routine(s: String, group: (MatchResult, Int) -> String): Command? {
+        val start = TEACHING
+        val taught = Regex("$start(.+?) (?:tu (?:dois |vas )?(?:ouvres?|ouvrir|lances?|lancer)|ca veut dire|c est|je veux dire|ouvre|lance|je parle de) (?:l application |l appli |l app )?(.+)$").find(s)
+        // Le premier mot qui ressemble à un ordre commence la liste : « quand je dis bonne nuit, coupe le son » ou « … bonne nuit, volume à zéro ».
+        val words = Regex(start).find(s)?.let { s.substring(it.value.length).split(' ') } ?: return null
+        fun understood(from: Int) = plan(words.drop(from).joinToString(" ")).all { it.command != null }
+        val first = (1 until words.size).firstOrNull { words[it] in VERBS || words[it] in INFINITIVES || words[it] in NOUNS && understood(it) }
+        // « … bonne nuit lampe éteinte et coupe le son » : la liste a commencé plus tôt, par un ordre que Jarvis ne comprend pas.
+        if (first != null && words[first - 1] in LINKS) return null
+        if (first != null) {
+            val split = Regex("$start((?:\\S+ ){${first - 1}}\\S+) (.+)$").find(s)!!
+            val name = group(split, 1).trim(',', ':', ' ').replace(Regex(" (?:tu|tu dois|tu vas|alors|il faut que tu|je veux que tu)$", RegexOption.IGNORE_CASE), "").trim(',', ':', ' ')
+            val orders = group(split, 2)
+            if (Regex("^(?:fais|dis|reponds) (?:quoi|comment)\\b").containsMatchIn(normalize(orders))) return null // Une question, pas une consigne.
+            val steps = plan(orders)
+            if (name.isNotBlank() && (steps.size > 1 || steps.single().command !is Command.OpenApp)) return Command.Routine(name, orders)
+        }
+        return taught?.let { Command.Teach(group(it, 1).trim(',', ' '), group(it, 2)) }
+    }
+
+    private fun memory(s: String, group: (MatchResult, Int) -> String): Command? {
+        if (has(s, "(?:qu est ce que|que) tu (?:sais|as retenu|te rappelles)(?: (?:sur|de) (?:moi|ma vie))?|que sais tu (?:sur|de) moi|(?:(?:dis |rappelle )?moi )?(?:tout )?ce que tu (?:sais|as retenu)(?: (?:sur|de) moi)?|de quoi tu te (?:souviens|rappelles)|qu est ce que je t ai (?:dit|demande) de retenir")) return Command.Recall
+        if (has(s, "oublie (?:absolument )?tout(?: ce que (?:tu sais|tu as retenu|je t ai dit)(?: (?:sur|de) moi)?)?|efface (?:ta |toute ta )memoire")) return Command.Forget(null)
+        Regex("^oublie (?!ca$|cela$|laisse|c est)(?:ce que (?:je t ai dit|tu sais) (?:sur|de|a propos de) |que |qu |l info(?:rmation)? (?:sur|que) )?(.+)$").find(s)?.let { return Command.Forget(group(it, 1)) }
+        Regex("^(?:retiens|retient|memorise|souviens toi|souvient toi|rappelle toi|n oublie (?:pas|jamais)|note bien)(?: bien)? (?:que |qu |ceci |ca )?(?!de |d )(.+)$").find(s)?.let { return Command.Remember(group(it, 1)) }
+        Regex("^note que (.+)$").find(s)?.let { return Command.Remember(group(it, 1)) }
+        return null
+    }
+
+    /** « Rappelle-moi dans dix minutes de sortir le plat », dans un ordre ou dans l'autre. */
+    private fun reminder(s: String, u: Utterance, offset: Int): Command? {
+        if (has(s, "(?:lis|dis|donne|montre|affiche)?(?: moi)? ?(?:quels sont |j ai quoi comme |c est quoi )?(?:mes |les )rappels|j ai (?:des |quels |quoi comme )?rappels?")) return Command.ReadReminders
+        if (has(s, "(?:annule|supprime|efface|enleve|oublie)(?: moi)? (?:tous )?(?:mes |les |le |mon |ce )(?:derniers? )?rappels?")) return Command.CancelReminders
+        val ask = "(?:rappelle moi|rappel moi|rappelles moi|(?:fais|fait) moi penser|previens moi|(?:mets|met|cree|ajoute)(?: moi)? (?:un|1) rappel)"
+        if (!Regex("^$ask\\b").containsMatchIn(s)) return null
+        val digits = Numbers.toDigits(s)
+        val unit = "(?:secondes?|minutes?|heures?|h|min)"
+        val delay = "dans (?:(?:une |1 )?demi heure|(?:un |1 |3 )?quarts? d heure|\\d+ $unit(?: (?:et )?(?:\\d+(?: $unit)?|demie?|quart))?)"
+        val hour = "(?:(?:ce soir|cet apres midi|ce midi|(?:apres )?demain(?: matin| soir| midi| apres midi)?) )?(?:a|vers) (?:\\d{1,2} ?(?:heures?|h)(?: (?:et )?(?:\\d{1,2}|demie?|quart)| moins (?:le quart|\\d+))?|midi|minuit)(?: (?:du soir|du matin|ce soir|(?:apres )?demain(?: matin| soir)?))?"
+        val time = "($delay|$hour)"
+        val link = "(?:de |d |que |qu |a |pour )"
+        val found = Regex("^$ask $time(?: $link?(.+))?$").find(digits)?.let { it.groupValues[1] to it.groupValues[2] }
+            ?: Regex("^$ask $link?(.+?) $time$").find(digits)?.let { it.groupValues[2] to it.groupValues[1] }
+        val (at, what) = found ?: ((null as String?) to (Regex("^$ask (?:de |d |d avoir a )(.+)$").find(digits)?.groupValues?.get(1) ?: return null))
+        // On reprend les mots d'origine, avec leurs accents, quand les chiffres n'y ont rien changé.
+        val label = s.indexOf(what).takeIf { it >= 0 && what.isNotBlank() }?.let { u.originalOf(it + offset until it + offset + what.length) } ?: what
+        val moment = when {
+            at == null -> null
+            at.startsWith("dans ") -> Moment.In(duration(at) ?: return null)
+            else -> clock(at)?.let { Moment.At(it.hour, it.minute, if ("apres demain" in at) 2 else if ("demain" in at) 1 else 0, sure = Regex("matin|soir|midi").containsMatchIn(at)) } ?: return null
+        }
+        return Command.Remind(label.trim(',', ':', ' '), moment)
+    }
+
+    /** Compilées une seule fois : la phrase est relue à chaque mot entendu. */
+    private val rules = java.util.concurrent.ConcurrentHashMap<String, Regex>()
+    private fun has(s: String, pattern: String) = rules.getOrPut(pattern) { Regex("^(?:$pattern)$") }.containsMatchIn(s)
 
     private fun simple(s: String): Command? = when {
-        has(s, "stop|arrete|arrete toi|arrete tout|annule|laisse tomber|tais toi|silence|chut|c est bon arrete") -> Command.Stop
+        has(s, "stop|arrete|arrete toi|arrete tout|annule|laisse tomber|oublie(?: ca)?|tais toi|silence|chut|c est bon arrete") -> Command.Stop
+        has(s, "encore(?: une fois| un peu| plus)?|refais(?: le| la| ca)?|recommence|la meme chose") -> Command.Again
         has(s, "arrete (?:de m ecouter|d ecouter|l ecoute)|dors|va dormir|mets toi en veille|desactive toi|eteins toi|au revoir|bonne nuit") -> Command.Sleep
         has(s, "aide|aide moi|que (?:sais|peux) tu faire|qu est ce que tu (?:sais|peux) faire|tu (?:sais|peux) faire quoi") -> Command.Help
         has(s, "bonjour|salut|coucou|bonsoir|ca va|comment ca va|tu es la|t es la|merci") -> Command.Greeting
@@ -298,8 +366,10 @@ object CommandParser {
         val half = when {
             Regex("heures? et demie?").containsMatchIn(s) -> 1800
             Regex("minutes? et demie?").containsMatchIn(s) -> 30
+            Regex("heures? et quart").containsMatchIn(s) -> 900
             Regex("(?:une |1 )?demi heure").containsMatchIn(s) -> return 1800
-            Regex("(?:quart d heure)").containsMatchIn(s) -> return 900
+            Regex("(?:3|trois) quarts? d heure").containsMatchIn(s) -> return 2700
+            Regex("quarts? d heure").containsMatchIn(s) -> return 900
             else -> 0
         }
         return (hours * 3600 + minutes * 60 + seconds + half).takeIf { it > 0 }
@@ -315,7 +385,7 @@ object CommandParser {
             Regex("\\bminuit\\b").containsMatchIn(s) -> { hour = 0; minute = Regex("minuit (\\d+)").find(s)?.groupValues?.get(1)?.toInt() ?: 0 }
             else -> return null
         }
-        if (Regex("(?:du soir|de l apres midi|cet apres midi|ce soir)").containsMatchIn(s) && hour in 1..11) hour += 12
+        if (Regex("(?:du soir|l apres midi|cet apres midi|ce soir|demain soir|demain apres midi)").containsMatchIn(s) && hour in 1..11) hour += 12
         when {
             Regex("moins le quart|moins 1 quart").containsMatchIn(s) -> { hour = (hour + 23) % 24; minute = 45 }
             Regex("moins (\\d+)").containsMatchIn(s) -> {

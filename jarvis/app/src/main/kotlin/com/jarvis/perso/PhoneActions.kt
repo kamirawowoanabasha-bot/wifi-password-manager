@@ -36,7 +36,6 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.withTimeoutOrNull
 import android.provider.Settings as AndroidSettings
 
 /** Action impossible, avec l'explication à dire. [aiMayHelp] : l'IA peut tenter autrement. */
@@ -47,6 +46,7 @@ class PhoneActions(private val context: Context, private val confirm: suspend (S
     private data class Contact(val name: String, val number: String)
 
     private val settings = Settings(context)
+    private val reminders = Reminders(context)
 
     /** Application lancée par le dernier ordre. */
     private var opened: String? = null
@@ -78,6 +78,9 @@ class PhoneActions(private val context: Context, private val confirm: suspend (S
             is Command.SearchHere -> searchHere(command.query)
             is Command.Teach -> teach(command)
             is Command.TypeText -> done(control.type(command.text, append = true), "Je ne vois pas de champ où écrire. Touche d'abord la zone de texte.")
+            is Command.Remind -> remind(command)
+            Command.ReadReminders -> reminders.all.let { list -> if (list.isEmpty()) "Tu n'as aucun rappel." else "Tu as ${list.size} rappel${if (list.size > 1) "s" else ""}. " + list.take(5).joinToString(" ") { "${it.what.ifEmpty { "Sans titre" }.replaceFirstChar(Char::uppercase)}, ${reminders.describe(it)}." } }
+            Command.CancelReminders -> cancelReminders()
             Command.Time -> LocalDateTime.now().let { "Il est ${it.hour} heure${if (it.hour > 1) "s" else ""}${if (it.minute == 0) "" else " ${it.minute}"}." }
             Command.Date -> "Nous sommes le ${LocalDateTime.now().format(DateTimeFormatter.ofPattern("EEEE d MMMM yyyy", Locale.FRANCE))}."
             Command.Battery -> battery()
@@ -94,8 +97,9 @@ class PhoneActions(private val context: Context, private val confirm: suspend (S
             Command.HangUp -> hangUp()
             Command.Greeting -> "Oui, je suis là. Qu'est-ce que je peux faire pour toi ?"
             Command.Help -> "Tu peux me dire par exemple : ouvre YouTube, appelle Maman, envoie un message WhatsApp à Karim, mets un réveil à sept heures, " +
-                "monte le volume, lis mes notifications, descends la page, ou plusieurs choses d'affilée : ouvre TikTok, scrolle trois fois et ouvre Snapchat. Je peux aussi cliquer sur un bouton. Et lève deux doigts pour me commander par gestes."
-            is Command.Gestures, Command.CameraOff, is Command.Look, Command.Stop, Command.Sleep -> error("Géré par JarvisService")
+                "rappelle-moi dans dix minutes de sortir le plat, monte le volume, lis mes notifications, ou plusieurs choses d'affilée : ouvre TikTok, scrolle trois fois et ouvre Snapchat. Tu peux aussi me dire : retiens que, puis ce que je dois savoir. Tout est dans l'application, page Aide."
+            is Command.Gestures, Command.CameraOff, is Command.Look, Command.Stop, Command.Sleep, Command.Again,
+            is Command.Remember, Command.Recall, is Command.Forget, is Command.Routine -> error("Géré par JarvisService")
         }
     }
 
@@ -163,19 +167,18 @@ class PhoneActions(private val context: Context, private val confirm: suspend (S
     suspend fun settle() {
         val expected = opened
         opened = null
-        if (expected == null) { delay(700); return }
         val control = PhoneControlService.instance ?: return delay(1_500)
-        withTimeoutOrNull(6_000) { while (control.screen().packageName != expected) delay(150) }
-        delay(1_200)
+        if (expected == null) control.settled() else control.settled(app = expected, capMs = 6_000)
     }
 
     /** Cherche dans l'application ouverte : bouton ou champ de recherche, texte, puis touche Entrée. */
     private suspend fun searchHere(query: String): String {
         val failure = "Je ne trouve pas la recherche dans cette application."
         val button = control.waitFor(3_000) { _, element -> SEARCH.containsMatchIn(normalize(element.label)) } ?: throw NotPossible(failure, aiMayHelp = true)
+        val before = control.signature()
         control.click(button)
-        delay(1_000)
-        if (control.focusedField() == null) control.waitFor(2_000) { _, element -> element.kind == "champ" }?.let { control.click(it); delay(600) }
+        control.settled(before)
+        if (control.focusedField() == null) control.waitFor(2_000) { _, element -> element.kind == "champ" }?.let { control.click(it); control.settled() }
         if (!control.type(query)) throw NotPossible(failure, aiMayHelp = true)
         delay(400)
         if (!control.pressEnter()) throw NotPossible("J'ai écrit $query, mais je n'arrive pas à lancer la recherche.", aiMayHelp = true)
@@ -331,6 +334,19 @@ class PhoneActions(private val context: Context, private val confirm: suspend (S
         return "Réveil demandé pour ${command.hour} heure${if (command.hour > 1) "s" else ""}${if (command.minute == 0) "" else " ${command.minute}"}."
     }
 
+    private fun remind(command: Command.Remind): String {
+        val at = command.at ?: throw NotPossible("À quel moment ? Dis par exemple : rappelle-moi dans dix minutes de ${command.what}.")
+        return "D'accord, je te le rappelle ${reminders.describe(reminders.add(command.what, at))}."
+    }
+
+    private suspend fun cancelReminders(): String {
+        val list = reminders.all
+        if (list.isEmpty()) return "Tu n'as aucun rappel."
+        if (list.size > 1 && !confirm("J'annule tes ${list.size} rappels ?")) return "D'accord, je les garde."
+        reminders.clear()
+        return if (list.size > 1) "Rappels annulés." else "Rappel annulé."
+    }
+
     private fun timer(seconds: Int): String {
         launchFirst(
             Intent(AlarmClock.ACTION_SET_TIMER).putExtra(AlarmClock.EXTRA_LENGTH, seconds.coerceIn(1, 86_400))
@@ -458,7 +474,7 @@ class PhoneActions(private val context: Context, private val confirm: suspend (S
 
         /** Téléphone verrouillé : rien qui montre ou envoie des informations personnelles. */
         fun allowedWhenLocked(command: Command): Boolean = when (command) {
-            is Command.Torch, is Command.Volume, is Command.MediaControl, is Command.Alarm, is Command.Timer,
+            is Command.Torch, is Command.Volume, is Command.MediaControl, is Command.Alarm, is Command.Timer, is Command.Remind,
             Command.Time, Command.Date, Command.Battery, Command.Help, Command.Greeting, Command.Stop, Command.Sleep,
             Command.AnswerCall, Command.HangUp, Command.Lock -> true
             else -> false

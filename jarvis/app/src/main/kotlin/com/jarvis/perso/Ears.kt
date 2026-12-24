@@ -1,13 +1,14 @@
 package com.jarvis.perso
 
-import android.annotation.SuppressLint
 import android.content.res.AssetManager
-import android.media.AudioFormat
-import android.media.AudioRecord
-import android.media.MediaRecorder
 import android.os.Process
+import android.os.SystemClock
 import android.util.Log
+import com.jarvis.perso.core.Echo
+import com.jarvis.perso.core.Gain
+import com.jarvis.perso.core.Pause
 import com.jarvis.perso.core.WakeWord
+import com.jarvis.perso.core.toFloats
 import com.k2fsa.sherpa.onnx.FeatureConfig
 import com.k2fsa.sherpa.onnx.OnlineModelConfig
 import com.k2fsa.sherpa.onnx.OnlineRecognizer
@@ -29,7 +30,7 @@ class Transcriber(assets: AssetManager?, dir: String = "models", private val onP
         assets,
         VadModelConfig(
             sileroVadModelConfig = SileroVadModelConfig(
-                model = "$dir/silero_vad.onnx", threshold = 0.45f, minSilenceDuration = 0.8f, minSpeechDuration = 0.15f,
+                model = "$dir/silero_vad.onnx", threshold = 0.45f, minSilenceDuration = SILENCE_MS / 1000f, minSpeechDuration = 0.15f,
                 windowSize = WINDOW, maxSpeechDuration = 20f,
             ),
             sampleRate = SAMPLE_RATE, numThreads = 1, provider = "cpu",
@@ -50,13 +51,28 @@ class Transcriber(assets: AssetManager?, dir: String = "models", private val onP
     private var stream: OnlineStream? = null
     private val heard = ArrayList<FloatArray>()
     private var length = 0
-    private var partial = ""
+
+    /** Échantillons de silence depuis la fin de la voix, et le silence à atteindre pour que la phrase soit finie. */
+    private var quiet = 0
+    private var pause = Pause.NORMAL_MS
+
+    /** Une phrase est en cours. */
+    val busy: Boolean get() = stream != null
+
+    /** Ce qui est compris pour l'instant de la phrase en cours. */
+    var partial = ""
+        private set
+
+    /** Dit seulement si quelqu'un parle, sans transcrire. */
+    fun hears(samples: FloatArray): Boolean {
+        vad.acceptWaveform(samples)
+        while (!vad.empty()) vad.pop()
+        return vad.isSpeechDetected()
+    }
 
     /** [samples] : exactement [WINDOW] échantillons entre -1 et 1. */
     fun accept(samples: FloatArray) {
-        vad.acceptWaveform(samples)
-        while (!vad.empty()) vad.pop()
-        val speaking = vad.isSpeechDetected()
+        val speaking = hears(samples)
         val current = stream
         if (current == null) {
             before.addLast(samples)
@@ -67,6 +83,8 @@ class Transcriber(assets: AssetManager?, dir: String = "models", private val onP
             heard += before
             before.clear()
             length = 0
+            quiet = 0
+            pause = Pause.NORMAL_MS
         } else {
             current.acceptWaveform(samples, SAMPLE_RATE)
             heard += samples
@@ -74,9 +92,10 @@ class Transcriber(assets: AssetManager?, dir: String = "models", private val onP
         val active = stream ?: return
         decode(active)
         length += samples.size
+        quiet = if (speaking) 0 else quiet + samples.size
         val text = recognizer.getResult(active).text.trim()
-        if (text != partial && text.isNotEmpty()) { partial = text; onPartial(text) }
-        if (!speaking || length > MAX_PHRASE) finish()
+        if (text != partial && text.isNotEmpty()) { partial = text; pause = Pause.after(text); onPartial(text) }
+        if (quiet > 0 && SILENCE_MS + quiet * 1000 / SAMPLE_RATE >= pause || length > MAX_PHRASE) finish()
     }
 
     /** Oublie ce qui est en cours, par exemple la propre voix de Jarvis. */
@@ -118,6 +137,9 @@ class Transcriber(assets: AssetManager?, dir: String = "models", private val onP
         const val WINDOW = 512
         private const val PRE_ROLL = 20
         private const val MAX_PHRASE = SAMPLE_RATE * 25
+
+        /** Silence après lequel la voix est jugée arrêtée ; la phrase, elle, attend [Pause]. */
+        private const val SILENCE_MS = 300
     }
 }
 
@@ -127,17 +149,40 @@ class Ears(
     private val onReady: () -> Unit,
     private val onPartial: (String) -> Unit,
     private val onPhrase: (String, FloatArray) -> Unit,
+    /** On vient de couper la parole à Jarvis. */
+    private val onCut: (Echo.Cut) -> Unit,
     /** Vrai si cette phrase vaut une deuxième écoute. */
     private val matters: (String) -> Boolean,
     private val onError: (String) -> Unit,
 ) {
     @Volatile private var running = false
-    @Volatile var muted = false
     @Volatile private var fine: FineEar? = null
+    @Volatile private var spoken: String? = null
+    @Volatile private var forget = false
     private var thread: Thread? = null
+
+    /** N'écoute plus rien. */
+    @Volatile var muted = false
+
+    /** Amplifie les voix faibles ou lointaines. */
+    @Volatile var far = true
+
+    /** Pendant une conversation en direct, reçoit le son du micro et dit si quelqu'un parle. La transcription locale se repose. */
+    @Volatile var live: ((ShortArray, Boolean) -> Unit)? = null
+
+    @Volatile private var noisyUntil = 0L
+
+    /** Le téléphone va faire du bruit pendant [ms] : l'oreille garde ses réglages. */
+    fun ignore(ms: Long) { noisyUntil = SystemClock.elapsedRealtime() + ms }
 
     /** Branche ou débranche l'écoute précise. */
     fun attach(ear: FineEar?) { val old = fine; fine = ear; old?.release() }
+
+    /** Jarvis commence à dire [text] : on ne guette plus que son nom ou « stop ». */
+    fun talking(text: String) { spoken = text }
+
+    /** Jarvis a fini de parler. */
+    fun silent() { if (spoken != null) { forget = true; spoken = null } }
 
     fun start() {
         if (running) return
@@ -150,75 +195,105 @@ class Ears(
         thread = null
     }
 
-    @SuppressLint("MissingPermission") // La permission est vérifiée avant de lancer le service.
+    private fun partial(text: String) {
+        val own = spoken
+        if (own != null) { interrupt(text, own); return }
+        if (matters(text)) fine?.prepare()
+        onPartial(text)
+    }
+
+    private fun phrase(text: String, audio: FloatArray) {
+        val own = spoken
+        if (own != null) { interrupt(text, own); return }
+        onPhrase(if (matters(text)) fine?.transcribe(audio)?.let { better -> bestOf(text, better) } ?: text else text, audio)
+    }
+
+    /** Dès cet instant la phrase est pour Jarvis : la suite arrive normalement dans [onPhrase]. */
+    private fun interrupt(text: String, own: String) {
+        val cut = Echo.cut(text, own) ?: return
+        spoken = null
+        called = cut is Echo.Cut.Called
+        onCut(cut)
+    }
+
     private fun loop() {
         Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
         var transcriber: Transcriber? = null
-        var record: AudioRecord? = null
+        var mic: Mic? = null
         try {
-            val listener = Transcriber(
-                assets,
-                onPartial = { if (!muted) { if (matters(it)) fine?.prepare(); onPartial(it) } },
-                onPhrase = { text, audio -> if (!muted) onPhrase(if (matters(text)) fine?.transcribe(audio)?.let { better -> bestOf(text, better) } ?: text else text, audio) },
-            )
+            val listener = Transcriber(assets, onPartial = { if (!muted) partial(it) }, onPhrase = { text, audio -> if (!muted) phrase(text, audio) })
             transcriber = listener
-            var ready = false
+            // Chaque réglage du micro a son propre niveau : la voix de Jarvis ne doit pas assourdir l'écoute qui suit.
+            val gains = mapOf(true to Gain(), false to Gain())
+            /** Les deux dernières secondes entendues pendant que Jarvis parle dans une conversation en direct. */
+            val recent = ArrayDeque<ShortArray>()
             val shorts = ShortArray(Transcriber.WINDOW)
-            var wasMuted = false
+            var ready = false
+            var idle = false
             var failures = 0
             while (running) {
-                val mic = record ?: open().also { record = it }
-                if (mic == null) {
+                val direct = live
+                // Quand on le coupe, la suite de la phrase arrive : changer de micro maintenant en avalerait un mot.
+                val echoless = spoken != null || direct != null || mic?.echoless == true && listener.busy
+                if (mic != null && mic.echoless != echoless) { mic.release(); mic = null }
+                val open = mic ?: Mic.open(echoless)?.also { mic = it }
+                if (open == null) {
                     if (++failures > 20) error("micro indisponible")
                     Thread.sleep(500)
                     continue
                 }
                 if (!ready) { ready = true; onReady() }
-                var read = 0
-                while (read < shorts.size && running) {
-                    val n = mic.read(shorts, read, shorts.size - read)
-                    if (n <= 0) break
-                    read += n
-                }
-                if (read < shorts.size) { // Le micro a été repris par une autre application : on le rouvre.
-                    mic.release()
-                    record = null
+                if (!open.read(shorts) { running }) { // Le micro a été repris par une autre application : on le rouvre.
+                    open.release()
+                    mic = null
                     Thread.sleep(300)
                     continue
                 }
                 failures = 0
                 fine?.rest()
-                if (muted) { wasMuted = true; continue }
-                if (wasMuted) { wasMuted = false; listener.reset() }
-                listener.accept(FloatArray(shorts.size) { shorts[it] / 32768f })
+                val gain = gains.getValue(open.echoless)
+                val samples = gain.apply(shorts, learn = SystemClock.elapsedRealtime() > noisyUntil).let { if (far) it else shorts.toFloats() }
+                if (direct != null && spoken == null) {
+                    // On l'a appelé pendant qu'il parlait : ces premiers mots comptent. Sinon, seulement l'instant qui suit sa voix.
+                    recent.takeLast(if (called) RECENT else JUST_AFTER).forEach { direct(it, called) }
+                    recent.clear()
+                    called = false
+                    idle = true
+                    direct(shorts.copyOf(), listener.hears(samples))
+                    JarvisState.hear(gain.level)
+                    continue
+                }
+                if (direct != null) { recent.addLast(shorts.copyOf()); if (recent.size > RECENT) recent.removeFirst() }
+                if (muted) { idle = true; continue }
+                if (idle) { idle = false; listener.reset() }
+                if (forget) {
+                    forget = false
+                    // Quelqu'un a commencé à répondre sans attendre la fin : on garde ses premiers mots.
+                    val answering = listener.partial.isNotEmpty() && !Echo.repeats(listener.partial, last)
+                    if (!answering) listener.reset()
+                }
+                spoken?.let { last = it }
+                JarvisState.hear(gain.level)
+                listener.accept(samples)
             }
         } catch (e: Throwable) {
             Log.e("Jarvis", "Écoute interrompue", e)
             if (running) onError(e.message ?: e.javaClass.simpleName)
         } finally {
             running = false
-            record?.release()
+            mic?.release()
             transcriber?.release()
             attach(null)
         }
     }
 
-    @SuppressLint("MissingPermission")
-    private fun open(): AudioRecord? {
-        val min = AudioRecord.getMinBufferSize(SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
-        val record = AudioRecord(
-            MediaRecorder.AudioSource.VOICE_RECOGNITION, SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO,
-            AudioFormat.ENCODING_PCM_16BIT, maxOf(min, SAMPLE_RATE * 2 * BUFFER_S),
-        )
-        if (record.state != AudioRecord.STATE_INITIALIZED) { record.release(); return null }
-        record.startRecording()
-        if (record.recordingState != AudioRecord.RECORDSTATE_RECORDING) { record.release(); return null }
-        return record
-    }
+    /** La dernière chose dite par Jarvis, et s'il vient d'être appelé pendant qu'il la disait. Uniquement dans la boucle. */
+    private var last = ""
+    private var called = false
 
     private companion object {
-        /** Assez pour ne rien perdre pendant la deuxième écoute. */
-        const val BUFFER_S = 6
+        const val RECENT = 60
+        const val JUST_AFTER = 8
     }
 }
 

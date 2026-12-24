@@ -20,6 +20,21 @@ object JarvisState {
 
     /** Ce que la caméra voit en ce moment, pour vérifier un geste dans l'application. */
     val seen = MutableStateFlow("")
+
+    /** Volume de la voix que l'on entend, la sienne ou celle de l'utilisateur, entre 0 et 1. */
+    val level = MutableStateFlow(0f)
+    fun hear(value: Float) { if (phase.value != Phase.SPEAKING) level.value = value }
+
+    /** Vrai pendant une conversation en direct. */
+    val live = MutableStateFlow(false)
+    /** Pourquoi la dernière conversation en direct n'a pas pu s'ouvrir. */
+    val liveProblem = MutableStateFlow<String?>(null)
+    /** Vrai juste après une réponse : on peut enchaîner sans redire « Jarvis ». */
+    val followUp = MutableStateFlow(false)
+    /** Ce que Jarvis est en train de faire dans les applications. */
+    val doing = MutableStateFlow("")
+    /** Question à laquelle il attend « oui » ou « non ». */
+    val question = MutableStateFlow<String?>(null)
     val heard = MutableStateFlow("")
     val answer = MutableStateFlow("")
 }
@@ -41,6 +56,9 @@ object Notifications {
         val stop = PendingIntent.getService(
             context, 2, Intent(context, JarvisService::class.java).setAction(JarvisService.ACTION_STOP), PendingIntent.FLAG_IMMUTABLE,
         )
+        val talk = PendingIntent.getService(
+            context, 4, Intent(context, JarvisService::class.java).setAction(JarvisService.ACTION_LISTEN), PendingIntent.FLAG_IMMUTABLE,
+        )
         return Notification.Builder(context, CHANNEL)
             .setSmallIcon(R.drawable.ic_status)
             .setContentTitle(
@@ -52,7 +70,8 @@ object Notifications {
             )
             .setContentText("Dis « Jarvis » suivi de ta demande")
             .setContentIntent(open(context, false))
-            .addAction(Notification.Action.Builder(null, "Arrêter Jarvis", stop).build())
+            .addAction(Notification.Action.Builder(null, "Parler", talk).build())
+            .addAction(Notification.Action.Builder(null, "Éteindre", stop).build())
             .setOngoing(true)
             .build()
     }

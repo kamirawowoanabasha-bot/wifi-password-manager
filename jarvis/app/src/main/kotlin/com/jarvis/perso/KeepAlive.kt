@@ -29,7 +29,7 @@ object KeepAlive {
     /** À dire quand une action a besoin d'un accès qui n'est pas là. */
     fun controlProblem(context: Context): String =
         if (controlChecked(context)) "Android n'a pas encore rebranché l'accès Accessibilité. Réessaie dans quelques secondes."
-        else "Il me manque l'accès Accessibilité pour agir. Ouvre l'application Jarvis, étape 2."
+        else "Il me manque l'accès Accessibilité pour agir. Ouvre l'application Jarvis, elle te guide."
 
     fun batteryAllowed(context: Context): Boolean =
         context.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(context.packageName)

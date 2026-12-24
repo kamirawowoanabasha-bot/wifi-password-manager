@@ -12,6 +12,7 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.test.core.app.ApplicationProvider
 import org.junit.Assert.assertEquals
@@ -43,7 +44,8 @@ class KeepAliveTest {
     }
 
     @Test fun `distingue coche, decoche et rebranchement`() {
-        assertTrue("étape 2" in KeepAlive.controlProblem(app))
+        assertTrue("elle te guide" in KeepAlive.controlProblem(app))
+        listOf("Continuer", "Passer").forEach { rule.onNodeWithText(it).performClick(); rule.waitForIdle() }
         check("com.autre/.Service:com.jarvis.perso/.PhoneControlService")
         assertTrue("forme courte du nom", KeepAlive.controlChecked(app))
         assertTrue("quelques secondes" in KeepAlive.controlProblem(app))
@@ -55,8 +57,6 @@ class KeepAliveTest {
         rule.mainClock.advanceTimeBy(1_500)
         rule.onNode(hasText("Android a décoché cet accès", substring = true)).performScrollTo()
         shot("4-decoche")
-        rule.onNodeWithText("Rester allumé").performScrollTo()
-        shot("5-rester-allume")
     }
 
     @Test fun `la batterie autorisee valide l'etape`() {

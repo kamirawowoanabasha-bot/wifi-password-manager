@@ -150,8 +150,8 @@ class Gemini(
         JSONObject().put("inlineData", JSONObject().put("mimeType", type).put("data", Base64.encodeToString(data, Base64.NO_WRAP)))
 
     companion object {
-        /** Le plus léger d'abord : c'est celui qui a le plus gros quota gratuit. Ces noms suivent toujours la dernière version. */
-        val MODELS = listOf("gemini-flash-lite-latest", "gemini-flash-latest", "gemini-4-hydrogen")
+        /** Le modèle que Google conseille en gratuit d'abord ; quand son quota est fini, les autres prennent la suite. */
+        val MODELS = listOf("gemini-helium", "gemini-flash-latest", "gemini-flash-lite-latest", "gemini-4-hydrogen")
         private const val MAX_STEPS = 30
         private const val PATIENCE_MS = 35_000L
         private const val DAY_MS = 86_400_000L

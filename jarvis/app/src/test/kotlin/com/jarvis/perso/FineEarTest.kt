@@ -49,24 +49,24 @@ class FineEarTest {
         )
         val sums = mapOf("encoder.onnx" to "5e126aa3b8b917ff25eafb8be91c44bb3e9ffd70ea4bb533395fc9ff0fab686d", "tokens.txt" to sum("a b".toByteArray()))
         val dir = Files.createTempDirectory("oreille").toFile()
-        FineEarStore.unpack(archive.inputStream(), dir, sums)
+        PackStore.unpack(archive.inputStream(), dir, sums)
         assertEquals(setOf("encoder.onnx", "tokens.txt"), dir.list()!!.toSet())
-        assertThrows(IllegalStateException::class.java) { FineEarStore.unpack(archive.inputStream(), dir, sums + ("tokens.txt" to sum("autre".toByteArray()))) }
-        assertThrows(IllegalStateException::class.java) { FineEarStore.unpack(archive.inputStream(), dir, sums + ("joiner.onnx" to "x")) }
+        assertThrows(IllegalStateException::class.java) { PackStore.unpack(archive.inputStream(), dir, sums + ("tokens.txt" to sum("autre".toByteArray()))) }
+        assertThrows(IllegalStateException::class.java) { PackStore.unpack(archive.inputStream(), dir, sums + ("joiner.onnx" to "x")) }
     }
 
     @Test fun `le telechargement attend le Wi-Fi et se laisse annuler`() {
-        val store = FineEarStore(app)
+        val store = PackStore(app, Pack.EAR)
         store.remove()
-        store.refresh(); assertEquals(FineEarStore.Status.Absent, FineEarStore.current.value)
+        store.refresh(); assertEquals(PackStore.Status.Absent, Pack.EAR.status.value)
         // L'espace libre simulé peut être nul : on inscrit alors le téléchargement comme le ferait l'application.
         store.download()
-        if (FineEarStore.current.value is FineEarStore.Status.Failed) { assertTrue((FineEarStore.current.value as FineEarStore.Status.Failed).message.contains("1,5 Go")); return }
+        if (Pack.EAR.status.value is PackStore.Status.Failed) { assertTrue((Pack.EAR.status.value as PackStore.Status.Failed).message.contains("1,5 Go")); return }
         val downloads = shadowOf(app.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager)
         assertEquals(1, downloads.requestCount)
-        assertEquals(FineEarStore.URL, shadowOf(downloads.getRequest(downloads.lastId())).uri.toString())
+        assertEquals(Pack.EAR.url, shadowOf(downloads.getRequest(downloads.lastId())).uri.toString())
         store.remove()
-        assertEquals(FineEarStore.Status.Absent, FineEarStore.current.value)
+        assertEquals(PackStore.Status.Absent, Pack.EAR.status.value)
         assertEquals(0, downloads.requestCount)
     }
 
