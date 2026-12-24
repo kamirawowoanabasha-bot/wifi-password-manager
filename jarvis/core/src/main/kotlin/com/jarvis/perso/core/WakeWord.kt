@@ -41,16 +41,16 @@ object WakeWord {
         return words.indices.any { i ->
             (1..3).any { length ->
                 val word = words.subList(i, minOf(words.size, i + length)).joinToString("")
-                val sound = word.replace(Regex("^(?:ch|g|dj|h|c)"), "j").take(6)
+                val sound = word.replace(regex("^(?:ch|g|dj|h|c)"), "j").take(6)
                 sound.startsWith("jar") || sound.length >= 4 && levenshtein(sound, "jarvi") <= (if (sound.startsWith("j") && 'v' in sound) 3 else 2)
             }
         }
     }
 
     private fun sound(candidate: String) = candidate.replace(" ", "")
-        .replace(Regex("^[hz]"), "j").replace(Regex("^g(?=[aeiy])"), "j").replace(Regex("^ch"), "j")
+        .replace(regex("^[hz]"), "j").replace(regex("^g(?=[aeiy])"), "j").replace(regex("^ch"), "j")
         .replace("y", "i").replace("rr", "r").replace("ff", "f")
-        .replace(Regex("(?<=[iv])(e|s|t|x|es|ce|sse|ts)$"), "")
+        .replace(regex("(?<=[iv])(e|s|t|x|es|ce|sse|ts)$"), "")
         .replace("rev", "rv").replace("rov", "rv")
 
     private fun almost(candidate: String): Boolean {

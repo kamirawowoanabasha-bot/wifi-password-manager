@@ -29,7 +29,7 @@ object Echo {
         return words.indices.any { i -> (1..2).any { n -> i + n <= words.size && close(words.subList(i, i + n).joinToString("")) } }
     }
 
-    private fun close(word: String) = word.length >= 4 && levenshtein(word.take(6).replace(Regex("^(?:g|dj|ch|z|h)"), "j"), "jarvi") <= 2
+    private fun close(word: String) = word.length >= 4 && levenshtein(word.take(6).replace(regex("^(?:g|dj|ch|z|h)"), "j"), "jarvi") <= 2
 
     /** Pendant quelques secondes après avoir parlé, une phrase qui répète la sienne n'est que son écho. */
     fun repeats(heard: String, spoken: String): Boolean {
@@ -87,7 +87,7 @@ object Speech {
     fun readable(text: String): String {
         var t = text.replace(PHONE) { it.value.replace(" ", "").chunked(2).joinToString(", ") }
         for ((from, to) in SYMBOLS) t = t.replace(from, to)
-        return t.replace(Regex("(?m)^\\s*[-–—]\\s+"), "").replace(SILENT, " ").replace(Regex(":\\s*\\n+"), ": ").replace(Regex("[«»“”]"), " ").replace(Regex("\\s*\\n+\\s*"), ". ").replace(Regex("(?:\\s*\\.){2,}(?!\\.)"), ".").replace(Regex("\\s+"), " ").replace(Regex(" ([,.])"), "$1").trim()
+        return t.replace(regex("(?m)^\\s*[-–—]\\s+"), "").replace(SILENT, " ").replace(regex(":\\s*\\n+"), ": ").replace(regex("[«»“”]"), " ").replace(regex("\\s*\\n+\\s*"), ". ").replace(regex("(?:\\s*\\.){2,}(?!\\.)"), ".").replace(regex("\\s+"), " ").replace(regex(" ([,.])"), "$1").trim()
     }
 
     /** Coupe en morceaux d'au plus [max] lettres, le premier court pour commencer à parler tout de suite. */
@@ -99,8 +99,8 @@ object Speech {
             if (rest.length <= limit) { out += rest; break }
             val window = rest.take(limit)
             // La fin d'une phrase, sinon une virgule, sinon un espace.
-            val cut = Regex("[.!?…](?=\\s)").findAll(window).lastOrNull()?.range?.last?.plus(1)
-                ?: Regex("[,;:](?=\\s)").findAll(window).lastOrNull { it.range.first > 15 }?.range?.last?.plus(1)
+            val cut = regex("[.!?…](?=\\s)").findAll(window).lastOrNull()?.range?.last?.plus(1)
+                ?: regex("[,;:](?=\\s)").findAll(window).lastOrNull { it.range.first > 15 }?.range?.last?.plus(1)
                 ?: rest.indexOfAny(charArrayOf('.', '!', '?', ',', ';', ':'), limit - 1).takeIf { it in 0 until max }?.plus(1)
                 ?: rest.take(max).lastIndexOf(' ').takeIf { it > 0 } ?: minOf(max, rest.length)
             out += rest.take(cut).trim()

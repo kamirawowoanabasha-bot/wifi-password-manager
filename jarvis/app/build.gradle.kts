@@ -38,7 +38,10 @@ kotlin { jvmToolchain(21); compilerOptions { jvmTarget.set(org.jetbrains.kotlin.
 dependencies {
     implementation(project(":core"))
     implementation(files("libs/sherpa-onnx-2.0.4.aar"))
-    implementation("com.google.mediapipe:tasks-vision:1.5.0")
+    implementation("com.google.mediapipe:tasks-vision:1.5.0") {
+        // Sert à recevoir des modèles par le Play Store : inutile ici, et cela se lançait à chaque ouverture de l'application.
+        exclude("com.google.android.play", "ai-delivery")
+    }
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
     implementation("com.squareup.okhttp3:okhttp:5.5.1")
     implementation("androidx.core:core-ktx:1.19.1")

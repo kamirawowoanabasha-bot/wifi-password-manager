@@ -51,7 +51,7 @@ object CommandParser {
             val r = m.groups[name]?.range ?: return ""
             return u.originalOf(r.first + start..r.last + start)
         }
-        fun rx(pattern: String) = Regex("^(?:$pattern)$").find(s)
+        fun rx(pattern: String) = rule(pattern).find(s)
 
         // « lancer de la musique », « ouvrit YouTube » : on repart du verbe tel que les règles l'attendent.
         val first = s.substringBefore(' ')
@@ -90,10 +90,10 @@ object CommandParser {
      */
     fun plan(text: String): List<Step> {
         val clean = text.replace(HEARD_WHATSAPP, "WhatsApp à").trim()
-        val words = Regex("[\\p{L}\\p{M}\\p{N}]+").findAll(clean).map { Word(normalize(it.value), it.range.first, it.range.last + 1) }.toList()
+        val words = regex("[\\p{L}\\p{M}\\p{N}]+").findAll(clean).map { Word(normalize(it.value), it.range.first, it.range.last + 1) }.toList()
         if (words.isEmpty()) return listOf(Step(clean, null))
         // « Quand je dis… » se comprend en entier ou pas du tout : la suite n'est pas à faire maintenant.
-        if (Regex(TEACHING).containsMatchIn(words.joinToString(" ") { it.norm }.replace(POLITE, ""))) return listOf(step(clean))
+        if (regex(TEACHING).containsMatchIn(words.joinToString(" ") { it.norm }.replace(POLITE, ""))) return listOf(step(clean))
         val cuts = cuts(clean, words)
         val best = arrayOfNulls<List<Step>>(words.size)
 
@@ -138,7 +138,7 @@ object CommandParser {
         fun isVerb(i: Int) = words[i].norm in VERBS || infinitives && words[i].norm in INFINITIVES
         var i = maxOf(1, lead + 1)
         while (i < words.size) {
-            val pause = Regex("[,;.!?:…]").containsMatchIn(text.substring(words[i - 1].to, words[i].from))
+            val pause = regex("[,;.!?:…]").containsMatchIn(text.substring(words[i - 1].to, words[i].from))
             var next = i
             while (next < words.size && words[next].norm in LINKS) next++
             val linked = next > i
@@ -168,7 +168,7 @@ object CommandParser {
     private fun takesAnyText(command: Command?) = command is Command.WebSearch || command is Command.PlayOn || command is Command.Navigate || command is Command.Call || command is Command.Click
 
     private fun step(text: String): Step {
-        val again = Regex("^(.+?) (\\d+|plusieurs|quelques) fois$").find(Numbers.toDigits(normalize(text)))
+        val again = regex("^(.+?) (\\d+|plusieurs|quelques) fois$").find(Numbers.toDigits(normalize(text)))
         if (again != null) {
             val command = parse(again.groupValues[1])
             if (command is Command.Swipe || command is Command.Scroll || command is Command.MediaControl || command == Command.Back)
@@ -183,7 +183,7 @@ object CommandParser {
         for (step in steps) {
             val app = (result.lastOrNull()?.command as? Command.OpenApp)?.name?.let(::normalize)
             val query = (step.command as? Command.WebSearch)?.query
-            val music = if (step.command == null) Regex("^(?:mets|met|joue|lance|ecoute) (?:moi )?(?:la musique |la chanson |le son |du |de la )?(.+)$").find(normalize(step.text))?.groupValues?.get(1) else null
+            val music = if (step.command == null) regex("^(?:mets|met|joue|lance|ecoute) (?:moi )?(?:la musique |la chanson |le son |du |de la )?(.+)$").find(normalize(step.text))?.groupValues?.get(1) else null
             when {
                 app in SERVICES && (query ?: music) != null -> result[result.lastIndex] = Step(step.text, Command.PlayOn((query ?: music)!!, app!!))
                 app != null && app !in BROWSERS && query != null -> result += step.copy(command = Command.SearchHere(query))
@@ -203,7 +203,7 @@ object CommandParser {
     }
 
     private fun message(s: String, group: (MatchResult, Int) -> String): Command? {
-        val whatsapp = Regex("\\b(?:whatsapp|what s app|whats app|watsapp|wat sap|ouate sap)\\b").containsMatchIn(s)
+        val whatsapp = regex("\\b(?:whatsapp|what s app|whats app|watsapp|wat sap|ouate sap)\\b").containsMatchIn(s)
         val app = "(?:(?:whatsapp|what s app|whats app|watsapp|sms) )?"
         val via = "(?:(?:sur|par|de|en) (?:whatsapp|what s app|whats app|watsapp|sms|message) )?"
         val send = "(?:envoie|envoi|envoyer|envoies|ecris|ecrit|ecrire)(?: moi)?"
@@ -214,10 +214,10 @@ object CommandParser {
             "^$send $app$via(?:a|au) ((?:mon |ma )?[a-z0-9]+) $via(.+)$",
         )
         // « un message route up à Karim » : entre « message » et « à », ce ne peut être que WhatsApp, et Jarvis relit avant d'envoyer.
-        val odd = Regex("^$send (?:un |une )?message ((?!sms |a |au |pour |sur |par |de |vocal )[a-z0-9]+(?: (?!a |au |pour )[a-z0-9]+)?) (?:a|au) (.+?) (?:pour (?:lui )?dire (?:que |qu )?|disant (?:que |qu )?)(.+)$").find(s)
+        val odd = regex("^$send (?:un |une )?message ((?!sms |a |au |pour |sur |par |de |vocal )[a-z0-9]+(?: (?!a |au |pour )[a-z0-9]+)?) (?:a|au) (.+?) (?:pour (?:lui )?dire (?:que |qu )?|disant (?:que |qu )?)(.+)$").find(s)
         if (odd != null && !whatsapp) return Command.SendMessage(Channel.WHATSAPP, group(odd, 2).trim(',', ':', ' '), group(odd, 3).trim(',', ':', ' '))
         for (p in patterns) {
-            val m = Regex(p).find(s) ?: continue
+            val m = regex(p).find(s) ?: continue
             val contact = group(m, 1).trim(',', ':', ' ')
             if (normalize(contact) in setOf("moi", "lui", "elle", "eux")) return null
             return Command.SendMessage(if (whatsapp) Channel.WHATSAPP else Channel.SMS, contact, group(m, 2).trim(',', ':', ' '))
@@ -230,18 +230,18 @@ object CommandParser {
     /** « Quand je dis la zique, ouvre Spotify » apprend un mot ; avec d'autres ordres, c'est une routine. */
     private fun routine(s: String, group: (MatchResult, Int) -> String): Command? {
         val start = TEACHING
-        val taught = Regex("$start(.+?) (?:tu (?:dois |vas )?(?:ouvres?|ouvrir|lances?|lancer)|ca veut dire|c est|je veux dire|ouvre|lance|je parle de) (?:l application |l appli |l app )?(.+)$").find(s)
+        val taught = regex("$start(.+?) (?:tu (?:dois |vas )?(?:ouvres?|ouvrir|lances?|lancer)|ca veut dire|c est|je veux dire|ouvre|lance|je parle de) (?:l application |l appli |l app )?(.+)$").find(s)
         // Le premier mot qui ressemble à un ordre commence la liste : « quand je dis bonne nuit, coupe le son » ou « … bonne nuit, volume à zéro ».
-        val words = Regex(start).find(s)?.let { s.substring(it.value.length).split(' ') } ?: return null
+        val words = regex(start).find(s)?.let { s.substring(it.value.length).split(' ') } ?: return null
         fun understood(from: Int) = plan(words.drop(from).joinToString(" ")).all { it.command != null }
         val first = (1 until words.size).firstOrNull { words[it] in VERBS || words[it] in INFINITIVES || words[it] in NOUNS && understood(it) }
         // « … bonne nuit lampe éteinte et coupe le son » : la liste a commencé plus tôt, par un ordre que Jarvis ne comprend pas.
         if (first != null && words[first - 1] in LINKS) return null
         if (first != null) {
-            val split = Regex("$start((?:\\S+ ){${first - 1}}\\S+) (.+)$").find(s)!!
-            val name = group(split, 1).trim(',', ':', ' ').replace(Regex(" (?:tu|tu dois|tu vas|alors|il faut que tu|je veux que tu)$", RegexOption.IGNORE_CASE), "").trim(',', ':', ' ')
+            val split = regex("$start((?:\\S+ ){${first - 1}}\\S+) (.+)$").find(s)!!
+            val name = group(split, 1).trim(',', ':', ' ').replace(regex("(?i) (?:tu|tu dois|tu vas|alors|il faut que tu|je veux que tu)$"), "").trim(',', ':', ' ')
             val orders = group(split, 2)
-            if (Regex("^(?:fais|dis|reponds) (?:quoi|comment)\\b").containsMatchIn(normalize(orders))) return null // Une question, pas une consigne.
+            if (regex("^(?:fais|dis|reponds) (?:quoi|comment)\\b").containsMatchIn(normalize(orders))) return null // Une question, pas une consigne.
             val steps = plan(orders)
             if (name.isNotBlank() && (steps.size > 1 || steps.single().command !is Command.OpenApp)) return Command.Routine(name, orders)
         }
@@ -251,9 +251,9 @@ object CommandParser {
     private fun memory(s: String, group: (MatchResult, Int) -> String): Command? {
         if (has(s, "(?:qu est ce que|que) tu (?:sais|as retenu|te rappelles)(?: (?:sur|de) (?:moi|ma vie))?|que sais tu (?:sur|de) moi|(?:(?:dis |rappelle )?moi )?(?:tout )?ce que tu (?:sais|as retenu)(?: (?:sur|de) moi)?|de quoi tu te (?:souviens|rappelles)|qu est ce que je t ai (?:dit|demande) de retenir")) return Command.Recall
         if (has(s, "oublie (?:absolument )?tout(?: ce que (?:tu sais|tu as retenu|je t ai dit)(?: (?:sur|de) moi)?)?|efface (?:ta |toute ta )memoire")) return Command.Forget(null)
-        Regex("^oublie (?!ca$|cela$|laisse|c est)(?:ce que (?:je t ai dit|tu sais) (?:sur|de|a propos de) |que |qu |l info(?:rmation)? (?:sur|que) )?(.+)$").find(s)?.let { return Command.Forget(group(it, 1)) }
-        Regex("^(?:retiens|retient|memorise|souviens toi|souvient toi|rappelle toi|n oublie (?:pas|jamais)|note bien)(?: bien)? (?:que |qu |ceci |ca )?(?!de |d )(.+)$").find(s)?.let { return Command.Remember(group(it, 1)) }
-        Regex("^note que (.+)$").find(s)?.let { return Command.Remember(group(it, 1)) }
+        regex("^oublie (?!ca$|cela$|laisse|c est)(?:ce que (?:je t ai dit|tu sais) (?:sur|de|a propos de) |que |qu |l info(?:rmation)? (?:sur|que) )?(.+)$").find(s)?.let { return Command.Forget(group(it, 1)) }
+        regex("^(?:retiens|retient|memorise|souviens toi|souvient toi|rappelle toi|n oublie (?:pas|jamais)|note bien)(?: bien)? (?:que |qu |ceci |ca )?(?!de |d )(.+)$").find(s)?.let { return Command.Remember(group(it, 1)) }
+        regex("^note que (.+)$").find(s)?.let { return Command.Remember(group(it, 1)) }
         return null
     }
 
@@ -262,29 +262,30 @@ object CommandParser {
         if (has(s, "(?:lis|dis|donne|montre|affiche)?(?: moi)? ?(?:quels sont |j ai quoi comme |c est quoi )?(?:mes |les )rappels|j ai (?:des |quels |quoi comme )?rappels?")) return Command.ReadReminders
         if (has(s, "(?:annule|supprime|efface|enleve|oublie)(?: moi)? (?:tous )?(?:mes |les |le |mon |ce )(?:derniers? )?rappels?")) return Command.CancelReminders
         val ask = "(?:rappelle moi|rappel moi|rappelles moi|(?:fais|fait) moi penser|previens moi|(?:mets|met|cree|ajoute)(?: moi)? (?:un|1) rappel)"
-        if (!Regex("^$ask\\b").containsMatchIn(s)) return null
+        if (!regex("^$ask\\b").containsMatchIn(s)) return null
         val digits = Numbers.toDigits(s)
         val unit = "(?:secondes?|minutes?|heures?|h|min)"
         val delay = "dans (?:(?:une |1 )?demi heure|(?:un |1 |3 )?quarts? d heure|\\d+ $unit(?: (?:et )?(?:\\d+(?: $unit)?|demie?|quart))?)"
         val hour = "(?:(?:ce soir|cet apres midi|ce midi|(?:apres )?demain(?: matin| soir| midi| apres midi)?) )?(?:a|vers) (?:\\d{1,2} ?(?:heures?|h)(?: (?:et )?(?:\\d{1,2}|demie?|quart)| moins (?:le quart|\\d+))?|midi|minuit)(?: (?:du soir|du matin|ce soir|(?:apres )?demain(?: matin| soir)?))?"
         val time = "($delay|$hour)"
         val link = "(?:de |d |que |qu |a |pour )"
-        val found = Regex("^$ask $time(?: $link?(.+))?$").find(digits)?.let { it.groupValues[1] to it.groupValues[2] }
-            ?: Regex("^$ask $link?(.+?) $time$").find(digits)?.let { it.groupValues[2] to it.groupValues[1] }
-        val (at, what) = found ?: ((null as String?) to (Regex("^$ask (?:de |d |d avoir a )(.+)$").find(digits)?.groupValues?.get(1) ?: return null))
+        val found = regex("^$ask $time(?: $link?(.+))?$").find(digits)?.let { it.groupValues[1] to it.groupValues[2] }
+            ?: regex("^$ask $link?(.+?) $time$").find(digits)?.let { it.groupValues[2] to it.groupValues[1] }
+        val (at, what) = found ?: ((null as String?) to (regex("^$ask (?:de |d |d avoir a )(.+)$").find(digits)?.groupValues?.get(1) ?: return null))
         // On reprend les mots d'origine, avec leurs accents, quand les chiffres n'y ont rien changé.
         val label = s.indexOf(what).takeIf { it >= 0 && what.isNotBlank() }?.let { u.originalOf(it + offset until it + offset + what.length) } ?: what
         val moment = when {
             at == null -> null
             at.startsWith("dans ") -> Moment.In(duration(at) ?: return null)
-            else -> clock(at)?.let { Moment.At(it.hour, it.minute, if ("apres demain" in at) 2 else if ("demain" in at) 1 else 0, sure = Regex("matin|soir|midi").containsMatchIn(at)) } ?: return null
+            else -> clock(at)?.let { Moment.At(it.hour, it.minute, if ("apres demain" in at) 2 else if ("demain" in at) 1 else 0, sure = regex("matin|soir|midi").containsMatchIn(at)) } ?: return null
         }
         return Command.Remind(label.trim(',', ':', ' '), moment)
     }
 
-    /** Compilées une seule fois : la phrase est relue à chaque mot entendu. */
+    /** La règle doit correspondre à toute la phrase. */
+    private fun rule(pattern: String) = rules.getOrPut(pattern) { regex("^(?:$pattern)$") }
     private val rules = java.util.concurrent.ConcurrentHashMap<String, Regex>()
-    private fun has(s: String, pattern: String) = rules.getOrPut(pattern) { Regex("^(?:$pattern)$") }.containsMatchIn(s)
+    private fun has(s: String, pattern: String) = rule(pattern).containsMatchIn(s)
 
     private fun simple(s: String): Command? = when {
         has(s, "stop|arrete|arrete toi|arrete tout|annule|laisse tomber|oublie(?: ca)?|tais toi|silence|chut|c est bon arrete") -> Command.Stop
@@ -347,29 +348,29 @@ object CommandParser {
 
     /** [s] a déjà ses nombres en chiffres. */
     private fun quantities(s: String): Command? {
-        Regex("(?:volume|son)(?: \\w+)? (?:a |de )?(\\d+)(?: (?:pour 100|pourcent))?$").find(s)
+        regex("(?:volume|son)(?: \\w+)? (?:a |de )?(\\d+)(?: (?:pour 100|pourcent))?$").find(s)
             ?.let { return Command.Volume(percent = it.groupValues[1].toInt().coerceIn(0, 100)) }
 
-        if (Regex("\\b(?:minuteurs?|uniteur|minute heure|minuterie|compte a rebours|timer|chrono)\\b").containsMatchIn(s)) return duration(s)?.let { Command.Timer(it) }
-        val wantsAlarm = Regex("\\b(?:reveil|reveille|alarme|reveiller)\\b").containsMatchIn(s)
+        if (regex("\\b(?:minuteurs?|uniteur|minute heure|minuterie|compte a rebours|timer|chrono)\\b").containsMatchIn(s)) return duration(s)?.let { Command.Timer(it) }
+        val wantsAlarm = regex("\\b(?:reveil|reveille|alarme|reveiller)\\b").containsMatchIn(s)
         if (wantsAlarm) {
-            Regex("\\bdans \\d").find(s)?.let { return duration(s)?.let { d -> Command.Timer(d) } }
+            regex("\\bdans \\d").find(s)?.let { return duration(s)?.let { d -> Command.Timer(d) } }
             return clock(s)
         }
         return null
     }
 
     fun duration(s: String): Int? {
-        val hours = Regex("(\\d+) ?(?:heures?|h)\\b").find(s)?.groupValues?.get(1)?.toInt() ?: 0
-        val minutes = Regex("(\\d+) ?(?:minutes?|minut|min|mn)\\b").find(s)?.groupValues?.get(1)?.toInt() ?: 0
-        val seconds = Regex("(\\d+) ?(?:secondes?|sec)\\b").find(s)?.groupValues?.get(1)?.toInt() ?: 0
+        val hours = regex("(\\d+) ?(?:heures?|h)\\b").find(s)?.groupValues?.get(1)?.toInt() ?: 0
+        val minutes = regex("(\\d+) ?(?:minutes?|minut|min|mn)\\b").find(s)?.groupValues?.get(1)?.toInt() ?: 0
+        val seconds = regex("(\\d+) ?(?:secondes?|sec)\\b").find(s)?.groupValues?.get(1)?.toInt() ?: 0
         val half = when {
-            Regex("heures? et demie?").containsMatchIn(s) -> 1800
-            Regex("minutes? et demie?").containsMatchIn(s) -> 30
-            Regex("heures? et quart").containsMatchIn(s) -> 900
-            Regex("(?:une |1 )?demi heure").containsMatchIn(s) -> return 1800
-            Regex("(?:3|trois) quarts? d heure").containsMatchIn(s) -> return 2700
-            Regex("quarts? d heure").containsMatchIn(s) -> return 900
+            regex("heures? et demie?").containsMatchIn(s) -> 1800
+            regex("minutes? et demie?").containsMatchIn(s) -> 30
+            regex("heures? et quart").containsMatchIn(s) -> 900
+            regex("(?:une |1 )?demi heure").containsMatchIn(s) -> return 1800
+            regex("(?:3|trois) quarts? d heure").containsMatchIn(s) -> return 2700
+            regex("quarts? d heure").containsMatchIn(s) -> return 900
             else -> 0
         }
         return (hours * 3600 + minutes * 60 + seconds + half).takeIf { it > 0 }
@@ -378,31 +379,31 @@ object CommandParser {
     private fun clock(s: String): Command.Alarm? {
         var hour: Int
         var minute = 0
-        val m = Regex("(\\d{1,2}) ?(?:heures?|h)(?: ?(\\d{1,2}))?\\b").find(s)
+        val m = regex("(\\d{1,2}) ?(?:heures?|h)(?: ?(\\d{1,2}))?\\b").find(s)
         when {
             m != null -> { hour = m.groupValues[1].toInt(); minute = m.groupValues[2].toIntOrNull() ?: 0 }
-            Regex("\\bmidi\\b").containsMatchIn(s) -> { hour = 12; minute = Regex("midi (\\d+)").find(s)?.groupValues?.get(1)?.toInt() ?: 0 }
-            Regex("\\bminuit\\b").containsMatchIn(s) -> { hour = 0; minute = Regex("minuit (\\d+)").find(s)?.groupValues?.get(1)?.toInt() ?: 0 }
+            regex("\\bmidi\\b").containsMatchIn(s) -> { hour = 12; minute = regex("midi (\\d+)").find(s)?.groupValues?.get(1)?.toInt() ?: 0 }
+            regex("\\bminuit\\b").containsMatchIn(s) -> { hour = 0; minute = regex("minuit (\\d+)").find(s)?.groupValues?.get(1)?.toInt() ?: 0 }
             else -> return null
         }
-        if (Regex("(?:du soir|l apres midi|cet apres midi|ce soir|demain soir|demain apres midi)").containsMatchIn(s) && hour in 1..11) hour += 12
+        if (regex("(?:du soir|l apres midi|cet apres midi|ce soir|demain soir|demain apres midi)").containsMatchIn(s) && hour in 1..11) hour += 12
         when {
-            Regex("moins le quart|moins 1 quart").containsMatchIn(s) -> { hour = (hour + 23) % 24; minute = 45 }
-            Regex("moins (\\d+)").containsMatchIn(s) -> {
-                val less = Regex("moins (\\d+)").find(s)!!.groupValues[1].toInt()
+            regex("moins le quart|moins 1 quart").containsMatchIn(s) -> { hour = (hour + 23) % 24; minute = 45 }
+            regex("moins (\\d+)").containsMatchIn(s) -> {
+                val less = regex("moins (\\d+)").find(s)!!.groupValues[1].toInt()
                 if (less !in 1..59) return null
                 hour = (hour + 23) % 24; minute = 60 - less
             }
-            Regex("et quart").containsMatchIn(s) -> minute = 15
-            Regex("et demie?").containsMatchIn(s) -> minute = 30
+            regex("et quart").containsMatchIn(s) -> minute = 15
+            regex("et demie?").containsMatchIn(s) -> minute = 30
         }
         return if (hour in 0..23 && minute in 0..59) Command.Alarm(hour, minute) else null
     }
 
     private fun look(s: String, original: String): Command? {
-        val sees = Regex("(?:qu est ce que tu vois|que vois tu|tu vois quoi|regarde (?:ca|ce|cette|devant|autour|avec la camera)|c est quoi (?:ca|cet objet|ce truc)|qu est ce que c est (?:que )?(?:ca)?$|decris ce que tu vois|lis ce (?:texte|papier|document|panneau)|qu est ce que je tiens|qu est ce que j ai dans la main)")
+        val sees = regex("(?:qu est ce que tu vois|que vois tu|tu vois quoi|regarde (?:ca|ce|cette|devant|autour|avec la camera)|c est quoi (?:ca|cet objet|ce truc)|qu est ce que c est (?:que )?(?:ca)?$|decris ce que tu vois|lis ce (?:texte|papier|document|panneau)|qu est ce que je tiens|qu est ce que j ai dans la main)")
         if (!sees.containsMatchIn(s)) return null
-        val front = Regex("(?:regarde moi|j ai dans la main|je tiens|camera avant|mon visage)").containsMatchIn(s)
+        val front = regex("(?:regarde moi|j ai dans la main|je tiens|camera avant|mon visage)").containsMatchIn(s)
         return Command.Look(original, front)
     }
 
@@ -410,14 +411,14 @@ object CommandParser {
     fun yesNo(text: String): Boolean? {
         val s = normalize(text)
         return when {
-            Regex("\\b(?:non|nan|annule|stop|arrete|pas|surtout pas|laisse tomber|jamais)\\b").containsMatchIn(s) -> false
-            Regex("^(?:oui|ouais|ouai|yes|ok|okay|d accord|vas y|envoie|envoi|confirme|je confirme|c est bon|valide|bien sur|parfait|exactement|absolument)\\b").containsMatchIn(s) -> true
+            regex("\\b(?:non|nan|annule|stop|arrete|pas|surtout pas|laisse tomber|jamais)\\b").containsMatchIn(s) -> false
+            regex("^(?:oui|ouais|ouai|yes|ok|okay|d accord|vas y|envoie|envoi|confirme|je confirme|c est bon|valide|bien sur|parfait|exactement|absolument)\\b").containsMatchIn(s) -> true
             else -> null
         }
     }
 
     /** Sans IA, une question part au moins sur Internet. */
     fun looksLikeQuestion(text: String): Boolean =
-        Regex("^(?:c est quoi|qui|que|quoi|quel|quelle|quels|quelles|comment|pourquoi|combien|ou est|quand|qu est ce|est ce|donne moi|quelle est|la meteo|meteo|il fait|parle moi|raconte)\\b")
+        regex("^(?:c est quoi|qui|que|quoi|quel|quelle|quels|quelles|comment|pourquoi|combien|ou est|quand|qu est ce|est ce|donne moi|quelle est|la meteo|meteo|il fait|parle moi|raconte)\\b")
             .containsMatchIn(normalize(text).replace(POLITE, ""))
 }

@@ -2,6 +2,10 @@ package com.jarvis.perso.core
 
 import java.text.Normalizer
 
+/** Prépare chaque expression une seule fois : sur Android c'est lent, et la phrase est relue à chaque mot entendu. */
+internal fun regex(pattern: String): Regex = prepared.getOrPut(pattern) { Regex(pattern) }
+private val prepared = java.util.concurrent.ConcurrentHashMap<String, Regex>()
+
 private val COMBINING = Regex("\\p{M}+")
 private val NOT_WORD = Regex("[^a-z0-9]+")
 
@@ -33,12 +37,12 @@ fun phonetic(text: String): String =
         .replace(" ", "")
         .replace("eau", "o").replace("au", "o").replace("ph", "f")
         .replace("qu", "k").replace("ck", "k").replace("ch", "S")
-        .replace(Regex("c(?=[eiy])"), "s").replace("c", "k")
-        .replace(Regex("g(?=[eiy])"), "j")
+        .replace(regex("c(?=[eiy])"), "s").replace("c", "k")
+        .replace(regex("g(?=[eiy])"), "j")
         .replace("ai", "e").replace("ei", "e").replace("y", "i")
         .replace("h", "")
-        .replace(Regex("(.)\\1+"), "$1")
-        .replace(Regex("(?<=.{2})[estdxz]+$"), "")
+        .replace(regex("(.)\\1+"), "$1")
+        .replace(regex("(?<=.{2})[estdxz]+$"), "")
 
 /** Ressemblance entre 0 et 1, à l'écrit comme à l'oreille. */
 fun similarity(a: String, b: String): Double {
@@ -63,7 +67,7 @@ class Utterance(original: String) {
     init {
         val builder = StringBuilder()
         val list = mutableListOf<Word>()
-        for (raw in Regex("[\\p{L}\\p{M}\\p{N}]+['’]?|[^\\s\\p{L}\\p{M}\\p{N}]+").findAll(this.original)) {
+        for (raw in regex("[\\p{L}\\p{M}\\p{N}]+['’]?|[^\\s\\p{L}\\p{M}\\p{N}]+").findAll(this.original)) {
             val n = normalize(raw.value)
             if (n.isEmpty()) continue
             if (builder.isNotEmpty()) builder.append(' ')

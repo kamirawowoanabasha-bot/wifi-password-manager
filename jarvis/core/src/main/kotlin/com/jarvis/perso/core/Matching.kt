@@ -46,7 +46,7 @@ object Safety {
 
     /** [texts] : libellé visible, description et identifiant technique du bouton. */
     fun needsConfirmation(vararg texts: String?): Boolean =
-        texts.any { it != null && RISKY.containsMatchIn(normalize(it.replace(Regex("(?<=[a-z])(?=[A-Z])"), " "))) }
+        texts.any { it != null && RISKY.containsMatchIn(normalize(it.replace(regex("(?<=[a-z])(?=[A-Z])"), " "))) }
 
     fun isSensitivePackage(packageName: String?): Boolean =
         packageName != null && SENSITIVE_PACKAGE.containsMatchIn(packageName.lowercase())

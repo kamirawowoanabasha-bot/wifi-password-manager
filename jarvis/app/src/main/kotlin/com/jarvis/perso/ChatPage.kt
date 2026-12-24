@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -59,7 +58,7 @@ fun ChatPage() {
     LaunchedEffect(lines.size, lines.lastOrNull()?.text?.length, phase) { if (lines.isNotEmpty()) list.scrollToItem(list.layoutInfo.totalItemsCount.coerceAtLeast(lines.size) - 1) }
     fun send(text: String) = JarvisService.send(context, JarvisService.ACTION_TEXT, text)
 
-    Column(Modifier.fillMaxSize().imePadding()) {
+    Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(start = 20.dp, end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("Discussion", Modifier.weight(1f), fontFamily = TitleFont, fontWeight = FontWeight.SemiBold, fontSize = 23.sp)
             if (lines.isNotEmpty()) IconButton({ asking = true }) { Glyph(R.drawable.ic_delete, tint = MaterialTheme.colorScheme.onSurfaceVariant, about = "Effacer la discussion") }

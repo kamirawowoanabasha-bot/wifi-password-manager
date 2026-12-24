@@ -4,8 +4,10 @@ import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Color
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -14,7 +16,9 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -42,7 +46,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        // Jarvis est toujours sombre : l'heure et la batterie doivent rester claires, même si le téléphone est en thème clair.
+        enableEdgeToEdge(SystemBarStyle.dark(Color.TRANSPARENT), SystemBarStyle.dark(Color.TRANSPARENT))
         Chat.open(this)
         Memory(this); Routines(this); Reminders(this) // Les lit, pour que les pages les affichent.
         val settings = Settings(this)
@@ -117,7 +122,8 @@ fun App(refresh: Int, onChanged: () -> Unit) {
             }
         },
     ) { inside ->
-        Crossfade(screen, Modifier.fillMaxSize().padding(inside), tween(180), label = "page") { shown ->
+        // Le clavier recouvre déjà la barre du bas : on ne se décale que du reste.
+        Crossfade(screen, Modifier.fillMaxSize().padding(inside).consumeWindowInsets(inside).imePadding(), tween(180), label = "page") { shown ->
             Box(Modifier.fillMaxSize()) {
                 when (shown) {
                     Place.HOME -> HomePage(ready, nav)

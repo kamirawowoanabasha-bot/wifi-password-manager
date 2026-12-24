@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -66,7 +65,7 @@ fun SetupPage(ready: Ready, nav: Nav) {
     fun welcome() { if (!settings.welcomed) settings.newsSeen = NEWS; settings.welcomed = true }
     fun finish() { welcome(); if (!JarvisState.running.value && ready.microphone) JarvisService.send(context); nav.open(Place.HOME) }
 
-    Column(Modifier.fillMaxSize().imePadding().padding(horizontal = 22.dp)) {
+    Column(Modifier.fillMaxSize().padding(horizontal = 22.dp)) {
         LinearProgressIndicator({ (step.ordinal + 1f) / SetupStep.entries.size }, Modifier.fillMaxWidth().padding(top = 18.dp).height(4.dp).clip(CircleShape), trackColor = MaterialTheme.colorScheme.outlineVariant, drawStopIndicator = {})
         key(step) {
             Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(vertical = 18.dp), Arrangement.spacedBy(14.dp)) {

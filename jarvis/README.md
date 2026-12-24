@@ -50,6 +50,7 @@ Les appels sont faits en HTTP direct, sans SDK.
 - L'IA ne peut ni lire ni toucher les applications reconnues comme bancaires, de paiement ou de mots de passe, ni les champs de mot de passe.
 - Téléphone verrouillé : seules les actions sans donnée privée fonctionnent (heure, lampe, volume, réveil…).
 - Un appui sur la bulle arrête tout. La notification permet d'éteindre Jarvis.
+- MediaPipe envoie d'habitude à Google des statistiques d'utilisation (jamais d'images). Jarvis coupe cet envoi : elles sont effacées sur le téléphone (`AndroidManifest.xml`).
 
 ## Fabriquer l'application
 
