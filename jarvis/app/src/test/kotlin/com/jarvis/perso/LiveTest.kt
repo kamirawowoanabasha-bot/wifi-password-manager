@@ -242,6 +242,21 @@ class LiveTest {
         }
     }
 
+    @Test fun `on peut ecrire en pleine conversation, et une longue tache attend le bon moment pour repondre`() {
+        link()
+        google { ws, message -> if (message.optJSONObject("realtimeInput")?.optString("text") == "regarde mes mails") ws.send(call("t", "use_apps", JSONObject().put("task", "lire les mails"))) }
+        assertFalse("personne au bout du fil", talk.tell("coucou"))
+        conversation {
+            until("la ligne") { JarvisState.live.value }
+            assertTrue(talk.tell("regarde mes mails"))
+            until("le résultat") { received.any { it.has("toolResponse") } }
+            talk.leave(); delay(100); later(3_000)
+        }
+        val reply = received.first { it.has("toolResponse") }.getJSONObject("toolResponse").getJSONArray("functionResponses").getJSONObject(0)
+        assertEquals("WHEN_IDLE", reply.getString("scheduling"))
+        assertEquals(listOf("regarde mes mails"), Chat.lines.value.map { it.text })
+    }
+
     @Test fun `lit tous les morceaux d'un message`() {
         val both = JSONObject(voice(1, 2, 3)).apply { getJSONObject("serverContent").put("outputTranscription", JSONObject().put("text", "Oui")).put("turnComplete", true) }
         assertEquals(listOf("Said", "Audio", "TurnDone"), readLive(both.toString()).map { it.javaClass.simpleName })

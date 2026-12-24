@@ -177,11 +177,11 @@ internal class Sphere(start: Look) {
     private fun project(radius: Float, center: Offset) {
         counts.fill(0)
         val cosTurn = cos(turn); val sinTurn = sin(turn)
-        val swell = 0.045f + 0.30f * level
+        val swell = 0.04f + 0.21f * level
         for (i in 0 until POINTS) {
             val x = CLOUD[i * 3]; val y = CLOUD[i * 3 + 1]; val z = CLOUD[i * 3 + 2]
             // Deux vagues qui se déforment l'une l'autre : le mouvement ne se répète jamais vraiment.
-            val r = 1 + swell * (0.6f * sin(3.4f * x + time * 1.7f + 1.6f * sin(2.3f * y + time)) + 0.4f * sin(5.1f * y - time * 2.1f + 1.8f * sin(2.9f * z - time * 0.7f)))
+            val r = 1 + swell * (0.62f * sin(2.5f * x + time * 1.7f + 1.1f * sin(1.8f * y + time)) + 0.38f * sin(3.6f * y - time * 2.1f + 1.2f * sin(2.2f * z - time * 0.7f)))
             val x1 = (x * cosTurn + z * sinTurn) * r
             val z1 = (z * cosTurn - x * sinTurn) * r
             val y1 = y * r

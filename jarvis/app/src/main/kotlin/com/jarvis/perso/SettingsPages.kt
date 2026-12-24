@@ -240,7 +240,7 @@ fun BrainPage(ready: Ready, nav: Nav) = Page("Intelligence et caractère", nav.b
 fun NameField() {
     val settings = LocalSettings.current
     var name by rememberSaveable { mutableStateOf(settings.userName) }
-    Strong("Comment doit-il t'appeler ?")
+    Strong("Comment t'appeler ?")
     OutlinedTextField(
         name, { name = it.take(30); settings.userName = name }, Modifier.fillMaxWidth(), label = { Text("Ton prénom ou un surnom") }, singleLine = true,
         keyboardOptions = KeyboardOptions(KeyboardCapitalization.Words, imeAction = ImeAction.Done),

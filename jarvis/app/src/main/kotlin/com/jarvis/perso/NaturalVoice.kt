@@ -27,8 +27,8 @@ import java.util.concurrent.atomic.AtomicInteger
 /** Fabrique le son d'un morceau de texte. */
 interface Synthesizer {
     val rate: Int
-    /** [quick] : un peu moins soigné, pour les téléphones plus lents. */
-    fun speak(text: String, speaker: Int, speed: Float, quick: Boolean): FloatArray
+    /** [care] : nombre de passes. Avec moins de cinq, il va plus vite mais articule un peu moins bien. */
+    fun speak(text: String, speaker: Int, speed: Float, care: Int): FloatArray
     fun release()
 }
 
@@ -48,8 +48,8 @@ class Supertonic(dir: File) : Synthesizer {
     )
     override val rate: Int = tts.sampleRate()
 
-    override fun speak(text: String, speaker: Int, speed: Float, quick: Boolean): FloatArray =
-        tts.generateWithConfig(text, GenerationConfig(sid = speaker, speed = 1.05f * speed, numSteps = if (quick) 3 else 5, extra = mapOf("lang" to "fr"))).samples
+    override fun speak(text: String, speaker: Int, speed: Float, care: Int): FloatArray =
+        tts.generateWithConfig(text, GenerationConfig(sid = speaker, speed = 1.05f * speed, numSteps = care, extra = mapOf("lang" to "fr"))).samples
 
     override fun release() = tts.release()
 }
@@ -92,7 +92,7 @@ class NaturalVoice(private val open: () -> Synthesizer, private val output: (Int
         ready[id]?.let { return it }
         val voice = load() ?: return null
         val start = SystemClock.elapsedRealtime()
-        val samples = voice.speak(text, speaker, speed, quick = slowness > HURRY)
+        val samples = voice.speak(text, speaker, speed, care = if (slowness > LATE) 3 else if (slowness > HURRY) 4 else 5)
         if (samples.isEmpty()) return null
         val lasts = samples.size.toFloat() / rate
         if (lasts > 1.5f) { // Un mot tout seul coûte presque autant qu'une phrase : il ne dit rien de la vitesse du téléphone.
@@ -142,8 +142,9 @@ class NaturalVoice(private val open: () -> Synthesizer, private val output: (Int
     }
 
     companion object {
-        /** À partir d'ici, il soigne un peu moins pour aller plus vite. */
+        /** À partir d'ici, il soigne un peu moins pour aller plus vite, puis encore un peu moins. */
         private const val HURRY = 0.75f
+        private const val LATE = 0.95f
         /** À partir d'ici, la voix du téléphone est plus agréable qu'une voix hachée. */
         private const val TOO_SLOW = 1.25f
 

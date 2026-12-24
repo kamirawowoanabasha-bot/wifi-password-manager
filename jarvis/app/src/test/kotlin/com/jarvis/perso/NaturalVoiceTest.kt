@@ -30,11 +30,11 @@ class NaturalVoiceTest {
     private inner class Fake(val slow: Double = 0.2, val gate: CountDownLatch? = null, val fail: Boolean = false) : Synthesizer {
         override val rate = 1_000
         var quick = 0
-        override fun speak(text: String, speaker: Int, speed: Float, quick: Boolean): FloatArray {
+        override fun speak(text: String, speaker: Int, speed: Float, care: Int): FloatArray {
             made += text
             if (fail) error("moteur cassé")
             if (made.size > 1) gate?.await()
-            if (quick) this.quick++
+            if (care < 5) quick++
             val seconds = text.length * 100 / 1000.0
             ShadowSystemClock.advanceBy(Duration.ofMillis((seconds * slow * 1000).toLong()))
             return FloatArray(text.length * 100) { 0.1f }

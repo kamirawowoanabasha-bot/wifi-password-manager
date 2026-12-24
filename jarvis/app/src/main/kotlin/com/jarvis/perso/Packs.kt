@@ -85,14 +85,15 @@ class PackStore(context: Context, private val pack: Pack) {
      */
     fun open(): File? {
         if (!home.exists() || !supported) return null
-        if (prefs.getInt(TRIES, 0) >= 2) { status.value = Status.Failed("Ton téléphone n'arrive pas à la charger. Supprime-la, Jarvis marche sans."); return null }
+        if (prefs.getInt(TRIES, 0) >= 2) { status.value = Status.Failed("Ton téléphone n'a pas réussi à la charger. Tu peux la retélécharger, ou la supprimer : Jarvis marche sans."); return null }
         return home
     }
 
     fun loading(started: Boolean) = prefs.edit(commit = true) { putInt(TRIES, if (started) prefs.getInt(TRIES, 0) + 1 else 0) }
 
     fun download() {
-        if (home.exists() || prefs.contains(ID)) return
+        if (prefs.contains(ID)) return
+        if (home.exists()) { if (status.value is Status.Failed) remove() else return } // Déjà là mais inutilisable : on repart de zéro.
         val dir = app.getExternalFilesDir(null)
         if (dir == null || dir.usableSpace < pack.space) { status.value = Status.Failed("Il faut ${size(pack.space)} libres sur le téléphone. Fais de la place, puis réessaie."); return }
         archive.delete()

@@ -2,6 +2,10 @@ package com.jarvis.perso
 
 import android.app.ActivityManager
 import android.app.Application
+import android.graphics.Bitmap
+import android.os.Looper
+import android.view.View
+import android.view.WindowManager
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Canvas
@@ -35,11 +39,15 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadow.api.Shadow
+import org.robolectric.shadows.ShadowWindowManagerImpl
 import java.io.File
+import java.time.Duration
 import kotlin.math.sin
 
 /** Ouvre chaque page, vérifie l'essentiel, et la photographie dans build/screens. */
@@ -156,6 +164,33 @@ class ScreenTest {
             }
         }
         Pack.VOICE.state.value = PackStore.Status.Absent
+    }
+
+    /** Ce qu'on voit quand Jarvis travaille pendant qu'une autre application, ici toute blanche, est ouverte. */
+    @Test fun `la bulle et la lueur par-dessus les autres applications`() {
+        val control = Robolectric.setupService(PhoneControlService::class.java)
+        val views = { Shadow.extract<ShadowWindowManagerImpl>(control.getSystemService(WindowManager::class.java)).views }
+        var stopped = false
+        control.showBubble("🎙 Je t'écoute…") { stopped = true }
+        control.showBubble("⚙ 2/3  Je touche « Rechercher », puis j'écris le nom de la chaîne que tu m'as demandée") { stopped = true }
+        control.glow(true)
+        JarvisState.level.value = 0.7f
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(900))
+        assertEquals("une bulle et une lueur", 2, views().size)
+        val screen = Bitmap.createBitmap(822, 700, Bitmap.Config.ARGB_8888).apply { eraseColor(android.graphics.Color.WHITE) }
+        val canvas = android.graphics.Canvas(screen)
+        views().forEach { view ->
+            val full = view.layoutParams.width == WindowManager.LayoutParams.MATCH_PARENT
+            fun size(max: Int) = View.MeasureSpec.makeMeasureSpec(max, if (full) View.MeasureSpec.EXACTLY else View.MeasureSpec.AT_MOST)
+            view.measure(size(822), size(700)); view.layout(0, 0, view.measuredWidth, view.measuredHeight)
+            canvas.save(); if (!full) canvas.translate((822 - view.width) / 2f, 88f); view.draw(canvas); canvas.restore()
+        }
+        File("build/screens").mkdirs()
+        File("build/screens/70-bulle.png").outputStream().use { screen.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        views().first { it.isClickable }.performClick()
+        assertTrue("un appui arrête tout", stopped)
+        control.hideBubble(); control.glow(false)
+        assertTrue(views().isEmpty())
     }
 
     @Test fun `aide`() {
