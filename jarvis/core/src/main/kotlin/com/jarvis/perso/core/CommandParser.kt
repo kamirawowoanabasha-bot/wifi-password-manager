@@ -61,9 +61,11 @@ object CommandParser {
         val words = normalize(order).split(' ')
         return when (FORMS[words[0]] ?: words[0]) {
             "clique", "appuie", "touche", "selectionne", "choisis" -> Command.Click(label, exact = true)
+            "coche", "active", "allume" -> Command.Click(label, exact = true, on = true)
+            "decoche", "desactive", "eteins" -> Command.Click(label, exact = true, on = false)
             "ouvre", "lance" -> Command.OpenApp(label)
             "va", "rentre", "entre" -> Command.OpenApp(label, inside = true)
-            "ecris", "tape" -> if (words.getOrNull(1) == "sur") Command.Click(label, exact = true) else Command.TypeText(label)
+            "ecris", "tape" -> if (words.getOrNull(1) == "sur") Command.Click(label, exact = true) else Command.TypeText(label, whole = true)
             else -> null
         }
     }
@@ -100,6 +102,7 @@ object CommandParser {
         fun original(words: String): String = s.indexOf(words).takeIf { it >= 0 && words.isNotEmpty() }?.let { u.originalOf(it + start until it + start + words.length) } ?: words
 
         simple(s)?.let { return it }
+        rx("$ASK_AI (?:de |d |ceci |ca )?(.+)")?.let { return Command.AskAi(group(it, 1)) }
         pick(s, ::original)?.let { return it }
         quantities(Numbers.toDigits(s))?.let { return it }
 
@@ -124,9 +127,12 @@ object CommandParser {
     /**
      * Découpe une demande en ordres : « ouvre Discord, scrolle et ouvre mon Gmail » en donne trois.
      * On garde le découpage qui laisse le moins de morceaux incompris, puis le plus détaillé.
+     * Des gestes retenus s'écrivent ligne par ligne : chacune se comprend seule.
      */
     fun plan(text: String): List<Step> {
+        if ('\n' in text.trim()) return text.lines().filter(String::isNotBlank).flatMap(::plan)
         val clean = text.replace(HEARD_WHATSAPP, "WhatsApp à").trim()
+        if (clean.endsWith('»')) quoted(clean)?.let { return listOf(Step(clean, it)) }
         val words = regex("[\\p{L}\\p{M}\\p{N}]+").findAll(clean).map { Word(normalize(it.value), it.range.first, it.range.last + 1) }.toList()
         if (words.isEmpty()) return listOf(Step(clean, null))
         // « Quand je dis… » se comprend en entier ou pas du tout : la suite n'est pas à faire maintenant.
@@ -204,6 +210,12 @@ object CommandParser {
     /** « Clique sur le troisième son », et non « le troisième son ». */
     internal fun startsWithVerb(text: String): Boolean = normalize(text).substringBefore(' ') in VERBS
 
+    /** La demande sans « s'il te plaît », « tu peux », « je veux que tu »… En minuscules et sans accents. */
+    internal fun bare(text: String): String = normalize(text).replace(POLITE, "").replace(POLITE_END, "")
+
+    /** « Ouvrir », « ouvrez » et « ouvre » : le même ordre. */
+    internal fun verbOf(word: String): String = FORMS[word] ?: word
+
     private fun takesTheRest(command: Command?) = command is Command.SendMessage || command is Command.Routine || command is Command.Teach || command is Command.Remember ||
         command is Command.Remind && command.at != null
 
@@ -263,6 +275,7 @@ object CommandParser {
 
     private fun openApp(name: String, inside: Boolean): Command? {
         val n = normalize(name)
+        if (regex("(?:ta |de |application de |appli de )?musique").matches(n)) return Command.OpenApp(MUSIC, inside)
         // « ouvre WhatsApp dans la conversation de Paul » demande de l'IA.
         return if (n.split(' ').size > 4) null else Command.OpenApp(name, inside)
     }
@@ -278,6 +291,8 @@ object CommandParser {
             "^$send (?:un |une )?(?:message |texto |sms |mot )$via$app$via(?:a|au) ((?:mon |ma )?[a-z0-9]+) $via(.+)$",
             "^$send $app$via(?:a|au) ((?:mon |ma )?[a-z0-9]+) $via(.+)$",
         )
+        // « Écris à Karim sur Insta que j'arrive » : ni un SMS, ni WhatsApp. Il faut passer par l'application.
+        if (regex("^$send(?: (?:un |une |le )?(?:message|texto|mot|mp|dm))?(?: (?:a|au) (?:\\S+ ){1,3}?| )(?:sur|par|via|dans|en) (?:$OTHER_CHATS)\\b").containsMatchIn(s)) return null
         // « un message route up à Karim » : entre « message » et « à », ce ne peut être que WhatsApp, et Jarvis relit avant d'envoyer.
         val odd = regex("^$send (?:un |une )?message ((?!sms |a |au |pour |sur |par |de |vocal )[a-z0-9]+(?: (?!a |au |pour )[a-z0-9]+)?) (?:a|au) (.+?) (?:pour (?:lui )?dire (?:que |qu )?|disant (?:que |qu )?)(.+)$").find(s)
         if (odd != null && !whatsapp) return Command.SendMessage(Channel.WHATSAPP, group(odd, 2).trim(',', ':', ' '), group(odd, 3).trim(',', ':', ' '))
@@ -289,6 +304,8 @@ object CommandParser {
         }
         return null
     }
+
+    private const val OTHER_CHATS = "insta|instagram|snap|snapchat|messenger|discord|telegram|tiktok|tik tok|facebook|signal|teams|slack|twitter|vinted|leboncoin|gmail|mail|outlook"
 
     // --- « Le troisième son », et le chemin pour y arriver ---
 
@@ -302,6 +319,11 @@ object CommandParser {
 
     /** « Regarde-moi faire » : il retient les gestes. */
     private const val SHOW = "(?:regarde|observe)(?: moi)?(?: bien)?(?: (?:faire|ce que je fais|comment (?:je fais|je fait|on fait|faire|je m y prends)|et apprends))|observe moi|(?:je (?:vais )?(?:te |t )(?:montre|montrer)|laisse moi te montrer)(?: (?:comment (?:faire|on fait|je fais|ca marche|ca se fait)|une fois|ca))?|apprends (?:de moi|en me regardant|a le faire|ce que je fais)|(?:enregistre|retiens|note) (?:ce que je fais|mes gestes)|fais comme moi"
+
+    private const val ASK_AI = "(?:re)?demande (?:le |la |ca |plutot )?a (?:l ia|lia|l i a|l y a|ia|l intelligence(?: artificielle)?|gemini|claude|google)"
+
+    /** Il s'est trompé : la même demande, cette fois avec l'IA. */
+    private const val WRONG = "(?:(?:non|mais non|mais) )*(?:(?:c est|ce n est|c etait|ce n etait) (?:pas (?:du tout )?(?:ca|cela|celui la|celle la|la bonne(?: reponse)?|le bon|bon|juste|exact|correct|vrai|ce que je (?:veux|voulais|t ai demande|demandais))|faux|n importe quoi)|(?:mauvaise|fausse) reponse|tu (?:te trompes|t es trompe|as (?:tout )?faux)|t as (?:tout )?faux|(?:$ASK_AI|reessaie avec l ia|refais le avec l ia|utilise l ia)(?: cette fois| plutot| maintenant)?)"
 
     private const val PICK_VERB = "(?:clique|clic|appuie|appui|touche|tape|selectionne|choisis|ouvre|lance|joue|mets|met|ecoute|va|passe|regarde|montre|affiche|demarre|rentre|entre|retourne|reviens|prends|essaie)"
     private const val PLACES = "playlist|album|dossier|chaine|conversation|discussion|groupe|salon|serveur|categorie|rubrique|page|onglet"
@@ -413,6 +435,8 @@ object CommandParser {
     private fun memory(s: String, group: (MatchResult, Int) -> String): Command? {
         if (has(s, "(?:qu est ce que|que) tu (?:sais|as retenu|te rappelles)(?: (?:sur|de) (?:moi|ma vie))?|que sais tu (?:sur|de) moi|(?:(?:dis |rappelle )?moi )?(?:tout )?ce que tu (?:sais|as retenu)(?: (?:sur|de) moi)?|de quoi tu te (?:souviens|rappelles)|qu est ce que je t ai (?:dit|demande) de retenir")) return Command.Recall
         if (has(s, "oublie (?:absolument )?tout(?: ce que (?:tu sais|tu as retenu|je t ai dit)(?: (?:sur|de) moi)?)?|efface (?:ta |toute ta )memoire")) return Command.Forget(null)
+        if (has(s, "(?:retiens|memorise|note|garde|souviens toi)(?: bien)?(?: de)? (?:ca|cela|(?:ta|cette|la) reponse|ce que tu (?:viens de|as) dire?|ce que tu m as (?:dit|repondu))(?: en memoire)?")) return Command.Keep
+        regex("^(?:supprime|efface|enleve|oublie|retire) (?:la |ma |cette )?routine (.+)$").find(s)?.let { return Command.Forget(group(it, 1), routine = true) }
         regex("^oublie (?!ca$|cela$|laisse|c est)(?:ce que (?:je t ai dit|tu sais) (?:sur|de|a propos de) |que |qu |l info(?:rmation)? (?:sur|que) )?(.+)$").find(s)?.let { return Command.Forget(group(it, 1)) }
         regex("^(?:retiens|retient|memorise|souviens toi|souvient toi|rappelle toi|n oublie (?:pas|jamais)|note bien)(?: bien)? (?:que |qu |ceci |ca )?(?!de |d )(.+)$").find(s)?.let { return Command.Remember(group(it, 1)) }
         regex("^note que (.+)$").find(s)?.let { return Command.Remember(group(it, 1)) }
@@ -492,6 +516,7 @@ object CommandParser {
         has(s, "envoie(?: le| la| le message| ca)?|valide|appuie sur envoyer") -> Command.Click("Envoyer")
         has(s, "(?:(?:appuie|clique|tape) (?:sur )?(?:la touche )?entree|(?:valide|lance) (?:la |ma )?recherche)") -> Command.Enter
         has(s, SHOW) -> Command.Show(null)
+        has(s, WRONG) -> Command.AskAi(null)
         else -> settings(s) ?: if (has(s, "(?:ferme|quitte)(?: [a-z0-9]+){0,3}")) Command.Home else null
     }
 

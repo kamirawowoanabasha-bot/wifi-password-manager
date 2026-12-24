@@ -81,7 +81,7 @@ class PickTest {
 
     @Test fun exactLabels() = check(
         "ouvre « Spotify », clique sur « Titres likés, 3 et plus », écris « salut et ouvre la porte »" to
-            listOf(OpenApp("Spotify"), Click("Titres likés, 3 et plus", exact = true), TypeText("salut et ouvre la porte")),
+            listOf(OpenApp("Spotify"), Click("Titres likés, 3 et plus", exact = true), TypeText("salut et ouvre la porte", whole = true)),
         "appuie sur entrée" to listOf(Enter),
     )
 

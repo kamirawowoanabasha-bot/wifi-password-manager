@@ -67,6 +67,7 @@ object Pause {
     private fun complete(command: Command) = when (command) {
         is Command.SendMessage, is Command.TypeText, is Command.WebSearch, is Command.SearchHere, is Command.PlayOn, is Command.Navigate, is Command.Call, is Command.Click,
         is Command.Teach, is Command.Routine, is Command.Remember, is Command.Forget, is Command.Remind, is Command.Look, is Command.OpenApp, is Command.Pick, is Command.Show -> false
+        is Command.AskAi -> command.question == null
         else -> true
     }
 }

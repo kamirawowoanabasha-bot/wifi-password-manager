@@ -28,8 +28,11 @@ sealed interface Command {
     data class Navigate(val destination: String, val here: Boolean = false) : Command
     data class Scroll(val direction: Direction) : Command
     data class Swipe(val direction: Direction) : Command
-    /** [exact] : le texte même du bouton, relevé à l'écran. Sinon, ce que l'utilisateur en a dit. */
-    data class Click(val label: String, val exact: Boolean = false) : Command
+    /**
+     * [exact] : le texte même du bouton, relevé à l'écran. Sinon, ce que l'utilisateur en a dit.
+     * [on] : l'état voulu d'un interrupteur ; s'il y est déjà, on n'y touche pas.
+     */
+    data class Click(val label: String, val exact: Boolean = false, val on: Boolean? = null) : Command
     /**
      * « Clique sur le troisième son » : l'élément numéro [rank] de la liste à l'écran, compté depuis la fin s'il est négatif. Zéro : s'arrêter au bout du chemin.
      * [path] : par où passer d'abord, comme dans « le troisième son de ma playlist Akimbo sur Spotify ».
@@ -49,9 +52,14 @@ sealed interface Command {
     /** « Retiens que [fact] ». */
     data class Remember(val fact: String) : Command
     data object Recall : Command
-    /** [about] est nul pour « oublie tout ». */
-    data class Forget(val about: String?) : Command
-    data class TypeText(val text: String) : Command
+    /** [about] est nul pour « oublie tout ». [routine] : c'est le nom d'une routine. */
+    data class Forget(val about: String?, val routine: Boolean = false) : Command
+    /** « Retiens ta réponse » : Jarvis la redira sans l'IA. */
+    data object Keep : Command
+    /** « Demande à l'IA… », ou « c'est pas ça » quand [question] est nul : la dernière demande est à refaire avec elle. */
+    data class AskAi(val question: String?) : Command
+    /** [whole] : remplace ce qui était écrit. */
+    data class TypeText(val text: String, val whole: Boolean = false) : Command
     data class Gestures(val on: Boolean) : Command
     data object CameraOff : Command
     data class Look(val question: String, val front: Boolean) : Command
@@ -77,6 +85,39 @@ sealed interface Command {
     data object Help : Command
     data object Greeting : Command
 }
+
+/** Rien à voir avec l'écran : inutile d'attendre avant, ou après. */
+val Command.standsAlone: Boolean get() = when (this) {
+    is Command.Volume, is Command.Torch, is Command.Alarm, is Command.Timer, is Command.Remind, Command.ReadReminders, Command.CancelReminders, Command.Time, Command.Date, Command.Battery,
+    is Command.Remember, Command.Recall, is Command.Forget, Command.Keep, is Command.Teach, is Command.Routine, is Command.Gestures, Command.CameraOff, Command.Greeting, Command.Help, Command.Stop, Command.Sleep -> true
+    else -> false
+}
+
+/** Ceux qui cherchent un bouton patientent eux-mêmes, et pas du tout s'ils le voient déjà. Les autres attendent que l'écran se calme. */
+val Command.needsCalm: Boolean get() = !standsAlone && this !is Command.Click && this !is Command.Pick && this !is Command.OpenApp && this !is Command.SearchHere
+
+/** Agit sur ce qui est affiché : sans la bonne page, il ferait n'importe quoi. */
+val Command.dependsOnScreen: Boolean get() = when (this) {
+    is Command.OpenApp -> inside
+    is Command.Pick, Command.Enter, is Command.Click, is Command.TypeText, is Command.SearchHere, is Command.Swipe, is Command.Scroll, Command.Back, Command.ReadScreen, Command.TakePhoto, is Command.MediaControl -> true
+    else -> false
+}
+
+/** Sa réponse compte, contrairement à « J'ouvre Discord ». */
+val Command.informs: Boolean get() = when (this) {
+    is Command.OpenApp, is Command.OpenSettings, is Command.WebSearch, is Command.PlayOn, is Command.Torch, is Command.Volume, Command.Greeting -> false
+    else -> true
+}
+
+/** Mène à une autre application, d'où que l'on parte. */
+val Command.leads: Boolean get() = when (this) {
+    is Command.OpenApp -> !inside
+    is Command.OpenSettings, is Command.PlayOn, is Command.WebSearch, is Command.Navigate, Command.Home -> true
+    else -> false
+}
+
+/** Parle de la demande d'avant : « c'est pas ça », « retiens ta réponse ». */
+val Command.aboutLast: Boolean get() = this == Command.Keep || this is Command.AskAi && question == null
 
 sealed interface Moment {
     data class In(val seconds: Int) : Moment

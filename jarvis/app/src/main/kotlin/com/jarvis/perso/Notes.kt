@@ -2,6 +2,9 @@ package com.jarvis.perso
 
 import android.content.Context
 import androidx.core.content.edit
+import com.jarvis.perso.core.Facts
+import com.jarvis.perso.core.Questions
+import com.jarvis.perso.core.Recipes
 import com.jarvis.perso.core.levenshtein
 import com.jarvis.perso.core.normalize
 import com.jarvis.perso.core.similarity
@@ -27,31 +30,31 @@ class Memory(context: Context) {
 
     private fun save(facts: List<String>) { current.value = facts; shelf.write(facts.map { JSONObject().put("texte", it) }) }
 
-    /** Renvoie faux si ça ressemble à un secret : la mémoire part avec les demandes faites à l'IA. */
+    /** Renvoie faux si ça ressemble à un secret : la mémoire part avec les demandes faites à l'IA. Une information plus récente remplace l'ancienne. */
     fun remember(fact: String): Boolean {
         val text = fact.trim().trimEnd('.').take(300)
         if (text.isEmpty() || SECRET.containsMatchIn(normalize(text))) return false
-        save((facts.filterNot { normalize(it) == normalize(text) } + text.replaceFirstChar(Char::uppercase)).takeLast(MAX))
+        save((facts.filterNot { normalize(it) == normalize(text) || Facts.replaces(text, it) } + text.replaceFirstChar(Char::uppercase)).takeLast(MAX))
         return true
     }
 
     /** Les souvenirs qui parlent de [about]. */
-    fun about(about: String): List<String> {
-        val wanted = words(about)
-        if (wanted.isEmpty()) return emptyList()
-        return facts.filter { fact ->
-            val said = words(fact)
-            similarity(fact, about) > 0.8 || wanted.count { w -> said.any { it == w || w.length > 4 && levenshtein(it, w) <= 1 } } >= maxOf(1, wanted.size * 2 / 3)
-        }
-    }
+    fun about(about: String): List<String> = facts.filter { speaks(it, about) }
 
     fun forget(fact: String) = save(facts - fact)
     fun clear() = save(emptyList())
 
-    private fun words(text: String) = normalize(text).split(' ').filter { it.length > 2 && it !in SMALL }
-
     companion object {
         private const val MAX = 100
+
+        /** [note] parle de [about] : on y retrouve l'essentiel de ses mots. */
+        internal fun speaks(note: String, about: String): Boolean {
+            fun words(text: String) = normalize(text).split(' ').filter { it.length > 2 && it !in SMALL }
+            val wanted = words(about)
+            val said = words(note)
+            return wanted.isNotEmpty() && (similarity(note, about) > 0.8 || wanted.count { w -> said.any { it == w || w.length > 4 && levenshtein(it, w) <= 1 } } >= maxOf(1, wanted.size * 2 / 3))
+        }
+
         private val current = MutableStateFlow<List<String>?>(null)
         val flow: StateFlow<List<String>?> get() = current
         private val SECRET = Regex("\\b(?:mot de passe|mots de passe|code (?:pin|secret|de (?:ma |la )?carte|de securite|bancaire)|carte (?:bancaire|bleue|de credit)|numero de carte|iban|cryptogramme)\\b")
@@ -60,19 +63,116 @@ class Memory(context: Context) {
     }
 }
 
-/** « Quand je dis bonne nuit, coupe le son et éteins la lampe ». */
-data class Routine(val name: String, val orders: String)
+/**
+ * Ce que l'IA lui a appris, et qu'il sait ensuite refaire ou redire sans elle : ni clé, ni crédit, ni Internet.
+ * Rien ne s'efface quand la clé change ou que le crédit finit.
+ */
+class Learned(context: Context) {
+    /** Les ordres simples qui font [request], dite aussi comme dans [others]. [place] : l'application où il faut déjà être, si rien ne l'ouvre. */
+    data class Way(val request: String, val orders: String, val place: String? = null, val others: List<String> = emptyList()) {
+        internal fun means(text: String) = Recipes.same(request, text) || others.any { Recipes.same(it, text) }
+    }
+
+    /** [lasting] : la réponse vaut pour toujours. Sinon elle ne sert que si l'IA n'est pas là, avec sa date : [day], en jours depuis 1970. */
+    data class Answer(val question: String, val text: String, val day: Long, val lasting: Boolean, val others: List<String> = emptyList()) {
+        internal val keys by lazy { (others + question).mapTo(HashSet(), ::keyOf) }
+    }
+
+    private val wayShelf = Shelf(context, "gestes")
+    private val answerShelf = Shelf(context, "reponses")
+
+    init {
+        if (allWays.value == null) allWays.value = wayShelf.read().map { Way(it.getString("demande"), it.getString("ordres"), it.optString("lieu").ifEmpty { null }, it.others()) }
+        if (allAnswers.value == null) allAnswers.value = answerShelf.read().map { Answer(it.getString("question"), it.getString("reponse"), it.getLong("jour"), it.getBoolean("durable"), it.others()) }
+    }
+
+    val ways: List<Way> get() = allWays.value.orEmpty()
+    val answers: List<Answer> get() = allAnswers.value.orEmpty()
+
+    private fun saveWays(list: List<Way>) {
+        allWays.value = list
+        wayShelf.write(list.map { JSONObject().put("demande", it.request).put("ordres", it.orders).put("lieu", it.place.orEmpty()).put("autres", JSONArray(it.others)) })
+    }
+
+    private fun saveAnswers(list: List<Answer>) {
+        allAnswers.value = list
+        answerShelf.write(list.map { JSONObject().put("question", it.question).put("reponse", it.text).put("jour", it.day).put("durable", it.lasting).put("autres", JSONArray(it.others)) })
+    }
+
+    private fun JSONObject.others(): List<String> = optJSONArray("autres")?.let { list -> List(list.length(), list::getString) }.orEmpty()
+
+    // --- Refaire ---
+
+    /** La même demande, si l'on est au bon endroit : « like la vidéo » n'a pas les mêmes gestes partout. */
+    fun way(request: String, front: String?): Way? = ways.lastOrNull { (it.place == null || it.place == front) && it.means(request) }
+
+    /** Les ordres d'une demande presque pareille, à un nom ou un message près. */
+    fun adapted(request: String, front: String?): String? =
+        ways.asReversed().firstNotNullOfOrNull { way -> if (way.place == null || way.place == front) Recipes.adapt(way.request, way.orders, request) else null }
+
+    /** Remplace la façon de faire d'avant, en gardant les autres mots avec lesquels on l'a demandée. */
+    fun keep(way: Way) {
+        val old = ways.filter { it.place == way.place && (way.others + way.request).any(it::means) }
+        val others = (old.flatMap { it.others + it.request } + way.others).filterNot { Recipes.same(it, way.request) }.distinctBy(::normalize).takeLast(MAX_OTHERS)
+        saveWays((ways - old.toSet() + way.copy(others = others)).takeLast(MAX_WAYS))
+    }
+    fun forget(way: Way) = saveWays(ways - way)
+
+    // --- Redire ---
+
+    fun answer(question: String): Answer? = answers.takeIf { it.isNotEmpty() }?.let { all -> keyOf(question).let { key -> all.lastOrNull { key in it.keys } } }
+
+    /** Une réponse durable n'est pas remplacée par une réponse du jour. */
+    fun keep(answer: Answer) {
+        val old = answers.filter { known -> known.keys.any { it in answer.keys } }
+        if (!answer.lasting && old.any { it.lasting }) return
+        val others = (old.flatMap { it.others + it.question } + answer.others).filterNot { keyOf(it) == keyOf(answer.question) }.distinctBy(::keyOf).takeLast(MAX_OTHERS)
+        saveAnswers((answers - old.toSet() + answer.copy(others = others)).takeLast(MAX_ANSWERS))
+    }
+    fun forget(answer: Answer) = saveAnswers(answers - answer)
+
+    /** Oublie ce qu'il avait appris pour cette demande-là. Renvoie faux s'il n'y avait rien. */
+    fun drop(request: String): Boolean {
+        val gone = ways.filter { it.means(request) } to answer(request)
+        if (gone.first.isNotEmpty()) saveWays(ways - gone.first.toSet())
+        gone.second?.let(::forget)
+        return gone.first.isNotEmpty() || gone.second != null
+    }
+
+    /** Oublie ce qui parle de [about], ou tout. Renvoie combien de choses. */
+    fun clear(about: String? = null): Int {
+        val (goneWays, goneAnswers) = ways.filter { about == null || Memory.speaks(it.request, about) } to answers.filter { about == null || Memory.speaks(it.question, about) }
+        if (goneWays.isNotEmpty()) saveWays(ways - goneWays.toSet())
+        if (goneAnswers.isNotEmpty()) saveAnswers(answers - goneAnswers.toSet())
+        return goneWays.size + goneAnswers.size
+    }
+
+    companion object {
+        private const val MAX_WAYS = 200
+        private const val MAX_ANSWERS = 200
+        private const val MAX_OTHERS = 6
+        private val allWays = MutableStateFlow<List<Way>?>(null)
+        private val allAnswers = MutableStateFlow<List<Answer>?>(null)
+        val wayFlow: StateFlow<List<Way>?> get() = allWays
+        val answerFlow: StateFlow<List<Answer>?> get() = allAnswers
+        internal fun reload() { allWays.value = null; allAnswers.value = null }
+        private fun keyOf(question: String) = Questions.key(question) ?: normalize(question)
+    }
+}
+
+/** « Quand je dis bonne nuit, coupe le son et éteins la lampe ». [shown] : ses gestes ont été montrés une fois, et non dictés. */
+data class Routine(val name: String, val orders: String, val shown: Boolean = false)
 
 class Routines(context: Context) {
     private val shelf = Shelf(context, "routines")
 
-    init { if (current.value == null) current.value = shelf.read().map { Routine(it.getString("nom"), it.getString("ordres")) } }
+    init { if (current.value == null) current.value = shelf.read().map { Routine(it.getString("nom"), it.getString("ordres"), it.optBoolean("montree")) } }
 
     val all: List<Routine> get() = current.value.orEmpty()
 
-    private fun save(routines: List<Routine>) { current.value = routines; shelf.write(routines.map { JSONObject().put("nom", it.name).put("ordres", it.orders) }) }
+    private fun save(routines: List<Routine>) { current.value = routines; shelf.write(routines.map { JSONObject().put("nom", it.name).put("ordres", it.orders).put("montree", it.shown) }) }
 
-    fun add(name: String, orders: String) = save(all.filterNot { normalize(it.name) == normalize(name) } + Routine(name.trim(), orders.trim()))
+    fun add(name: String, orders: String, shown: Boolean = false) = save(all.filterNot { normalize(it.name) == normalize(name) } + Routine(name.trim(), orders.trim(), shown))
     fun remove(routine: Routine) = save(all - routine)
 
     /** La routine dont [text] est le nom, à une faute de transcription près. */

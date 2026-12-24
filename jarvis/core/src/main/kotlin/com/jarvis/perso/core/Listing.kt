@@ -7,6 +7,7 @@ data class Box(val left: Int, val top: Int, val right: Int, val bottom: Int) {
     val height get() = bottom - top
     val empty get() = width <= 0 || height <= 0
     val area: Long get() = if (empty) 0 else width.toLong() * height
+    fun holds(other: Box) = left <= other.left && top <= other.top && right >= other.right && bottom >= other.bottom
 }
 
 /** Un morceau d'écran, tel qu'Android le décrit : un bloc, un texte, une image. */

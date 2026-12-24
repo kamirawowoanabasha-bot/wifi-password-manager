@@ -26,6 +26,8 @@ interface LiveHost {
     fun speaking(text: String?)
     /** Le micro n'entend pas la voix de Jarvis : on peut lui parler par-dessus. */
     fun openMic(): Boolean
+    /** L'IA vient de répondre à une question sans se servir du téléphone. */
+    fun answered(question: String, answer: String) {}
     /** Fait ce que l'IA demande. Peut poser une question à l'utilisateur avec [LiveTalk.aside]. */
     suspend fun run(tool: String, input: JSONObject): ToolResult
 }
@@ -78,6 +80,13 @@ class LiveTalk(private val link: LiveLink, private val host: LiveHost, private v
         private var heardLine = 0L
         private val said = StringBuilder()
         private var saidLine = 0L
+
+        /** La question à laquelle il répond en ce moment. Google l'écrit parfois trop tard : [fresh] dit si c'est bien celle qu'on vient de poser. */
+        private var asked = ""
+        private var fresh = false
+        private var turnAt = 0L
+        /** Il a fallu agir pour répondre. */
+        private var acted = false
 
         /** Google est en train d'envoyer une réponse. */
         private var arriving = false
@@ -158,7 +167,7 @@ class LiveTalk(private val link: LiveLink, private val host: LiveHost, private v
                 is LiveEvent.Said -> { arriving = true; if (!skipping) say(event.text) }
                 is LiveEvent.Audio -> { arriving = true; if (!skipping) play(event) }
                 LiveEvent.Interrupted -> { hush(); endTurn() }
-                LiveEvent.TurnDone -> endTurn()
+                LiveEvent.TurnDone -> { if (asked.isNotEmpty() && fresh && !acted && said.isNotBlank()) host.answered(asked, said.toString().trim()); endTurn() }
                 is LiveEvent.Call -> call(event)
                 is LiveEvent.CallsCancelled -> event.ids.forEach { tasks.remove(it)?.cancel() }
                 is LiveEvent.Resumable -> handle = event.handle
@@ -167,7 +176,7 @@ class LiveTalk(private val link: LiveLink, private val host: LiveHost, private v
         }
 
         private fun hear(text: String) {
-            if (heard.isEmpty()) { heardLine = openingLine; openingLine = 0 }
+            if (heard.isEmpty()) { fresh = openingLine != 0L || lastVoice > turnAt; heardLine = openingLine; openingLine = 0 }
             heard.append(text)
             val shown = heard.toString().trim()
             if (shown.isEmpty()) return
@@ -178,6 +187,7 @@ class LiveTalk(private val link: LiveLink, private val host: LiveHost, private v
         }
 
         private fun say(text: String) {
+            if (heard.isNotBlank()) asked = "$asked $heard".trim()
             heard.setLength(0)
             said.append(text)
             val shown = said.toString().trim()
@@ -188,7 +198,7 @@ class LiveTalk(private val link: LiveLink, private val host: LiveHost, private v
         }
 
         /** La réponse est entièrement arrivée ; il reste peut-être à l'écouter. */
-        private fun endTurn() { arriving = false; skipping = false; said.setLength(0); saidLine = 0; heard.setLength(0) }
+        private fun endTurn() { arriving = false; skipping = false; said.setLength(0); saidLine = 0; heard.setLength(0); asked = ""; acted = false; turnAt = now() }
 
         private fun play(audio: LiveEvent.Audio) {
             val speaker = out ?: output(audio.rate).also { out = it }
@@ -283,6 +293,7 @@ class LiveTalk(private val link: LiveLink, private val host: LiveHost, private v
 
         private fun call(call: LiveEvent.Call) {
             if (call.id in tasks) return
+            acted = true
             if (call.name == "end_conversation") { goodbyeAt = now(); socket?.answer(call, "D'accord.", failed = false, later = false); return }
             if (call.name == "stop_task") { val any = tasks.isNotEmpty(); stopTasks(); socket?.answer(call, if (any) "Arrêté." else "Rien n'était en cours.", failed = false, later = false); return }
             if (!talking) show(Phase.WORKING)
@@ -339,7 +350,7 @@ class LiveTalk(private val link: LiveLink, private val host: LiveHost, private v
         }
 
         val FUNCTIONS: JSONArray = JSONArray()
-            .put(function("phone_command", "Fait tout de suite un ordre simple sur le téléphone. Donne l'ordre en français, comme l'utilisateur l'a dit. Exemples : « ouvre YouTube », « appelle Maman », « envoie un message WhatsApp à Karim pour dire que j'arrive », « mets un réveil à 7 heures 30 », « rappelle-moi dans 10 minutes de sortir le plat », « allume la lampe », « volume à 40 », « mets Stromae sur Spotify », « emmène-moi à la gare de Lyon », « lis mes notifications », « active la caméra pour les gestes ».", false, Triple("command", "STRING", "L'ordre en français")))
+            .put(function("phone_command", "Fait tout de suite un ordre simple sur le téléphone. Donne l'ordre en français, comme l'utilisateur l'a dit. Exemples : « ouvre YouTube », « appelle Maman », « envoie un message WhatsApp à Karim pour dire que j'arrive », « mets un réveil à 7 heures 30 », « rappelle-moi dans 10 minutes de sortir le plat », « allume la lampe », « volume à 40 », « mets Stromae sur Spotify », « emmène-moi à la gare de Lyon », « lis mes notifications », « clique sur le troisième son de ma playlist Akimbo sur Spotify », « active la caméra pour les gestes ».", false, Triple("command", "STRING", "L'ordre en français")))
             .put(function("use_apps", "Fait une tâche en plusieurs étapes dans les applications du téléphone, en regardant l'écran et en touchant à la place de l'utilisateur. Par exemple lire ou résumer des messages, régler une option, chercher quelque chose dans une appli. Peut prendre une minute : préviens en deux mots avant.", true, Triple("task", "STRING", "La tâche complète, avec tous les détails utiles")))
             .put(function("look", "Regarde avec la caméra du téléphone. Tu reçois ensuite la photo.", false, Triple("camera", "STRING", "back : ce que l'utilisateur vise. front : l'utilisateur lui-même.")))
             .put(function("remember", "Retient durablement une information que l'utilisateur te demande de retenir.", false, Triple("fact", "STRING", "L'information, en une phrase à la première personne, comme l'utilisateur la dirait")))

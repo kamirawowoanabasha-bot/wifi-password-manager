@@ -2,11 +2,13 @@ package com.jarvis.perso
 
 import android.accessibilityservice.AccessibilityService
 import android.view.accessibility.AccessibilityNodeInfo
+import com.jarvis.perso.core.Act
 import com.jarvis.perso.core.Command
 import com.jarvis.perso.core.Labels
 import com.jarvis.perso.core.Listing
 import com.jarvis.perso.core.NameMatcher
 import com.jarvis.perso.core.Ranks
+import com.jarvis.perso.core.Recipes
 import com.jarvis.perso.core.Row
 import com.jarvis.perso.core.Tally
 import com.jarvis.perso.core.Thing
@@ -51,7 +53,7 @@ class Finder(
         val app = opening
         opening = null; leaving = null; doorway = false; pressed = null
         val control = PhoneControlService.instance ?: return delay(1_500)
-        if (app == null) control.settled() else control.settled(app = app, capMs = 6_000)
+        control.settled(app = app, capMs = if (app == null) 2_200 else 6_000)
     }
 
     // --- Regarder ---
@@ -149,9 +151,9 @@ class Finder(
 
     /**
      * Appuie sur ce qui s'appelle [label]. [patient] : l'ordre en suit d'autres, la page peut encore charger.
-     * [approve] a le dernier mot avant d'appuyer.
+     * [on] : l'état voulu, si c'est un interrupteur. [approve] a le dernier mot avant d'appuyer.
      */
-    suspend fun click(label: String, exact: Boolean = false, patient: Boolean = false, approve: suspend (String) -> Boolean = { true }): String {
+    suspend fun click(label: String, exact: Boolean = false, patient: Boolean = false, on: Boolean? = null, approve: suspend (String) -> Boolean = { true }): String {
         val wanted = Wanted(label, exact)
         val limit = if (opening != null) OPENING_MS else if (patient) PATIENT_MS else 1_500L
         val cap = if (patient || wanted.listed) 25_000L else 8_000L
@@ -181,9 +183,24 @@ class Finder(
         // La barre de lecture ne vaut que s'il n'y a rien d'autre.
         val found = hit ?: wanted.best(service().screen(), player = true)?.takeIf { it.score >= NameMatcher.SURE }
             ?: throw NotPossible(if (searched != null) "Je ne vois pas « $label », même en faisant défiler." else "Je ne vois pas « $label » à l'écran.", aiMayHelp = true)
+        val switch = if (on == null) null else found.screen.toggle(found.element.piece) ?: throw NotPossible("Je ne trouve pas l'interrupteur « $label ».", aiMayHelp = true)
+        if (switch != null && switch.checked == on) return ""
         if (!approve(found.element.label)) throw NotPossible("D'accord, je n'appuie pas.")
-        if (!press(found)) throw NotPossible("Je n'arrive pas à appuyer sur « $label ».", aiMayHelp = true)
+        if (!press(found.screen, switch ?: found.element.piece, found.element.label)) throw NotPossible("Je n'arrive pas à appuyer sur « $label ».", aiMayHelp = true)
         return ""
+    }
+
+    /** L'ordre qui referait plus tard cet appui sur [element], ou null si aucun nom ne le désigne à coup sûr. */
+    fun order(screen: Screen, element: Element): Act? {
+        fun finds(name: String) = Wanted(name, exact = true).best(screen)?.takeIf { it.score >= NameMatcher.SURE }?.element
+        val row = screen.line(element)
+        // Une ligne à interrupteur qui ouvre aussi une page : ce n'est l'interrupteur que si on touche l'interrupteur.
+        val switch = screen.toggle(element.piece)?.takeIf { it.info == element.node || !it.clickable }
+        val names = Recipes.names(element.label)
+        if (switch == null) return names.firstOrNull { finds(it)?.box == element.box }?.let { Act(Recipes.quote("clique sur", it), row = row?.title) }
+        val line = screen.elements.filter { it.kind != "case" && it.box.top < switch.box.bottom && it.box.bottom > switch.box.top }.flatMap { Recipes.names(it.label) }
+        return (line + names).firstOrNull { name -> finds(name)?.let { screen.toggle(it.piece)?.info == switch.info } == true }
+            ?.let { Act(Recipes.quote(if (switch.checked) "décoche" else "coche", it), row = row?.title) }
     }
 
     fun press(hit: Hit): Boolean = press(hit.screen, hit.element.piece, hit.element.label)

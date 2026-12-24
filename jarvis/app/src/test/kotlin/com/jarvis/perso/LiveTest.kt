@@ -58,8 +58,10 @@ class LiveTest {
         override fun microphone(to: ((ShortArray, Boolean) -> Unit)?) { microphone = to }
         override fun speaking(text: String?) { this@LiveTest.speaking += text }
         override fun openMic() = false
+        override fun answered(question: String, answer: String) { replies += question to answer }
         override suspend fun run(tool: String, input: JSONObject) = answer(tool, input)
     }
+    private val replies = CopyOnWriteArrayList<Pair<String, String>>()
 
     @Before fun prepare() { server.start(); Chat.open(app); Chat.clear() }
     @After fun stop() { server.close(); JarvisState.phase.value = JarvisState.Phase.OFF }
@@ -124,6 +126,7 @@ class LiveTest {
             delay(100); later(3_000)
         }
         assertEquals(LiveTalk.End.Goodbye, end)
+        assertEquals(listOf("Quel temps fait-il ?" to "Il fait beau."), replies)
         assertEquals(listOf(Chat.Who.ME to "Quel temps fait-il ?", Chat.Who.JARVIS to "Il fait beau."), Chat.lines.value.map { it.who to it.text })
         assertFalse(JarvisState.live.value); assertEquals(null, microphone)
 
@@ -255,6 +258,23 @@ class LiveTest {
         val reply = received.first { it.has("toolResponse") }.getJSONObject("toolResponse").getJSONArray("functionResponses").getJSONObject(0)
         assertEquals("WHEN_IDLE", reply.getString("scheduling"))
         assertEquals(listOf("regarde mes mails"), Chat.lines.value.map { it.text })
+    }
+
+    @Test fun `une question ecrite trop tard n'est pas attribuee a la reponse suivante`() {
+        link()
+        lateinit var socket: WebSocket
+        google { ws, _ -> socket = ws }
+        conversation {
+            until("la ligne") { microphone != null && JarvisState.live.value }
+            // Google n'écrit la première question qu'une fois sa réponse finie, et ne transcrit pas la deuxième.
+            listOf(said("Tokyo."), turnDone, heard("Quelle est la capitale du Japon ?"), said("Rome."), turnDone).forEach(socket::send)
+            until("les réponses") { Chat.lines.value.count { it.who == Chat.Who.JARVIS } == 2 }
+            later(500); microphone!!(ShortArray(512) { 1 }, true)
+            listOf(heard("Et le plus haut sommet ?"), said("L'Everest."), turnDone).forEach(socket::send)
+            until("la bonne") { replies.isNotEmpty() }
+            talk.leave(); delay(100); later(3_000)
+        }
+        assertEquals(listOf("Et le plus haut sommet ?" to "L'Everest."), replies)
     }
 
     @Test fun `lit tous les morceaux d'un message`() {

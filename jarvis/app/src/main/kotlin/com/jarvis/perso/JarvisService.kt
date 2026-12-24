@@ -25,12 +25,21 @@ import com.jarvis.perso.core.CommandParser
 import com.jarvis.perso.core.Direction
 import com.jarvis.perso.core.Echo
 import com.jarvis.perso.core.EyesMode
+import com.jarvis.perso.core.Facts
 import com.jarvis.perso.core.Gesture
 import com.jarvis.perso.core.Hearing
 import com.jarvis.perso.core.NameLearner
+import com.jarvis.perso.core.Questions
+import com.jarvis.perso.core.Recipes
+import com.jarvis.perso.core.Reply
 import com.jarvis.perso.core.Step
 import com.jarvis.perso.core.WakeWord
+import com.jarvis.perso.core.aboutLast
+import com.jarvis.perso.core.dependsOnScreen
+import com.jarvis.perso.core.informs
+import com.jarvis.perso.core.needsCalm
 import com.jarvis.perso.core.normalize
+import com.jarvis.perso.core.standsAlone
 import com.jarvis.perso.core.toShorts
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -42,6 +51,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
+import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -73,6 +83,7 @@ class JarvisService : LifecycleService() {
     private lateinit var gemini: Ai
     private lateinit var talk: LiveTalk
     private lateinit var memory: Memory
+    private lateinit var learned: Learned
     private lateinit var routines: Routines
     private lateinit var persona: Persona
 
@@ -101,6 +112,16 @@ class JarvisService : LifecycleService() {
     /** Dernière demande comprise, pour « encore ». */
     private var lastRequest: String? = null
 
+    /** Dernière demande, comprise ou non, pour « c'est pas ça ». */
+    private var lastAsked: String? = null
+
+    /** L'application qui était à l'écran au moment de la demande. */
+    private var origin: String? = null
+
+    /** Ce que l'IA a répondu en dernier, pour « retiens ta réponse », et ce qu'elle a fait pour ça. */
+    private class Exchange(val question: String, val answer: String, val trail: Trail = Trail())
+    private var lastExchange: Exchange? = null
+
     /** Ligne de la demande en cours dans la discussion. */
     private var line = 0L
 
@@ -125,6 +146,7 @@ class JarvisService : LifecycleService() {
         Chat.open(this)
         settings = Settings(this)
         memory = Memory(this)
+        learned = Learned(this)
         routines = Routines(this)
         persona = Persona(settings, memory, routines)
         voice = Voice(this, settings)
@@ -363,6 +385,7 @@ class JarvisService : LifecycleService() {
             else -> { ears.talking(text); ears.muted = true }
         }
         override fun openMic() = settings.liveTalkOver || wearsHeadphones(this@JarvisService)
+        override fun answered(question: String, answer: String) { keep(question, answer); lastExchange = Exchange(question, answer) }
         override suspend fun run(tool: String, input: JSONObject): ToolResult = try { liveTool(tool, input) } catch (e: NotPossible) { ToolResult(e.message.orEmpty(), isError = true) }
     }
 
@@ -382,11 +405,26 @@ class JarvisService : LifecycleService() {
 
     private suspend fun liveTool(tool: String, input: JSONObject): ToolResult = when (tool) {
         "phone_command" -> orderFromTalk(input.getString("command"))
-        "use_apps" -> ToolResult(gemini.ask(input.getString("task"), situation() + "\n" + persona.about(), null, hands()))
+        "use_apps" -> useApps(input.getString("task"))
         "look" -> { progress("Je regarde"); ToolResult("Voici la photo, prise à l'instant.", photo(input.optString("camera") == "front")) }
         "remember" -> ToolResult(remember(input.getString("fact")))
         "forget" -> ToolResult(forget(input.getString("about")))
         else -> ToolResult("Fonction inconnue : $tool", isError = true)
+    }
+
+    /** Une tâche que l'IA de la conversation confie à celle qui sait se servir des applications, sauf si Jarvis sait déjà la faire. */
+    private suspend fun useApps(task: String): ToolResult {
+        // La prochaine fois, c'est peut-être l'oreille du téléphone qui entendra les mots de l'utilisateur. Google les écrit parfois trop tard : on vérifie que ce sont bien ceux-là.
+        val said = JarvisState.heard.value.takeIf { Recipes.alike(it, task) }
+        origin = PhoneControlService.instance?.front()
+        val done = mutableListOf<String>()
+        var problem: String? = null
+        try { (byHeart(task, done) ?: said?.let { byHeart(it, done) })?.let { return ToolResult(it) } } catch (e: NotPossible) {
+            if (!e.aiMayHelp) throw e
+            problem = OUTDATED + e.message
+        }
+        val trail = Trail(done, origin)
+        return ToolResult(digest(task, gemini.ask(task, context(problem, done), null, hands(trail)), trail, listOfNotNull(said)))
     }
 
     /** Un ordre transmis par l'IA. Ceux que l'utilisateur vient de dire lui-même n'ont pas besoin d'être confirmés. */
@@ -400,14 +438,14 @@ class JarvisService : LifecycleService() {
         for ((i, step) in orders.withIndex()) {
             val command = step.command ?: return ToolResult("« ${step.text} » n'est pas un ordre simple. Utilise use_apps.", isError = true)
             if (command is Command.Look) return ToolResult("Utilise la fonction look.", isError = true)
-            if (i > 0 && needsCalm(command)) actions.settle()
+            if (i > 0 && command.needsCalm) actions.settle()
             if (command !in dictated) hands().run("phone_command", JSONObject().put("command", step.text)).let { if (it.isError) return it else answers += it.text }
             else { progress(step.text.replaceFirstChar(Char::uppercase)); repeat(step.times) { n -> if (n > 0) delay(900); execute(command, patient = i > 0)?.takeIf { n == 0 && it.isNotBlank() }?.let { answers += it } } }
         }
         return ToolResult(answers.joinToString(" ").ifEmpty { "Fait." })
     }
 
-    private fun hands() = AgentHands(actions, ::confirm, ::photo, ::progress)
+    private fun hands(trail: Trail = Trail()) = AgentHands(actions, ::confirm, ::photo, ::progress, trail)
 
     /** Montre ce qu'il fait dans les applications, étape par étape. [keep] : le garde dans la discussion. */
     private fun progress(step: String, keep: Boolean = true) {
@@ -466,22 +504,36 @@ class JarvisService : LifecycleService() {
         var text = said
         var audio = recording
         if (CommandParser.parse(said) == Command.Again) { text = lastRequest ?: return say("Je n'ai encore rien fait à recommencer."); audio = null }
-        routines.find(text)?.let { text = it.orders; audio = null }
+        val routine = routines.find(text)?.also { text = it.orders; audio = null }
         val plan = CommandParser.plan(text)
         val only = plan.singleOrNull()
         val command = only?.command
-        if (plan.all { it.command != null }) lastRequest = text
+        if (command != null && command.aboutLast) { execute(command)?.let { say(it) }; return }
+        lastAsked = text
+        origin = PhoneControlService.instance?.front()
+
+        val understood = plan.all { it.command != null }
+
+        // D'abord ce qu'il sait déjà : c'est immédiat, et ça ne coûte rien.
+        val done = mutableListOf<String>()
+        try { byHeart(text, done, plan)?.let { lastRequest = text; say(it); return } } catch (e: NotPossible) {
+            if (!e.aiMayHelp || !settings.hasApiKey && !understood) throw e
+            if (settings.hasApiKey) { say(think(text, audio, OUTDATED + e.message, done) { if (understood) follow(plan, text, null) else e.message.orEmpty() }); return }
+        }
+        if (!understood) known(text)?.let { say(it); return }
+
+        if (understood) lastRequest = text
         when {
             command != null && only.times == 1 -> try {
-                execute(command)?.let { say(it) }
+                execute(command, careful = routine?.shown == true)?.let { say(it) }
             } catch (e: NotPossible) {
-                if (e.aiMayHelp && settings.hasApiKey) say(think(text, audio, e.message) { e.message.orEmpty() }) else throw e
+                if (e.aiMayHelp && settings.hasApiKey) say(think(text, audio, "Un premier essai sans IA n'a pas suffi : ${e.message}") { e.message.orEmpty() }) else throw e
             }
             // Une question ou une demande libre : autant en discuter. Une suite d'ordres, elle, va droit à l'agent.
             only != null && command == null && audio != null && canTalk() && converse(audio.toShorts(), line) -> Unit
-            plan.any { it.command == null } && settings.hasApiKey -> say(think(text, audio) { if (only != null) withoutAi(text) else follow(plan, text, null) })
+            !understood && settings.hasApiKey -> say(think(text, audio) { if (only != null) withoutAi(text) else follow(plan, text, null) })
             only != null && command == null -> say(withoutAi(text))
-            else -> say(follow(plan, text, audio))
+            else -> say(follow(plan, text, audio, careful = routine?.shown == true))
         }
     }
 
@@ -495,10 +547,87 @@ class JarvisService : LifecycleService() {
         is Command.Look -> look(command)
         is Command.Remember -> remember(command.fact)
         Command.Recall -> recall()
-        is Command.Forget -> forget(command.about)
+        is Command.Forget -> if (command.routine) forgetRoutine(command.about.orEmpty()) else forget(command.about)
+        Command.Keep -> keepLast()
+        is Command.AskAi -> askAi(command.question)
         is Command.Routine -> learn(command)
         Command.Again -> null
+        is Command.Call -> if (careful && !confirm("J'appelle ${command.contact} ?")) "D'accord, je n'appelle pas." else actions.run(command, patient, careful)
         else -> actions.run(command, patient, careful)
+    }
+
+    // --- Ce que Jarvis sait sans l'IA ---
+
+    /**
+     * Refait ce que l'IA a déjà montré pour cette demande, ou pour une autre qui n'en diffère que par un nom. Null s'il ne sait pas ;
+     * lève une [NotPossible] si ça ne marche plus, et [done] dit jusqu'où il est allé.
+     */
+    private suspend fun byHeart(text: String, done: MutableList<String>, plan: List<Step> = CommandParser.plan(text)): String? {
+        if (text.isBlank() || learned.ways.isEmpty() || !unlocked()) return null
+        val orders = learned.way(text, origin)?.orders
+            // Un ordre clair se fait tel quel, sauf « ouvre la story de Karim », qui n'est pas une application.
+            ?: learned.adapted(text, origin)?.takeIf { plan.any { step -> step.command == null || step.command is Command.OpenApp && !actions.hasApp((step.command as Command.OpenApp).name) } }
+            ?: return null
+        Log.i("Jarvis", "Déjà appris : $orders")
+        return follow(CommandParser.plan(orders), text, null, careful = true, strict = true, done)
+    }
+
+    /** Répond à une question sans l'IA : avec ce que l'utilisateur lui a confié, ou une réponse déjà donnée qui n'a pas pu changer. */
+    private fun known(text: String): String? {
+        if (unlocked()) Facts.answering(text, memory.facts).takeIf { it.isNotEmpty() }?.let { facts -> return facts.joinToString(" ") { "${Facts.toYou(it).replaceFirstChar(Char::uppercase)}." } }
+        val answer = learned.answer(text)?.takeIf { it.lasting } ?: return null
+        Chat.add(Chat.Who.STEP, "Je m'en souviens : pas besoin de l'IA")
+        return answer.text
+    }
+
+    /** Garde de la réponse de l'IA ce qui pourra resservir sans elle. [others] : la demande, dite avec d'autres mots. Renvoie ce qu'il faut dire. */
+    private fun digest(asked: String, answer: String, trail: Trail, others: List<String> = emptyList()): String {
+        val reply = Reply.read(answer)
+        for (fact in reply.facts) if (Facts.told(asked, fact) && memory.remember(fact)) Chat.add(Chat.Who.STEP, "Noté dans ma mémoire : $fact")
+        // La demande telle que l'IA l'a comprise. Mal entendue aujourd'hui, elle le sera peut-être encore de la même façon : on garde les deux.
+        val request = reply.request ?: asked
+        val wordings = others + asked
+        when {
+            !trail.used -> keep(reply.question ?: request, reply.said, wordings + request, lasting = reply.question != null)
+            trail.once || trail.place == packageName || actions.isHome(trail.place) -> Unit
+            else -> Recipes.learn(request, reply.said, trail.acts)?.let { orders ->
+                learned.keep(Learned.Way(request, orders, trail.place, wordings))
+                Chat.add(Chat.Who.STEP, "C'est retenu : la prochaine fois, je le ferai sans l'IA")
+            }
+        }
+        lastExchange = Exchange(request, reply.said, trail)
+        return reply.said
+    }
+
+    /** [lasting] : l'IA pense que la réponse vaudra encore dans plusieurs années. [others] : la question, telle qu'elle a été posée. */
+    private fun keep(question: String, answer: String, others: List<String> = emptyList(), lasting: Boolean = false) {
+        val text = Questions.worth(answer) ?: return
+        if (Questions.key(question) == null || Questions.passing(question)) return
+        learned.keep(Learned.Answer(question, text, LocalDate.now().toEpochDay(), lasting && Questions.lasting(question), others.filter { Questions.key(it) != null && !Questions.passing(it) }))
+    }
+
+    /** « Retiens ta réponse ». */
+    private fun keepLast(): String {
+        val last = lastExchange ?: return "Je n'ai pas encore de réponse à retenir. Pose-moi d'abord ta question."
+        return when {
+            last.trail.acts.isNotEmpty() -> if (learned.ways.any { it.means(last.question) }) "C'est déjà fait : je saurai le refaire sans l'IA." else "Ça, je ne saurai pas le refaire seul. Montre-moi une fois : dis « regarde-moi faire »."
+            last.trail.used -> "Cette réponse dépendait de ce que je voyais à ce moment-là. La prochaine fois, il faudra que je regarde de nouveau."
+            else -> { learned.keep(Learned.Answer(last.question, last.answer.take(1_000), LocalDate.now().toEpochDay(), lasting = true)); "C'est retenu. Je te le redirai même sans l'IA." }
+        }
+    }
+
+    /** « Demande à l'IA… ». Sans [question], ce que Jarvis vient de dire ou de faire n'était pas le bon : il l'oublie, et l'IA reprend la demande. */
+    private suspend fun askAi(question: String?): String {
+        val text = question ?: lastAsked ?: return "Dis-moi d'abord ce que tu veux."
+        val gone = question == null && learned.drop(text)
+        if (!settings.hasApiKey) return when {
+            question != null -> "Pour demander à l'IA, il me faut une clé. Elle est gratuite, tout est expliqué dans l'application Jarvis."
+            gone -> "D'accord, je l'oublie."
+            else -> "Redis-le-moi autrement, ou montre-moi : dis « regarde-moi faire »."
+        }
+        lastAsked = text
+        val problem = if (question == null) "L'utilisateur vient de dire que ta dernière réponse, ou ce que tu viens de faire, n'était pas ce qu'il voulait : fais autrement." else null
+        return think(text, null, problem) { if (gone) "D'accord, je l'oublie." else withoutAi(text) }
     }
 
     // --- Mémoire et routines ---
@@ -513,13 +642,24 @@ class JarvisService : LifecycleService() {
     }
 
     private suspend fun forget(about: String?): String {
-        if (memory.facts.isEmpty()) return "Je n'ai rien retenu pour l'instant."
-        val gone = if (about == null) memory.facts else memory.about(about)
-        return when {
-            gone.isEmpty() -> "Je n'ai rien retenu là-dessus."
-            gone.size > 1 && !confirm(if (about == null) "J'oublie tout ce que tu m'as demandé de retenir ?" else "J'oublie ces ${gone.size} choses : ${gone.joinToString(" ; ")} ?") -> "D'accord, je garde tout."
-            else -> { gone.forEach(memory::forget); if (about == null) "C'est oublié." else "C'est oublié : ${gone.joinToString(" ; ")}." }
+        if (about == null) return when {
+            memory.facts.isEmpty() && learned.ways.isEmpty() && learned.answers.isEmpty() -> "Je n'ai rien retenu pour l'instant."
+            !confirm("J'oublie tout : ce que tu m'as dit de toi, et ce que l'IA m'a appris ?") -> "D'accord, je garde tout."
+            else -> { memory.clear(); learned.clear(); "C'est oublié." + if (routines.all.isEmpty()) "" else " Tes routines, elles, sont toujours là." }
         }
+        val gone = memory.about(about)
+        return when {
+            gone.isEmpty() -> if (learned.clear(about) > 0) "C'est oublié." else "Je n'ai rien retenu là-dessus."
+            gone.size > 1 && !confirm("J'oublie ces ${gone.size} choses : ${gone.joinToString(" ; ")} ?") -> "D'accord, je garde tout."
+            else -> { gone.forEach(memory::forget); "C'est oublié : ${gone.joinToString(" ; ")}." }
+        }
+    }
+
+    private suspend fun forgetRoutine(name: String): String {
+        val routine = routines.find(name) ?: return "Je n'ai pas de routine « $name »."
+        if (!confirm("J'oublie la routine « ${routine.name} » ?")) return "D'accord, je la garde."
+        routines.remove(routine)
+        return "C'est oublié."
     }
 
     private fun learn(routine: Command.Routine): String {
@@ -538,36 +678,36 @@ class JarvisService : LifecycleService() {
         if (talk.active) talk.aside { speak(text) } else { cancelWork(); job = lifecycleScope.launch { say(text); idle() } }
     }
 
-    /** Fait les ordres l'un après l'autre. Si l'un coince, l'IA prend la suite quand elle est là ; sinon on fait ce qu'on peut. */
-    private suspend fun follow(plan: List<Step>, text: String, audio: FloatArray?, careful: Boolean = false): String {
+    /**
+     * Fait les ordres l'un après l'autre. Si l'un coince, l'IA prend la suite quand elle est là ; sinon on fait ce qu'on peut.
+     * [strict] : lève plutôt une [NotPossible] au premier qui coince. [done] : reçoit les ordres réussis.
+     */
+    private suspend fun follow(plan: List<Step>, text: String, audio: FloatArray?, careful: Boolean = false, strict: Boolean = false, done: MutableList<String> = mutableListOf()): String {
         val answers = mutableListOf<String>()
         val problems = mutableListOf<String>()
-        val done = mutableListOf<String>()
         var stuck = false
         var moved = false
         for ((i, step) in plan.withIndex()) {
             val command = step.command
             // Après un échec, toucher l'écran au hasard serait risqué : on ne reprend qu'aux ordres qui se suffisent.
-            if (stuck && (command == null || dependsOnScreen(command))) { if (command == null) problems += "Je n'ai pas compris « ${step.text} »."; continue }
+            if (stuck && (command == null || command.dependsOnScreen)) { if (command == null) problems += "Je n'ai pas compris « ${step.text} »."; continue }
             stuck = false
             if (command == null) { problems += "Je n'ai pas compris « ${step.text} »."; stuck = true; continue }
             progress("${i + 1}/${plan.size}  ${step.text}")
-            if (moved && needsCalm(command)) { actions.settle(); moved = false }
+            if (moved && command.needsCalm) { actions.settle(); moved = false }
             try {
                 repeat(step.times) { n ->
                     if (n > 0) delay(900)
                     val said = execute(command, patient = done.isNotEmpty(), careful)
-                    if (n == 0 && informs(command)) said?.takeIf { it.isNotBlank() }?.let { answers += it }
+                    if (n == 0 && command.informs) said?.takeIf { it.isNotBlank() }?.let { answers += it }
                 }
                 if (!JarvisState.running.value || command == Command.Stop) return ""
                 done += step.text
-                moved = moved || !standsAlone(command)
+                moved = moved || !command.standsAlone
                 JarvisState.phase.value = Phase.WORKING
             } catch (e: NotPossible) {
-                if (e.aiMayHelp && settings.hasApiKey) {
-                    val sofar = if (done.isEmpty()) "" else " Déjà fait : ${done.joinToString(" ; ")}."
-                    return (answers + think(text, audio, "« ${step.text} » a échoué : ${e.message}$sofar") { e.message.orEmpty() }).joinToString(" ")
-                }
+                if (strict) throw e
+                if (e.aiMayHelp && settings.hasApiKey) return (answers + think(text, audio, "Un premier essai sans IA n'a pas suffi : « ${step.text} » a échoué. ${e.message}", done) { e.message.orEmpty() }).joinToString(" ")
                 problems += e.message.orEmpty()
                 stuck = true
             }
@@ -575,42 +715,28 @@ class JarvisService : LifecycleService() {
         return (answers + problems).ifEmpty { listOf("C'est fait.") }.joinToString(" ")
     }
 
-    /** Rien à voir avec l'écran : inutile d'attendre avant, ou après. */
-    private fun standsAlone(command: Command) = when (command) {
-        is Command.Volume, is Command.Torch, is Command.Alarm, is Command.Timer, is Command.Remind, Command.ReadReminders, Command.CancelReminders, Command.Time, Command.Date, Command.Battery,
-        is Command.Remember, Command.Recall, is Command.Forget, is Command.Teach, is Command.Routine, is Command.Gestures, Command.CameraOff, Command.Greeting, Command.Help, Command.Stop, Command.Sleep -> true
-        else -> false
-    }
-
-    /** Ceux qui cherchent un bouton patientent eux-mêmes, et pas du tout s'ils le voient déjà. Les autres attendent que l'écran se calme. */
-    private fun needsCalm(command: Command) = !standsAlone(command) && command !is Command.Click && command !is Command.Pick && command !is Command.OpenApp && command !is Command.SearchHere
-
-    private fun dependsOnScreen(command: Command) = when (command) {
-        is Command.OpenApp -> command.inside
-        is Command.Pick, Command.Enter, is Command.Click, is Command.TypeText, is Command.SearchHere, is Command.Swipe, is Command.Scroll, Command.Back, Command.ReadScreen, Command.TakePhoto, is Command.MediaControl -> true
-        else -> false
-    }
-
-    /** Ordres dont la réponse compte, contrairement à « J'ouvre Discord ». */
-    private fun informs(command: Command) = when (command) {
-        is Command.OpenApp, is Command.OpenSettings, is Command.WebSearch, is Command.PlayOn, is Command.Torch, is Command.Volume, Command.Greeting -> false
-        else -> true
-    }
-
     private fun unlocked(): Boolean = !getSystemService(KeyguardManager::class.java).isKeyguardLocked
 
-    /** [problem] : ce qui a empêché Jarvis de le faire sans IA. [otherwise] : ce qu'il fait si l'IA n'est pas disponible. */
-    private suspend fun think(text: String, audio: FloatArray?, problem: String? = null, otherwise: suspend () -> String): String {
+    /** [problem] : ce qui a empêché Jarvis de le faire sans IA. [done] : ce qu'il avait déjà fait. [otherwise] : ce qu'il fait si l'IA n'est pas disponible. */
+    private suspend fun think(text: String, audio: FloatArray?, problem: String? = null, done: List<String> = emptyList(), otherwise: suspend () -> String): String {
         if (!unlocked()) return "Déverrouille d'abord ton téléphone."
-        val context = situation(line) + "\n" + persona.about() + if (problem == null) "" else "\nUn premier essai sans IA n'a pas suffi : $problem"
-        return fallback.answer({ ai.ask(text, context, null, hands(), audio?.takeIf { it.isNotEmpty() }?.let(::wav)) }, otherwise)
+        val trail = Trail(done, origin)
+        return fallback.answer({ digest(text, ai.ask(text, context(problem, done), null, hands(trail), audio?.takeIf { it.isNotEmpty() }?.let(::wav)), trail) }, otherwise)
     }
+
+    private fun context(problem: String?, done: List<String>) = listOfNotNull(situation(line), persona.about(), problem, done.takeIf { it.isNotEmpty() }?.joinToString(" ; ", "Déjà fait, sans l'IA : ", ".")).joinToString("\n")
 
     private val ai: Ai get() = if (settings.usesClaude) claude else gemini
 
-    private fun withoutAi(text: String): String = when {
-        CommandParser.looksLikeQuestion(text) && unlocked() -> actions.search(text)
-        else -> "Je n'ai pas compris « $text ». Dis « Jarvis, aide » pour des exemples."
+    private fun withoutAi(text: String): String {
+        val old = learned.answer(text)
+        val day = old?.let { LocalDate.ofEpochDay(it.day) }
+        return when {
+            old != null && (old.lasting || day == LocalDate.now()) -> old.text
+            old != null -> "Le ${day!!.format(DateTimeFormatter.ofPattern(if (day.year == LocalDate.now().year) "d MMMM" else "d MMMM yyyy", Locale.FRANCE))}, l'IA m'avait répondu : ${old.text}"
+            CommandParser.looksLikeQuestion(text) && unlocked() -> actions.search(text)
+            else -> "Je n'ai pas compris « $text ». Dis « Jarvis, aide » pour des exemples, ou montre-moi une fois : dis « regarde-moi faire »."
+        }
     }
 
     private suspend fun look(command: Command.Look): String {
@@ -619,7 +745,7 @@ class JarvisService : LifecycleService() {
         bubble("📷 Je regarde…")
         val picture = photo(command.front)
         val context = situation(line) + "\n" + persona.about() + "\nLa photo vient d'être prise avec la caméra ${if (command.front) "avant" else "arrière"}."
-        return ai.ask(command.question, context, picture, hands())
+        return digest(command.question, ai.ask(command.question, context, picture, hands()), Trail().apply { used = true; once = true })
     }
 
     private suspend fun photo(front: Boolean): ByteArray {
@@ -919,6 +1045,7 @@ class JarvisService : LifecycleService() {
         @VisibleForTesting var newEyes: (JarvisService, (Gesture) -> Unit, (Gesture) -> Unit) -> Eyes =
             { service, onGesture, onHold -> CameraEyes(service, service, onGesture, onHold) }
 
+        private const val OUTDATED = "Les gestes retenus la dernière fois ne marchent plus : "
         private const val FOLLOW_MS = 6_000L
         /** Personne ne lit plus : l'entraînement s'arrête, pour que Jarvis réponde de nouveau. */
         private const val READER_MS = 60_000L

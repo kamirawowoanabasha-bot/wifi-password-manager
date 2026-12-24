@@ -22,6 +22,7 @@ import android.telecom.TelecomManager
 import android.telephony.PhoneNumberUtils
 import android.telephony.TelephonyManager
 import android.view.KeyEvent
+import com.jarvis.perso.core.Act
 import com.jarvis.perso.core.Channel
 import com.jarvis.perso.core.Command
 import com.jarvis.perso.core.CommandParser
@@ -33,6 +34,7 @@ import com.jarvis.perso.core.Numbers
 import com.jarvis.perso.core.Safety
 import com.jarvis.perso.core.SettingsPage
 import com.jarvis.perso.core.Thing
+import com.jarvis.perso.core.Utterance
 import com.jarvis.perso.core.VolumeFader
 import com.jarvis.perso.core.normalize
 import java.time.LocalDateTime
@@ -81,17 +83,17 @@ class PhoneActions(
             is Command.Timer -> timer(command.seconds)
             is Command.MediaControl -> media(command.action)
             is Command.PlayOn -> play(command)
-            is Command.WebSearch -> search(command.query)
+            is Command.WebSearch -> look(command.query, patient)
             is Command.Navigate -> navigate(command)
             is Command.OpenSettings -> settings(command.page)
             is Command.Scroll -> { finder.moving(control.screen()); done(control.scroll(command.direction), "Je n'arrive pas à faire défiler ici.") }
             is Command.Swipe -> { finder.moving(control.screen()); done(control.swipe(command.direction), "Je n'arrive pas à glisser ici.") }
-            is Command.Click -> finder.click(command.label, command.exact, patient, approve)
+            is Command.Click -> finder.click(command.label, command.exact, patient, command.on, approve)
             is Command.Pick -> pick(command, patient, approve)
-            Command.Enter -> enter()
+            Command.Enter -> enter(careful)
             is Command.SearchHere -> searchHere(command.query, patient)
             is Command.Teach -> teach(command)
-            is Command.TypeText -> done(control.type(command.text, append = true), "Je ne vois pas de champ où écrire. Touche d'abord la zone de texte.")
+            is Command.TypeText -> done(control.type(command.text, append = !command.whole), "Je ne vois pas de champ où écrire. Touche d'abord la zone de texte.")
             is Command.Remind -> remind(command)
             Command.ReadReminders -> reminders.all.let { list -> if (list.isEmpty()) "Tu n'as aucun rappel." else "Tu as ${list.size} rappel${if (list.size > 1) "s" else ""}. " + list.take(5).joinToString(" ") { "${it.what.ifEmpty { "Sans titre" }.replaceFirstChar(Char::uppercase)}, ${reminders.describe(it)}." } }
             Command.CancelReminders -> cancelReminders()
@@ -113,7 +115,7 @@ class PhoneActions(
             Command.Help -> "Tu peux me dire par exemple : ouvre YouTube, appelle Maman, envoie un message WhatsApp à Karim, mets un réveil à sept heures, " +
                 "rappelle-moi dans dix minutes de sortir le plat, monte le volume, lis mes notifications, ou plusieurs choses d'affilée : ouvre TikTok, scrolle trois fois et ouvre Snapchat. Tu peux aussi me dire : retiens que, puis ce que je dois savoir. Tout est dans l'application, page Aide."
             is Command.Gestures, Command.CameraOff, is Command.Look, Command.Stop, Command.Sleep, Command.Again,
-            is Command.Remember, Command.Recall, is Command.Forget, is Command.Routine, is Command.Show -> error("Géré par JarvisService")
+            is Command.Remember, Command.Recall, is Command.Forget, Command.Keep, is Command.AskAi, is Command.Routine, is Command.Show -> error("Géré par JarvisService")
         }
     }
 
@@ -128,6 +130,23 @@ class PhoneActions(
         return pm.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), PackageManager.ResolveInfoFlags.of(0))
             .map { App(it.loadLabel(pm).toString(), it.activityInfo.packageName) }
     }
+
+    /** « Mon profil sur TikTok » : ce qu'on y veut, et l'application, si elle est installée. */
+    private fun within(name: String): Pair<String, App>? {
+        val u = Utterance(name)
+        val found = Regex("^(.+) (?:sur|dans) (?:l |le |la |les |mon |ma )?(?:application |appli |app )?(.+)$").find(u.norm) ?: return null
+        val app = find(found.groupValues[2])?.takeIf { it.score >= NameMatcher.SURE } ?: return null
+        return u.originalOf(found.groups[1]!!.range) to app.item
+    }
+
+    /** [name] est celui d'une application installée. */
+    fun hasApp(name: String): Boolean = name == CommandParser.MUSIC || ALIASES[normalize(name)] == "camera" || MAIL.matches(normalize(name)) || (find(name)?.score ?: 0.0) >= NameMatcher.SURE
+
+    /** L'écran d'accueil, où les boutons sont des applications. */
+    fun isHome(app: String?): Boolean = app != null && app == context.packageManager.resolveActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME), PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_DEFAULT_ONLY.toLong()))?.activityInfo?.packageName
+
+    /** L'ordre qui referait plus tard cet appui, ou null si aucun nom ne désigne ce bouton à coup sûr. */
+    fun order(screen: Screen, element: Element): Act? = finder.order(screen, element)
 
     private fun find(name: String): Match<App>? {
         val known = apps()
@@ -149,6 +168,8 @@ class PhoneActions(
             if (app == null && MAIL.matches(wanted)) { launchFirst(Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_EMAIL)); return "J'ouvre tes mails." }
         }
         if (app != null && app.score >= NameMatcher.SURE) return open(app.item, patient)
+        // « Ouvre mon profil sur TikTok » : l'application d'abord, l'endroit ensuite.
+        within(name)?.let { (place, holder) -> open(holder, patient); return finder.click(place, patient = true, approve = approve) }
         val seeing = PhoneControlService.instance != null
         if (seeing) (if (patient) finder.glimpse(name) else finder.spot(name))?.let { hit ->
             if (!approve(hit.element.label)) throw NotPossible("D'accord, je n'appuie pas.")
@@ -224,15 +245,31 @@ class PhoneActions(
     private fun mailApps(): Set<String> = context.packageManager
         .queryIntentActivities(Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_EMAIL), PackageManager.ResolveInfoFlags.of(0)).mapTo(HashSet()) { it.activityInfo.packageName }
 
-    private suspend fun enter(): String {
+    private suspend fun enter(careful: Boolean): String {
         val screen = control.screen()
+        if (careful && !approvedText()) throw NotPossible("D'accord, je ne valide pas.")
         if (!control.pressEnter()) throw NotPossible("Je ne vois pas de texte à valider. Touche d'abord la zone où tu écris.", aiMayHelp = true)
         finder.moving(screen)
         return ""
     }
 
+    /** Valider une recherche ne risque rien ; le reste demande l'accord. */
+    suspend fun approvedText(): Boolean {
+        val field = control.focusedField() ?: return true
+        val hint = normalize(listOfNotNull(field.hintText, field.viewIdResourceName?.substringAfter('/'), field.contentDescription).joinToString(" "))
+        return QUERY.containsMatchIn(hint) || confirm("Je valide « ${control.fieldText(field).take(200)} » ?")
+    }
+
+    /** « Des baskets noires sur Vinted » : dans l'application si elle est là, sinon sur Internet. */
+    private suspend fun look(query: String, patient: Boolean): String {
+        val (what, app) = (if (PhoneControlService.instance != null) within(query) else null) ?: return search(query)
+        open(app, patient)
+        return searchHere(what, patient = true)
+    }
+
     /** Cherche dans l'application ouverte : bouton ou champ de recherche, texte, puis touche Entrée. */
-    private suspend fun searchHere(query: String, patient: Boolean): String {
+    private suspend fun searchHere(asked: String, patient: Boolean): String {
+        val query = asked.replace(Regex("(?i)^(?:des |du |de la |de l['’]|une? )"), "")
         val failure = "Je ne trouve pas la recherche dans cette application."
         val limit = if (patient) 15_000L else 3_000L
         val button = finder.first("la recherche", limit) { SEARCH.containsMatchIn(normalize(it.label)) } ?: throw NotPossible(failure, aiMayHelp = true)
@@ -552,6 +589,8 @@ class PhoneActions(
         private val MAIL = Regex("(?:mes |nos |ma |la )?(?:mails?|emails?|e mails?|boite (?:mail|de reception|aux lettres)|messagerie|courriels?|hotmail)")
         private val SEARCH = Regex("^(?:rechercher?|search|recherche)\\b|\\brechercher\\b")
         private val FIELD = Regex("\\b(?:rechercher?|search|ecouter|listen|chercher|trouver)\\b")
+        /** Un champ de recherche ou d'adresse. */
+        private val QUERY = Regex("search|recherch|cherch|url|query|adresse web")
 
         /** Autres noms sous lesquels on connaît certaines applications. */
         private val NICKNAMES = mapOf("com.microsoft.office.outlook" to listOf("Hotmail"), "com.google.android.gm" to listOf("Mails"), "com.twitter.android" to listOf("Twitter"))

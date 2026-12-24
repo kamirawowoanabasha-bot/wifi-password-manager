@@ -1,13 +1,43 @@
 package com.jarvis.perso
 
 import android.accessibilityservice.AccessibilityService
+import com.jarvis.perso.core.Act
 import com.jarvis.perso.core.Command
 import com.jarvis.perso.core.CommandParser
 import com.jarvis.perso.core.Direction
 import com.jarvis.perso.core.NameMatcher
+import com.jarvis.perso.core.Recipes
 import com.jarvis.perso.core.Safety
-import com.jarvis.perso.core.normalize
+import com.jarvis.perso.core.dependsOnScreen
+import com.jarvis.perso.core.leads
 import org.json.JSONObject
+
+/**
+ * Les gestes faits pour une demande, écrits comme des ordres : de quoi la refaire sans l'IA.
+ * [done] : ceux que Jarvis avait déjà faits seul. [start] : l'application qui était à l'écran avant eux.
+ */
+class Trail(done: List<String> = emptyList(), start: String? = null) {
+    val acts = mutableListOf<Act>()
+    /** L'application où il fallait déjà être. Null si l'un des gestes en ouvre une avant d'y toucher. */
+    var place: String? = null
+        private set
+    private var free = false
+    /** L'un de ces gestes ne se referait pas à l'aveugle : une photo, une lecture… */
+    var once = false
+    /** L'IA s'est servie du téléphone, au moins pour le regarder. */
+    var used = done.isNotEmpty()
+
+    init { done.forEach { add(Act(it, moved = true), start) } }
+
+    /** [front] : l'application à l'écran à ce moment-là. */
+    fun add(act: Act?, front: String?) {
+        if (act == null) { once = true; return }
+        val commands = CommandParser.plan(act.order).mapNotNull { it.command }
+        if (!free && place == null && commands.firstOrNull { it.leads || it.dependsOnScreen }?.dependsOnScreen == true) place = front
+        free = free || commands.any { it.leads }
+        acts += act
+    }
+}
 
 /** Traduit les choix de l'IA en actions, avec des garde-fous qu'elle ne peut pas contourner. */
 class AgentHands(
@@ -16,11 +46,13 @@ class AgentHands(
     private val photo: suspend (front: Boolean) -> ByteArray,
     /** Raconte à l'utilisateur ce qui se passe, étape par étape. */
     private val tell: (String) -> Unit = {},
+    private val trail: Trail = Trail(),
 ) : Hands {
     private var seen: Screen? = null
 
     override suspend fun run(tool: String, input: JSONObject): ToolResult = try {
-        act(tool, input)
+        trail.used = true
+        act(tool, input).also { if (it === REFUSED) trail.once = true }
     } catch (e: NotPossible) {
         ToolResult(e.message.orEmpty(), isError = true)
     }
@@ -44,7 +76,7 @@ class AgentHands(
         "scroll" -> { scroll(input.optString("direction")); look() }
         "system_action" -> { system(input.optString("action")); look() }
         "do_steps" -> steps(input)
-        "take_photo" -> { tell("Je prends une photo"); ToolResult("Photo prise à l'instant", photo(input.optString("camera") == "front")) }
+        "take_photo" -> { trail.once = true; tell("Je prends une photo"); ToolResult("Photo prise à l'instant", photo(input.optString("camera") == "front")) }
         else -> ToolResult("Outil inconnu : $tool", isError = true)
     }
 
@@ -108,20 +140,28 @@ class AgentHands(
         tell("J'ouvre $name")
         val said = try { actions.openApp(name) } catch (e: NotPossible) { throw NotPossible("${e.message}\nApplications installées : ${actions.appNames()}") }
         actions.settle()
+        trail.add(Act(Recipes.quote("ouvre", name), moved = true), null)
         return said
     }
 
     private suspend fun type(text: String, field: Element?) {
-        guard(control.screen())
+        val screen = control.screen()
+        guard(screen)
         tell("J'écris « ${text.take(80)} »")
+        // Entre plusieurs champs, celui-ci n'est retrouvé que si on le touche d'abord.
+        val others = field != null && !field.node.isFocused && screen.elements.count { it.kind == "champ" } > 1
+        val first = if (others) actions.order(screen, field) else null
         if (!control.type(text, field)) throw NotPossible("Impossible d'écrire ici (aucun champ, ou champ de mot de passe).")
         control.settled()
+        if (others) trail.add(first, screen.packageName)
+        trail.add(Act(Recipes.quote("écris", text)), screen.packageName)
     }
 
     private suspend fun scroll(direction: String) {
-        guard(control.screen())
+        val screen = control.screen()
+        guard(screen)
         tell("Je fais défiler")
-        val before = control.signature()
+        val before = screen.signature
         when (direction) {
             "up" -> control.scroll(Direction.UP)
             "left" -> control.swipe(Direction.LEFT)
@@ -129,6 +169,7 @@ class AgentHands(
             else -> control.scroll(Direction.DOWN)
         }
         control.settled(before)
+        trail.add(Act(when (direction) { "up" -> Recipes.UP; "left" -> "glisse à gauche"; "right" -> "glisse à droite"; else -> Recipes.DOWN }), screen.packageName)
     }
 
     private suspend fun system(name: String) {
@@ -140,25 +181,37 @@ class AgentHands(
             "quick_settings" -> AccessibilityService.GLOBAL_ACTION_QUICK_SETTINGS
             else -> throw NotPossible("Action inconnue.")
         }
-        val before = control.signature()
+        val screen = control.screen()
         control.performGlobalAction(action)
-        control.settled(before)
+        control.settled(screen.signature)
+        when (name) {
+            "back" -> trail.add(Act(Recipes.BACK), screen.packageName)
+            "home" -> trail.add(Act(Recipes.HOME, moved = true), null)
+            "quick_settings" -> trail.add(Act("réglages rapides", moved = true), null)
+            else -> trail.once = true
+        }
     }
 
     /** Renvoie faux si l'utilisateur a refusé. */
     private suspend fun tap(target: Element): Boolean {
-        guard(control.screen())
+        var screen = control.screen()
+        guard(screen)
         // Le bouton doit être encore là, avec le même libellé que celui que l'IA a vu.
         if (!target.node.refresh()) throw NotPossible("L'écran a changé. Rappelle observe_screen.")
         if (Safety.needsConfirmation(target.label, target.node.contentDescription?.toString(), target.viewId?.substringAfter('/'))) {
-            val draft = control.screen().elements.firstOrNull { it.kind == "champ" && control.fieldText(it.node).isNotBlank() }?.let { control.fieldText(it.node) }
+            val draft = screen.elements.firstOrNull { it.kind == "champ" && control.fieldText(it.node).isNotBlank() }?.let { control.fieldText(it.node) }
             val about = if (draft != null && PhoneControlService.isSendButton(target)) " pour envoyer : « ${draft.take(200)} »" else ""
             if (!confirm("J'appuie sur « ${target.label.take(60)} »$about ?")) return false
+            screen = control.screen()
         }
         tell("J'appuie sur « ${target.label.take(60)} »")
-        val before = control.signature()
+        val there = screen.elements.firstOrNull { it.node == target.node } ?: screen.elements.firstOrNull { it.label == target.label && it.box == target.box }
+        val act = there?.let { actions.order(screen, it) }
         if (!control.click(target)) throw NotPossible("Cet élément ne réagit pas.")
-        control.settled(before)
+        val moved = control.settled(screen.signature).differs(screen.texts)
+        // Sur l'écran d'accueil, les boutons sont des applications.
+        if (act != null && actions.isHome(screen.packageName)) trail.add(Act(act.order.replaceBefore('«', "ouvre "), moved = true), null)
+        else trail.add(act?.let { Act(it.order, moved, it.row) }, screen.packageName)
         return true
     }
 
@@ -166,13 +219,11 @@ class AgentHands(
     private suspend fun enter(): Boolean {
         val screen = control.screen()
         guard(screen)
-        val field = control.focusedField() ?: throw NotPossible("Aucun champ actif.")
-        val hint = normalize(listOfNotNull(field.hintText, field.viewIdResourceName?.substringAfter('/'), field.contentDescription).joinToString(" "))
-        val isSearch = Regex("search|recherch|cherch|url|query|adresse web").containsMatchIn(hint)
-        if (!isSearch && !confirm("Je valide « ${control.fieldText(field).take(200)} » ?")) return false
-        val before = control.signature()
+        if (control.focusedField() == null) throw NotPossible("Aucun champ actif.")
+        if (!actions.approvedText()) return false
         if (!control.pressEnter()) throw NotPossible("La touche Entrée n'est pas disponible ici.")
-        control.settled(before)
+        control.settled(screen.signature)
+        trail.add(Act(Recipes.ENTER, moved = true), screen.packageName)
         return true
     }
 
@@ -186,16 +237,20 @@ class AgentHands(
             when (command) {
                 is Command.TypeText, is Command.SearchHere -> return ToolResult("Utilise tap ou type_text.", isError = true)
                 is Command.Teach, is Command.Gestures, Command.CameraOff, is Command.Look, Command.Stop, Command.Sleep, Command.Again,
-                is Command.Remember, Command.Recall, is Command.Forget, is Command.Routine, is Command.Show, Command.CancelReminders -> return ToolResult("Ordre réservé à l'utilisateur.", isError = true)
-                is Command.Call -> if (!confirm("J'appelle ${command.contact} ?")) return ToolResult("L'utilisateur a refusé.", isError = true)
+                is Command.Remember, Command.Recall, is Command.Forget, Command.Keep, is Command.AskAi, is Command.Routine, is Command.Show, Command.CancelReminders -> return ToolResult("Ordre réservé à l'utilisateur.", isError = true)
+                is Command.Call -> if (!confirm("J'appelle ${command.contact} ?")) return REFUSED
                 Command.ReadScreen -> return look()
                 Command.Enter -> { if (!enter()) return REFUSED; continue }
+                // Ce qu'elle a lu ou cherché aura changé la prochaine fois.
+                Command.ReadNotifications, Command.ReadReminders, Command.Time, Command.Date, Command.Battery, is Command.WebSearch -> trail.once = true
                 else -> Unit
             }
             tell(step.text.replaceFirstChar(Char::uppercase))
             val chooses = command is Command.Click || command is Command.Pick
             if (chooses) guard(control.screen()) else if (i > 0 && command !is Command.OpenApp) actions.settle()
+            val place = PhoneControlService.instance?.front()
             repeat(step.times) { actions.run(command, patient = i > 0, careful = true).takeIf(String::isNotEmpty)?.let(answers::add) }
+            trail.add(Act(step.text, moved = true), place)
             if (chooses) { actions.settle(); if (i == steps.lastIndex) return look("Fait.") }
         }
         return ToolResult(answers.joinToString(" ").ifEmpty { "Fait." })

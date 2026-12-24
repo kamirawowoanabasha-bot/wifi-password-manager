@@ -13,7 +13,9 @@ import android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction
 import android.view.accessibility.AccessibilityWindowInfo
 import com.jarvis.perso.core.Box
 import com.jarvis.perso.core.Direction
+import com.jarvis.perso.core.Listing
 import com.jarvis.perso.core.Piece
+import com.jarvis.perso.core.Row
 import com.jarvis.perso.core.normalize
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -28,6 +30,9 @@ class Node(val info: AccessibilityNodeInfo, override val box: Box, override val 
     override val heading = info.isHeading
     override val position = info.collectionItemInfo?.rowIndex
     override val scrollable = info.isScrollable && !sideways()
+    val checkable = info.isCheckable
+    @Suppress("DEPRECATION") // Android 16 a un état de plus, « en partie coché », que l'on compte comme non coché.
+    val checked = info.isChecked
 
     /** Un carrousel, ou des onglets que l'on glisse : ils ne font pas défiler la page. */
     private fun sideways(): Boolean {
@@ -135,6 +140,24 @@ class Screen(val packageName: String?, val elements: List<Element>, val roots: L
         page.any(::turns)
     }
 
+    /** Ce qui entoure [piece], du plus proche au plus lointain. */
+    private fun around(piece: Node): List<Node> {
+        fun path(node: Node): List<Node>? = if (node === piece) emptyList() else node.inside.firstNotNullOfOrNull { path(it) }?.plus(node)
+        return roots.firstNotNullOfOrNull(::path).orEmpty()
+    }
+
+    /** L'interrupteur de cette ligne, s'il n'y en a qu'un. */
+    fun toggle(piece: Node): Node? {
+        fun switches(node: Node): List<Node> = if (!node.visible) emptyList() else if (node.checkable) listOf(node) else node.inside.flatMap(::switches)
+        for (area in listOf(piece) + around(piece).filter { it.box.height < height / 5 }) switches(area).let { found -> if (found.isNotEmpty()) return found.singleOrNull() }
+        return null
+    }
+
+    /** La ligne de liste où se trouve [element]. Une vidéo en plein écran n'en est pas une, ni de simples boutons l'un sous l'autre. */
+    fun line(element: Element): Row? = Listing.find(page)?.let { list ->
+        list.rows.firstOrNull { it.piece.box.height < height / 2 && it.piece.box.holds(element.box) && (list.scroller != null || it.texts.size > 1) }
+    }
+
     /** Un onglet du bas de l'écran. */
     fun isTab(piece: Node): Boolean = piece.box.top > height * 84 / 100 && piece.box.top >= (scroller?.box?.bottom ?: 0)
     fun isHigh(piece: Node): Boolean = piece.box.bottom < height * 16 / 100
@@ -174,6 +197,9 @@ class PhoneControlService : AccessibilityService() {
 
     // --- Lecture de l'écran ---
 
+    /** L'application au premier plan, sans lire tout son écran. */
+    fun front(): String? = rootInActiveWindow?.packageName?.toString()
+
     fun screen(): Screen {
         val height = resources.displayMetrics.heightPixels
         val roots = windows.orEmpty()
@@ -191,18 +217,18 @@ class PhoneControlService : AccessibilityService() {
     private fun collect(piece: Node, insideControl: Boolean, out: MutableList<Element>) {
         if (out.size >= MAX_ELEMENTS || !piece.visible) return
         val node = piece.info
-        val control = node.isClickable || node.isEditable || node.isCheckable
+        val control = node.isClickable || node.isEditable || piece.checkable
         if (control || (piece.label.isNotEmpty() && !insideControl)) {
             val label = piece.label.ifEmpty { if (control) piece.innerText() else "" }.ifEmpty { piece.id?.substringAfter("/")?.replace('_', ' ') ?: "" }
             if (label.isNotEmpty() || node.isEditable) {
                 val kind = when {
                     node.isEditable -> "champ"
-                    node.isCheckable -> "case"
+                    piece.checkable -> "case"
                     node.isClickable -> "bouton"
                     else -> "texte"
                 }
                 val states = listOfNotNull(
-                    "coché".takeIf { node.isCheckable && node.isChecked },
+                    "coché".takeIf { piece.checkable && piece.checked },
                     "sélectionné".takeIf { node.isSelected },
                     "actif".takeIf { node.isFocused && node.isEditable },
                     "désactivé".takeIf { !node.isEnabled },
@@ -234,7 +260,7 @@ class PhoneControlService : AccessibilityService() {
     }
 
     fun focusedField(): AccessibilityNodeInfo? =
-        findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.takeIf { it.isEditable }
+        findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.takeIf { it.isEditable } ?: screen().elements.firstOrNull { it.kind == "champ" && it.node.isFocused }?.node
 
     fun fieldText(node: AccessibilityNodeInfo): String = if (node.isShowingHintText || node.isPassword) "" else node.text?.toString().orEmpty()
 
@@ -300,19 +326,20 @@ class PhoneControlService : AccessibilityService() {
 
     /**
      * Attend que l'écran ait fini de bouger, au lieu de patienter à l'aveugle : deux lectures identiques de suite.
-     * [before] : l'écran d'avant l'action, pour lui laisser le temps de réagir. [app] : l'application qui doit s'ouvrir.
+     * [before] : l'écran d'avant l'action, pour lui laisser le temps de réagir. [app] : l'application qui doit s'ouvrir. Renvoie le nouvel écran.
      */
-    suspend fun settled(before: Int? = null, app: String? = null, capMs: Long = 2_200) {
+    suspend fun settled(before: Int? = null, app: String? = null, capMs: Long = 2_200): Screen {
         val start = now()
-        var last = signature()
+        var last = screen()
         while (now() - start < capMs) {
             delay(STEP_MS)
             val screen = screen()
             val time = now() - start
             val reacted = if (before == null) time >= CALM_MS else screen.signature != before || time >= SLOW_MS
-            if (screen.signature == last && reacted && (app == null || time >= SLOW_MS && screen.packageName == app)) return
-            last = screen.signature
+            if (screen.signature == last.signature && reacted && (app == null || time >= SLOW_MS && screen.packageName == app)) return screen
+            last = screen
         }
+        return last
     }
 
     /** Attend qu'un élément apparaisse, par exemple le bouton « Envoyer » d'une conversation qui s'ouvre. */

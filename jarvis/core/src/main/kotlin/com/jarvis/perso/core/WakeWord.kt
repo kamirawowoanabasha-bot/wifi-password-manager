@@ -75,8 +75,8 @@ object WakeWord {
 
     /** Un ordre sans ambiguïté : « lance la partie sans moi » n'ouvre aucune application. */
     private fun firm(text: String): Boolean = when (val command = CommandParser.plan(text).first().command) {
-        // « Regarde-moi faire » et « le troisième son » se disent aussi à quelqu'un d'autre.
-        null, is Command.Show -> false
+        // « Regarde-moi faire », « c'est pas ça » et « le troisième son » se disent aussi à quelqu'un d'autre.
+        null, is Command.Show, is Command.AskAi, Command.Keep -> false
         is Command.Pick -> CommandParser.startsWithVerb(text)
         is Command.OpenApp -> normalize(command.name).split(' ').size <= 2 || command.name == CommandParser.MUSIC
         else -> true

@@ -61,6 +61,8 @@ fun SettingsPage(ready: Ready, nav: Nav) = Page("Réglages", null) {
     val natural by Pack.VOICE.status.collectAsStateWithLifecycle()
     val ear by Pack.EAR.status.collectAsStateWithLifecycle()
     val facts by Memory.flow.collectAsStateWithLifecycle()
+    val ways by Learned.wayFlow.collectAsStateWithLifecycle()
+    val answers by Learned.answerFlow.collectAsStateWithLifecycle()
     val routines by Routines.flow.collectAsStateWithLifecycle()
     val reminders by Reminders.flow.collectAsStateWithLifecycle()
     val hearsWell = ear == PackStore.Status.Ready
@@ -76,7 +78,7 @@ fun SettingsPage(ready: Ready, nav: Nav) = Page("Réglages", null) {
     Heading("Ce qu'il sait")
     Panel {
         Door(R.drawable.ic_brain, "Intelligence et caractère", (if (!ready.key) "Aucune clé" else if (settings.usesClaude) "Claude" else "Google, gratuite") + " · " + settings.style.label, nav, Place.BRAIN)
-        Door(R.drawable.ic_memory, "Mémoire", count(facts.orEmpty().size, "chose retenue", "choses retenues", "Rien de retenu"), nav, Place.MEMORY)
+        Door(R.drawable.ic_memory, "Mémoire", count(listOf(facts, ways, answers).sumOf { it.orEmpty().size }, "chose retenue", "choses retenues", "Rien de retenu"), nav, Place.MEMORY)
         Door(R.drawable.ic_bolt, "Routines et mots à lui", count(routines.orEmpty().size, "routine", "routines", "Plusieurs ordres en une phrase"), nav, Place.ROUTINES)
         Door(R.drawable.ic_bell, "Rappels", count(reminders.orEmpty().size, "rappel prévu", "rappels prévus", "Aucun rappel"), nav, Place.REMINDERS)
     }
@@ -303,21 +305,46 @@ fun NameField() {
 @Composable
 fun MemoryPage(nav: Nav) = Page("Mémoire", nav.back) {
     val context = LocalContext.current
+    val settings = LocalSettings.current
     val memory = remember { Memory(context) }
+    val learned = remember { Learned(context) }
     val facts by Memory.flow.collectAsStateWithLifecycle()
+    val ways by Learned.wayFlow.collectAsStateWithLifecycle()
+    val answers by Learned.answerFlow.collectAsStateWithLifecycle()
     var asking by remember { mutableStateOf(false) }
     var problem by remember { mutableStateOf(false) }
-    Hint("Dis « Jarvis, retiens que ma voiture est au deuxième sous-sol », puis plus tard « où est ma voiture ? ». Pour effacer : « oublie ma voiture ».")
+    Heading("Ce que tu lui as dit")
     Panel {
         AddLine("Ajouter une chose à retenir") { problem = !memory.remember(it); !problem }
         if (problem) Text("Ça ressemble à un code ou à un mot de passe : Jarvis ne garde pas ce genre de choses.", color = MaterialTheme.colorScheme.error)
-        facts.orEmpty().asReversed().forEach { fact -> Item(fact, onDelete = { memory.forget(fact) }) }
-        if (facts.isNullOrEmpty()) Hint("Il n'a encore rien retenu.")
+        Newest(facts.orEmpty()) { fact -> Item(fact, onDelete = { memory.forget(fact) }) }
+        if (facts.isNullOrEmpty()) Hint("Dis « Jarvis, retiens que ma voiture est au deuxième sous-sol », puis plus tard « où est ma voiture ? ». Pour effacer : « oublie ma voiture ».")
+        else Hint("Ces notes sont jointes à tes questions quand c'est l'IA qui répond, donc envoyées à ${if (settings.usesClaude) "Anthropic" else "Google"} : n'y mets rien de secret.")
     }
-    if (!facts.isNullOrEmpty()) SideButton("Tout oublier") { asking = true }
-    Hint("Ces notes sont gardées sur ton téléphone. Elles sont jointes à tes questions quand c'est l'IA qui répond, donc envoyées à Google : n'y mets rien de secret.")
-    if (asking) Confirm("Oublier tout ce que Jarvis a retenu ?", "Tout oublier") { if (it) memory.clear(); asking = false }
+    Heading("Ce qu'il a appris à faire")
+    Panel {
+        if (ways.isNullOrEmpty()) Hint("Quand l'IA réussit une demande dans une appli, il retient ses gestes. La fois d'après, il la refait tout seul : sans IA, donc sans crédit.")
+        Newest(ways.orEmpty()) { way -> Item("« ${way.request.replaceFirstChar(Char::uppercase)} »", way.orders.replace("\n", ", puis ")) { learned.forget(way) } }
+    }
+    Heading("Les réponses qu'il connaît")
+    Panel {
+        if (answers.isNullOrEmpty()) Hint("Il garde les réponses de l'IA. Celles qui ne changent pas, il les redit aussitôt ; les autres, seulement si l'IA n'est plus là. Tu peux dire « retiens ta réponse ».")
+        Newest(answers.orEmpty()) { answer -> Item(answer.question.replaceFirstChar(Char::uppercase), answer.text) { learned.forget(answer) } }
+    }
+    if (listOf(facts, ways, answers).any { !it.isNullOrEmpty() }) SideButton("Tout oublier") { asking = true }
+    Hint("Tout reste sur ton téléphone, même quand ton crédit est fini ou que tu changes de clé. S'il a mal appris, dis « c'est pas ça ».")
+    if (asking) Confirm("Oublier tout ce que Jarvis a retenu ? Tes routines restent.", "Tout oublier") { if (it) { memory.clear(); learned.clear() }; asking = false }
 }
+
+/** Les plus récents d'abord, et le reste à la demande. */
+@Composable
+private fun <T> Newest(all: List<T>, item: @Composable (T) -> Unit) {
+    var open by rememberSaveable { mutableStateOf(false) }
+    all.asReversed().take(if (open) all.size else FEW).forEach { item(it) }
+    if (all.size > FEW && !open) SideButton("Voir les ${all.size - FEW} autres") { open = true }
+}
+
+private const val FEW = 6
 
 /** Champ d'ajout. [add] renvoie faux si la ligne est refusée. */
 @Composable
