@@ -16,17 +16,23 @@ class Music(
     private val tell: (String, Boolean) -> Unit,
     private val confirm: suspend (String) -> Boolean,
     /** Écrit ce texte dans la recherche qui vient de s'ouvrir, et la lance. */
-    private val ask: suspend (String) -> Unit,
+    private val ask: suspend (String, Element) -> Unit,
 ) {
     /** Appuie sur [label], où qu'il soit dans [app], que l'utilisateur appelle [name]. */
     suspend fun click(label: String, exact: Boolean, app: String, name: String, approve: suspend (String) -> Boolean): String {
         val last = paths.of(app, label)?.by ?: By.PAGE
         // À l'accueil, l'application propose ce qu'elle veut : seul le nom exact y compte, et sans aller loin.
         val home = finder.atStart
-        if (finder.seek(label, exact, turns = if (last != By.PAGE) 0 else if (home) 2 else Int.MAX_VALUE, By.PAGE, alikeMs = if (last != By.PAGE || home) Long.MAX_VALUE else 0, approve)) return ""
+        // Quand il a déjà fallu aller le chercher, inutile d'attendre qu'il apparaisse tout seul.
+        val here = if (last != By.PAGE) finder.glance(label, exact, approve) else finder.seek(label, exact, turns = if (home) 2 else Int.MAX_VALUE, By.PAGE, alikeMs = if (home) Long.MAX_VALUE else 0, approve)
+        if (here) return ""
+        val patience = if (home && last != By.PAGE) 12_000L else 2_000L
         val song = Labels.kindOf(label) == Thing.SONG
         val ways = when { last == By.SEARCH -> listOf(By.SEARCH, By.LIBRARY); song && last == By.PAGE -> listOf(By.SEARCH); else -> listOf(By.LIBRARY, By.SEARCH) }
-        for (way in ways) if (if (way == By.LIBRARY) library(label, exact, app, approve) else search(label, exact, app, approve)) return ""
+        for ((i, way) in ways.withIndex()) {
+            val limit = if (i == 0) patience else 2_000L
+            if (if (way == By.LIBRARY) library(label, exact, app, limit, approve) else search(label, exact, app, limit, approve)) return ""
+        }
         finder.closest?.let { finder.same(it) }?.takeIf { it.element.interactive && confirm("Je ne vois pas « $label ». Tu veux dire « ${it.element.short} » ?") }?.let { near ->
             if (!finder.press(near)) throw NotPossible("Je n'arrive pas à appuyer sur « ${near.element.short} ».", aiMayHelp = true)
             paths.found(app, label, near.element.label, by = By.SEARCH)
@@ -35,21 +41,21 @@ class Music(
         throw NotPossible("Je ne vois pas « $label », même en le cherchant dans $name.", aiMayHelp = true)
     }
 
-    /** Un onglet de [app]. S'il n'est pas là, c'est qu'une autre page le cache : on repart de la première. */
-    private suspend fun tab(app: String, name: String, match: Screen.(Element) -> Boolean): Finder.Hit? =
-        finder.first(name, 2_000, match) ?: if (finder.reset(app)) finder.first(name, 8_000, match) else null
+    /** Ce que donne [look], qui a un temps limité. Si rien ne vient, c'est qu'une autre page cache les onglets de [app] : on repart de la première. */
+    private suspend fun <T : Any> from(app: String, limitMs: Long, look: suspend (Long) -> T?): T? = look(limitMs) ?: if (finder.reset(app)) look(8_000) else null
 
-    private suspend fun library(label: String, exact: Boolean, app: String, approve: suspend (String) -> Boolean): Boolean {
-        val tab = tab(app, "la bibliothèque") { isTab(it.piece) && LIBRARY.containsMatchIn(normalize(it.label)) } ?: return false
+    private suspend fun library(label: String, exact: Boolean, app: String, limitMs: Long, approve: suspend (String) -> Boolean): Boolean {
+        val tab = from(app, limitMs) { limit -> finder.first("la bibliothèque", limit) { isTab(it.piece) && LIBRARY.containsMatchIn(normalize(it.label)) } } ?: return false
         tell("Je cherche « $label » dans ta bibliothèque", true)
         finder.press(tab)
-        return finder.seek(label, exact, turns = Int.MAX_VALUE, By.LIBRARY, alikeMs = 0, approve)
+        // Plus loin, la recherche ira plus vite.
+        return finder.seek(label, exact, turns = 8, By.LIBRARY, alikeMs = 0, approve)
     }
 
-    private suspend fun search(label: String, exact: Boolean, app: String, approve: suspend (String) -> Boolean): Boolean {
-        if (!bars.inApp(2_000) && !(finder.reset(app) && bars.inApp(8_000))) return false
+    private suspend fun search(label: String, exact: Boolean, app: String, limitMs: Long, approve: suspend (String) -> Boolean): Boolean {
+        val field = from(app, limitMs, bars::inApp) ?: return false
         tell("Je cherche « $label » dans l'application", true)
-        ask(if (exact) label else Labels.namesFor(label).let { it.getOrNull(1).takeIf { Labels.kindOf(label) != null } ?: label })
+        ask(if (exact) label else Labels.namesFor(label).let { it.getOrNull(1).takeIf { Labels.kindOf(label) != null } ?: label }, field)
         if (finder.seek(label, exact, turns = 1, By.SEARCH, alikeMs = 1_000, approve)) return true
         // Tout est mélangé dans les résultats : un filtre ne garde que les albums, ou que les titres.
         val kind = Labels.kindOf(label) ?: paths.of(app, label)?.kind ?: return false

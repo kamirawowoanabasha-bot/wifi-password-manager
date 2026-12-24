@@ -18,19 +18,27 @@ class Paths(context: Context) {
     data class Path(val name: String, val turns: Int = 0, val stays: Boolean? = null, val by: By = By.PAGE, val kind: Thing? = null)
 
     private val shelf = Shelf(context, "chemins")
-    /** Du plus ancien au plus récent. */
-    private val all = LinkedHashMap<String, Path>()
     /** Ceux de la dernière demande. */
     private val recent = LinkedHashSet<String>()
 
     init {
-        for (it in shelf.read()) all[it.getString("bouton")] =
-            Path(it.getString("nom"), it.optInt("pages"), if (it.has("reste")) it.getBoolean("reste") else null, By.entries.getOrElse(it.optInt("par")) { By.PAGE }, Thing.entries.firstOrNull { thing -> thing.name == it.optString("genre") })
+        val app = context.applicationContext
+        if (owner !== app) {
+            owner = app
+            all.clear()
+            for (it in shelf.read()) all[it.getString("bouton")] =
+                Path(it.getString("nom"), it.optInt("pages"), if (it.has("reste")) it.getBoolean("reste") else null, By.entries.getOrElse(it.optInt("par")) { By.PAGE }, Thing.entries.firstOrNull { thing -> thing.name == it.optString("genre") })
+        }
     }
+
+    val empty: Boolean get() = all.isEmpty()
 
     private fun keyOf(app: String?, label: String) = "$app|${normalize(label)}"
 
     fun of(app: String?, label: String): Path? = all[keyOf(app, label)]
+
+    /** Une leçon a montré [label] : c'était [name], après [turns] défilements. */
+    fun shown(app: String?, label: String, name: String, turns: Int, stays: Boolean) { found(app, label, name, turns); learn(app, label, stays) }
 
     /** [label] vient d'être trouvé : c'était [name]. */
     fun found(app: String?, label: String, name: String, turns: Int = 0, by: By = By.PAGE) {
@@ -63,5 +71,10 @@ class Paths(context: Context) {
         JSONObject().put("bouton", key).put("nom", path.name).put("pages", path.turns).put("par", path.by.ordinal).apply { path.stays?.let { put("reste", it) }; path.kind?.let { put("genre", it.name) } }
     })
 
-    private companion object { const val MAX = 300 }
+    private companion object {
+        const val MAX = 300
+        /** Du plus ancien au plus récent. Une seule liste pour toute l'application, qu'on peut effacer depuis ses réglages. */
+        val all = LinkedHashMap<String, Path>()
+        var owner: Context? = null
+    }
 }

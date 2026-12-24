@@ -59,7 +59,7 @@ object Labels {
         "(?:petite )?(?:poubelle|corbeille)" to "Supprimer|Corbeille|Delete",
     ).map { (said, shown) -> Regex(said) to shown.split('|') }
 
-    private val KINDS = "^(${Thing.WORDS}|menu|rubrique|page|icone|logo|bouton|texte|application|appli) (?:de |d |du |des )?(.+)$"
+    private val KINDS = "^(?:l |le |la |les )?(${Thing.WORDS}|menu|rubrique|page|icone|logo|bouton|texte|application|appli) (?:de |d |du |des )?(.+)$"
 
     /** « Le son Bottega » peut être écrit « Bottega », et « le cœur », « J'aime » : du plus fidèle au plus lointain. */
     fun namesFor(label: String): List<String> {
@@ -86,8 +86,9 @@ object Labels {
     /** Des boutons que toutes les applications de musique ont. */
     private val COMMON = Regex(
         "(?!titres (?:likes|aimes))(?:mettre |activer |desactiver |voir |tout |toute |la |le |les |l |en |ma |mon |mes |votre |vos )*(?:lecture|lire|play|pause|aleatoire|shuffle|repeter|repetition|suivante?|precedente?|file d attente|paroles|parametres|reglages|profil|compte|historique|" +
-            "notifications?|nouveautes|accueil|recherche|rechercher|bibliotheque|favoris|creer|premium|telecharger|telechargements?|partager|ajouter|aimer|j aime|menu|options?|plus d options|retour|fermer|annuler|ok|continuer|afficher|" +
-            "albums?|playlists?|artistes?|titres?|sons?|musiques?|podcasts?|episodes?|minuteur|connexion|appareils?)(?: .{0,12})?",
+            "notifications?|nouveautes|accueil|recherche|rechercher|bibliotheque|favoris|premium|telechargements?|aimer|j aime|menu|options?|plus d options|retour|fermer|annuler|ok|continuer|" +
+            "albums?|playlists?|artistes?|titres?|sons?|musiques?|podcasts?|episodes?|minuteur|connexion|appareils?)(?: .{0,12})?|" +
+            "(?:ajouter|retirer|supprimer|enlever|telecharger|partager|creer|masquer|afficher|modifier|signaler|activer|desactiver|mettre)(?: .*)?",
     )
 
     /** Le nom d'un son, d'un album, d'une playlist… et non un bouton. [exact] : ce nom a été relevé à l'écran, sans dire de quoi il s'agit. */

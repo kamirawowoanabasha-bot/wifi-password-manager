@@ -26,6 +26,8 @@ class Trail(done: List<String> = emptyList(), start: String? = null) {
     var once = false
     /** L'IA s'est servie du téléphone, au moins pour le regarder. */
     var used = done.isNotEmpty()
+    /** L'utilisateur a dit non. */
+    var refused = false
 
     init { done.forEach { add(Act(it, moved = true), start) } }
 
@@ -52,7 +54,7 @@ class AgentHands(
 
     override suspend fun run(tool: String, input: JSONObject): ToolResult = try {
         trail.used = true
-        act(tool, input).also { if (it === REFUSED) trail.once = true }
+        act(tool, input).also { if (it === REFUSED) { trail.once = true; trail.refused = true } }
     } catch (e: NotPossible) {
         ToolResult(e.message.orEmpty(), isError = true)
     }

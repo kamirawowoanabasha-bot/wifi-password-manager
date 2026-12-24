@@ -1,6 +1,7 @@
 package com.jarvis.perso
 
 import android.accessibilityservice.AccessibilityService
+import com.jarvis.perso.core.Box
 import com.jarvis.perso.core.Direction
 import com.jarvis.perso.core.normalize
 import kotlinx.coroutines.delay
@@ -20,34 +21,34 @@ class SearchBars(
     /** Le bouton ou la zone de recherche de l'application ouverte. */
     fun here(screen: Screen): Element? = screen.elements.firstOrNull { it.interactive && it.node.isEnabled && isSearch(it) }
 
-    /** Va dans la recherche de l'application ouverte. Faux si elle n'en a pas, ou n'en montre pas à temps. */
-    suspend fun inApp(limitMs: Long): Boolean {
-        val button = finder.first("la recherche", limitMs) { isSearch(it) } ?: return false
+    /** Va dans la recherche de l'application ouverte. Renvoie où écrire, ou null si elle n'en a pas, ou n'en montre pas à temps. */
+    suspend fun inApp(limitMs: Long): Element? {
+        val button = finder.first("la recherche", limitMs) { isSearch(it) } ?: return null
         finder.press(button)
         // Dans certaines applications, la page de recherche s'ouvre d'abord, avec un faux champ à toucher.
-        return finder.field(patient = true, door = FIELD) != null
+        return finder.field(patient = true, door = FIELD)
     }
 
-    /** Va sur la barre de recherche du téléphone, où qu'elle soit, en commençant par là où elle était la dernière fois. Faux s'il n'y en a pas. */
-    suspend fun onPhone(): Boolean {
+    /** Va sur la barre de recherche du téléphone, où qu'elle soit, en commençant par là où elle était la dernière fois. Renvoie où écrire, ou null s'il n'y en a pas. */
+    suspend fun onPhone(): Element? {
         val last = settings.searchPlace
-        for (place in Place.entries.sortedByDescending { it.name == last }) if (reach(place)) { settings.searchPlace = place.name; return true }
-        return false
+        for (place in Place.entries.sortedByDescending { it.name == last }) reach(place)?.let { settings.searchPlace = place.name; return it }
+        return null
     }
 
-    private suspend fun reach(place: Place): Boolean {
+    private suspend fun reach(place: Place): Element? {
         val control = service()
-        if (place == Place.ANDROID) return open() && finder.field(patient = true, door = FIELD) != null
+        if (place == Place.ANDROID) return if (open()) finder.field(patient = true, door = FIELD) else null
         val direction = when (place) { Place.NEXT -> Direction.LEFT; Place.DRAWER -> Direction.UP; else -> null }
         // Elle est peut-être déjà sous les yeux.
         val seen = if (isHome(control.front())) control.screen().let { screen -> bar(screen)?.let { Finder.Hit(screen, it, 1.0) } } else null
         val bar = seen ?: run {
-            if (!home(control)) return false
+            if (!home(control)) return null
             if (direction != null) control.swipe(direction)
             look(control, if (direction == null) 900 else 1_600)
-        } ?: return false
+        } ?: return null
         finder.press(bar)
-        return finder.field(patient = true, door = FIELD) != null
+        return finder.field(patient = true, door = FIELD)
     }
 
     /** Retourne à la première page de l'écran d'accueil. */
@@ -79,6 +80,13 @@ class SearchBars(
         val found = screen.elements.filter { it.node.isEnabled && (isSearch(it) || it.viewId?.startsWith(GOOGLE) == true) }
         return found.filter { it.box.width * 100 >= size.widthPixels * 35 && it.box.height * 8 <= size.heightPixels }.maxWithOrNull(compareBy({ it.field }, { it.interactive }, { it.box.width }))
             ?: found.firstOrNull { it.interactive && ALONE.matches(normalize(it.label)) }
+    }
+
+    /** Cet endroit de l'écran d'accueil est la barre, et pas le micro à côté. */
+    fun at(screen: Screen, x: Int, y: Int): Boolean {
+        val bar = bar(screen) ?: return false
+        fun Box.has() = x in left until right && y in top until bottom
+        return bar.box.has() && screen.elements.none { it !== bar && it.box.has() && it.box.area < bar.box.area && it.interactive && !isSearch(it) }
     }
 
     /** Ne pas confondre avec le micro ni l'appareil photo de la même barre. */

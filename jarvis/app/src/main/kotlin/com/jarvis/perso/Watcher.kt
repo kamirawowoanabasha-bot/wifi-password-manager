@@ -103,8 +103,8 @@ class Watcher(
         note(Act("$VOLUME $heard"))
     }
 
-    /** Une page où un geste retenu a eu lieu, et le rang de ce geste. */
-    private class Visit(val app: String?, val texts: Set<String>, val at: Int)
+    /** Une page où un geste retenu a eu lieu, et le rang de ce geste. [label] : tout ce que dit le bouton touché. */
+    private class Visit(val app: String?, val texts: Set<String>, val at: Int, val label: String? = null)
     private val visits = mutableListOf<Visit>()
 
     private var seen: Screen? = null
@@ -283,7 +283,7 @@ class Watcher(
         // Dans un texte ou une grande image, l'endroit exact compte plus que le nom.
         val wide = piece == null || piece.box.area * 100 > size.widthPixels.toLong() * size.heightPixels * WIDE || element?.interactive == false && element.label.length > 80
         val act = if (element == null || wide) null else order(screen, element, long)
-        visits += Visit(app, screen.texts, acts.size)
+        visits += Visit(app, screen.texts, acts.size, element?.label)
         when {
             act != null -> note(if (aside(window, element!!, screen)) Act("$MAYBE ${act.order}", row = act.row) else act)
             // Le seul champ de la page se retrouve sans son nom, qui est maintenant ce qui y est écrit.
@@ -318,8 +318,13 @@ class Watcher(
         return ASIDE.matches(label) || small && ANSWER.matches(label)
     }
 
-    /** L'écran d'accueil : une icône ouvre une application, le reste (dossiers, pages, widgets) n'est pas une étape. */
+    /** L'écran d'accueil : une icône ouvre une application, la barre de recherche se retrouve, le reste (dossiers, pages, widgets) n'est pas une étape. */
     private fun icon(screen: Screen, window: Node, x: Float, y: Float, long: Boolean) {
+        if (!long && actions.isBar(screen, x.toInt(), y.toInt())) {
+            note(Act(BAR, moved = true))
+            finger(x, y, false)
+            return
+        }
         val app = if (long) null else screen.under(x.toInt(), y.toInt(), window)?.let(screen::element)?.let { actions.appCalled(it.label) }
         if (app == null || app.second == control.packageName) { trace = false; finger(x, y, long); return }
         if (Safety.isSensitivePackage(app.second)) return quit(End.BANK)
@@ -417,7 +422,16 @@ class Watcher(
             val app = control.front()
             if (app != null && app != SYSTEM && app != control.packageName && !actions.isHome(app) && !Safety.isSensitivePackage(app)) reach(app)
         }
-        return Recipes.shown(acts)
+        return Recipes.shown(acts)?.also { remember() }
+    }
+
+    /** Retient où étaient les boutons et ce qu'ils font : dès la première fois, il ira droit au but. */
+    private fun remember() {
+        for (visit in visits) {
+            val name = CLICK.matchEntire(acts.getOrNull(visit.at)?.order ?: continue)?.groupValues?.get(1) ?: continue
+            val turns = acts.take(visit.at).takeLastWhile { it.order == Recipes.DOWN }.size
+            actions.paths.shown(visit.app, name, visit.label ?: name, turns, stays = !acts[visit.at].moved && visit.at < acts.lastIndex)
+        }
     }
 
     private companion object {
@@ -434,8 +448,10 @@ class Watcher(
         const val CARD_DIGITS = 12
         const val SYSTEM = "com.android.systemui"
         const val WRITE = "écris"
+        const val BAR = "va sur la barre de recherche du téléphone"
         const val VOLUME = "volume à"
         const val MAYBE = "si besoin,"
+        val CLICK = Regex("clique sur « (.+) »")
         val ASIDE = Regex(
             "(?:plus tard|pas maintenant|non merci|ignorer|passer(?: (?:l annonce|l annonces|la pub|la publicite|les annonces))?|fermer(?: (?:la pub|la publicite|la fenetre|l annonce))?|close|dismiss|not now|skip(?: ads?)?|no thanks|maybe later|" +
                 "tout (?:accepter|refuser)|j accepte|accepter (?:et (?:continuer|fermer)|tout|les cookies)|refuser (?:tout|les cookies)|continuer sans accepter)",

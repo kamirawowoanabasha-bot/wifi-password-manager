@@ -15,17 +15,18 @@ internal class Wanted(label: String, exact: Boolean = false, val path: Paths.Pat
     private val notes = HashMap<String, Double>()
 
     fun note(text: String): Double = notes.getOrPut(text) {
-        val best = names.withIndex().maxOf { (i, name) -> likeness(name, text) - i * 0.01 + if (i == names.size.coerceAtMost(2) - 1) fits(name, text) else 0.0 }
+        val fits = fits(text)
+        val best = names.withIndex().maxOf { (i, name) -> likeness(name, text) - i * 0.01 } + fits
         when {
             path == null -> best
             text.take(120) == path.name -> maxOf(best, KNOWN) + 0.01
-            titleOf(text) == title && best >= WEAK && fits(text.substringBefore(" · "), text) >= 0 -> maxOf(best, KNOWN)
+            titleOf(text) == title && best >= WEAK && fits >= 0 -> maxOf(best, KNOWN)
             else -> best
         }
     }
 
-    /** La ligne dit elle-même ce qu'elle est : « Destin · Album · Ninho ». */
-    private fun fits(name: String, text: String): Double = if (kind == null) 0.0 else when (Labels.kindOf(name, text)) { null -> 0.0; kind -> 0.005; else -> -0.3 }
+    /** La ligne dit souvent elle-même ce qu'elle est : « Destin · Album · Ninho ». */
+    private fun fits(text: String): Double = if (kind == null) 0.0 else when (Labels.kindOf(names.getOrElse(1) { names[0] }, text) ?: Labels.kindOf(titleOf(text), text)) { null -> 0.0; kind -> 0.005; else -> -0.5 }
 
     private fun likeness(name: String, text: String): Double {
         val wanted = normalize(name)

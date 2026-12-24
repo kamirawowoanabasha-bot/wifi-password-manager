@@ -23,6 +23,42 @@ class PickTest {
         cases.forEach { (said, expected) -> assertEquals(said, expected, Ranks.toDigits(said)) }
     }
 
+    @Test fun titles() {
+        // Un son, un album, une playlist : on peut aller le chercher ailleurs que sur la page.
+        for (label in listOf("album Destin", "l'album Destin", "la playlist Akimbo", "le son Bottega", "les titres likés", "l'artiste Ninho", "le podcast Transfert")) assertTrue(label, Labels.isTitle(label, exact = false))
+        // Un bouton, une vidéo, un nom sans précision : non.
+        for (label in listOf("bibliothèque", "Destin", "le bouton lecture", "la vidéo de Squeezie", "le menu options", "la page accueil", "le contact Karim")) assertEquals(label, false, Labels.isTitle(label, exact = false))
+        // Montré une fois : tout ce qui n'est pas un bouton habituel de ces applications.
+        for (label in listOf("Destin", "Akimbo", "Titres likés", "Bottega")) assertTrue(label, Labels.isTitle(label, exact = true))
+        for (label in listOf("Bibliothèque", "Lecture", "Mettre en pause", "Lecture aléatoire", "Ajouter à la file d'attente", "Plus d'options", "Albums", "Rechercher", "Suivant", "Retour", "Paroles", "Télécharger")) assertEquals(label, false, Labels.isTitle(label, exact = true))
+    }
+
+    @Test fun quotes() {
+        fun commands(text: String) = CommandParser.plan(text).map { it.command }
+        assertEquals(listOf(OpenApp("Insta"), Click("messages"), Command.TypeText("salut, ça va", whole = true)), commands("ouvre Insta, clique sur messages, écris « salut, ça va »"))
+        assertEquals(listOf(Click("Tout accepter, et continuer", exact = true, maybe = true)), commands("si besoin, clique sur « Tout accepter, et continuer »"))
+        assertEquals(listOf(Click("Karim", exact = true, nth = 2)), commands("clique sur le 2e « Karim »"))
+    }
+
+    @Test fun stages() {
+        // Deux morceaux incompris de suite : une seule question à l'IA.
+        val steps = listOf(Step("ouvre Insta", OpenApp("Insta")), Step("fais ceci", null), Step("fais cela", null), Step("retour", Command.Back), Step("et là", null))
+        assertEquals(listOf("ouvre Insta", "fais ceci, puis fais cela", "retour", "et là"), steps.merged().map { it.text })
+        assertEquals(listOf(OpenApp("Insta"), null, Command.Back, null), steps.merged().map { it.command })
+        for (answer in listOf("Je n'ai pas réussi : le bouton n'existe plus.", "Désolé, ça n'a pas marché.", "Karim est introuvable.", "Tu as refusé, j'arrête.")) assertTrue(answer, Recipes.failed(answer))
+        for (answer in listOf("C'est fait.", "Voilà ta conversation avec Karim.")) assertEquals(answer, false, Recipes.failed(answer))
+        for (step in listOf("dis-moi le temps qu'il fait", "lis le dernier message", "est-ce qu'il pleut", "quelle heure est-il à Tokyo")) assertTrue(step, Recipes.asks(step))
+        for (step in listOf("mets-toi dans les messages", "passe tout en sombre", "choisis la vidéo qui parle de foot")) assertEquals(step, false, Recipes.asks(step))
+        assertEquals("c'est une vraie réponse", false, Recipes.failed("Il ne pleut pas à Paris.", "est-ce qu'il pleut à Paris")); assertTrue(Recipes.failed("Je n'ai pas réussi à voir la météo.", "est-ce qu'il pleut à Paris"))
+    }
+
+    @Test fun kinds() {
+        assertEquals(Thing.ALBUM, Labels.kindOf("l'album Destin")); assertEquals(Thing.SONG, Labels.kindOf("le son Bottega")); assertEquals(null, Labels.kindOf("la vidéo de Squeezie")); assertEquals(null, Labels.kindOf("Destin"))
+        // Ce que la ligne dit d'elle-même, après son titre.
+        assertEquals(Thing.ALBUM, Labels.kindOf("Destin", "Destin · Album · Ninho")); assertEquals(Thing.SONG, Labels.kindOf("Destin", "Destin · Titre · Jul")); assertEquals(Thing.PLAYLIST, Labels.kindOf("Akimbo", "Akimbo, Playlist, Moi"))
+        assertEquals("le titre lui-même ne compte pas", Thing.ALBUM, Labels.kindOf("Ma playlist", "Ma playlist · Album · Jul")); assertEquals(null, Labels.kindOf("Destin", "Destin · Ninho · 18 titres"))
+    }
+
     @Test fun picks() = check(
         "clique sur le troisième son" to listOf(Pick(3, Thing.SONG)),
         "va sur le deuxième son" to listOf(Pick(2, Thing.SONG)),

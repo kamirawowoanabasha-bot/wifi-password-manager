@@ -108,6 +108,8 @@ object CommandParser {
         regex("(?i)^\\s*si besoin,?\\s+(.+)$").find(text)?.let { return (quoted(it.groupValues[1]) as? Command.Click)?.copy(maybe = true) }
         val (order, label) = regex("^\\s*([^«»]+?)\\s*«\\s*([^«»]+?)\\s*»?[\\s.!,;]*$").find(text)?.destructured ?: return null
         val words = normalize(order).split(' ')
+        // Plusieurs ordres d'affilée, dont seul le dernier est entre guillemets.
+        if (',' in order || ';' in order || words.any { it == "puis" || it == "et" || it == "ensuite" }) return null
         return when (FORMS[words[0]] ?: words[0]) {
             "clique", "appuie", "touche", "selectionne", "choisis" ->
                 Command.Click(label, exact = true, nth = regex("^(\\d{1,2})er?$").find(words.last())?.groupValues?.get(1)?.toInt()?.coerceAtLeast(1) ?: 1, long = words.any { it == "longtemps" || it == "longuement" })

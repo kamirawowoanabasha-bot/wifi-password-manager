@@ -85,7 +85,7 @@ class LearnedTest {
         shadowOf(app).grantPermissions(Manifest.permission.RECORD_AUDIO)
         JarvisService.micEnabled = false
         JarvisService.newGemini = { object : Ai {
-            override suspend fun ask(request: String, context: String, image: ByteArray?, hands: Hands, audio: ByteArray?): String { asked += request; contexts += context; if (broke) throw BrainException("Plus de crédit.", unavailable = true); return Robot(hands).ai(request) }
+            override suspend fun ask(request: String, context: String, image: ByteArray?, hands: Hands, audio: ByteArray?): String { asked += request; contexts += context; if (broke) throw BrainException("Plus de crédit.", unavailable = true); return Robot(hands).apply { seen = context }.ai(request) }
         } }
         key(true)
         Chat.open(app); Chat.clear()
@@ -266,6 +266,78 @@ class LearnedTest {
         say("like la vidéo"); assertEquals(2, likes)
         phone.show(Page(INSTA, "fil", keys = listOf(Key("Aimer la vidéo", Rect(900, 1000, 1080, 1150)) { likes++ }))); phone.run(100)
         say("like la vidéo"); assertEquals("pas dans une autre application", 2, likes)
+    }
+
+    // --- Une routine : l'IA ne fait que l'étape qui coince ---
+
+    private fun routine(orders: String) { Routines(app).add("mode discret", orders); asked.clear(); contexts.clear(); goHome() }
+    private val typed get() = phone.page.fields.firstOrNull()?.text
+    private fun snap() = phone.install("Snapchat", "com.snap") { phone.later(500) { phone.show(Page("com.snap", "snap", listOf("Discussions", "Caméra", "Stories").map { Line(it) })) } }
+
+    @Test fun `dans une routine, l'IA ne fait que l'etape incomprise, puis il sait la faire`() {
+        ai = { tap("Messages"); "C'est fait." }
+        routine("ouvre Instagram, mets-toi dans les messages, clique sur Karim et écris je suis en retard")
+        assertEquals("C'est fait.", say("mode discret"))
+        assertEquals("Karim Benali", phone.page.name); assertEquals("je suis en retard", typed)
+        assertEquals("une seule petite question", listOf("mets-toi dans les messages"), asked)
+        val context = contexts.single()
+        assertTrue(context, "Déjà fait, sans l'IA : ouvre Instagram." in context && "fera lui-même la suite : clique sur Karim, puis écris je suis en retard." in context && "« Messages, 2 nouveaux messages »" in context)
+        assertEquals("clique sur « Messages »", learned.ways.single().orders); assertEquals(INSTA, learned.ways.single().place)
+
+        // La fois d'après, sans clé.
+        key(false); goHome()
+        assertEquals("C'est fait.", say("mode discret"))
+        assertEquals("Karim Benali", phone.page.name); assertEquals("je suis en retard", typed)
+        goHome(); say("encore"); assertEquals("encore, c'est toute la routine", "Karim Benali", phone.page.name)
+        assertEquals(1, asked.size)
+        // Ce n'était pas ça : il oublie aussi ce qui servait à cette étape.
+        say("c'est pas ça"); assertTrue(learned.ways.toString(), learned.ways.isEmpty())
+        goHome(); val lost = say("mode discret"); phone.run(1_000)
+        assertTrue(lost, "Je n'ai pas compris « mets-toi dans les messages »" in lost); assertEquals("fil", phone.page.name)
+    }
+
+    @Test fun `un bouton de la routine a change de nom, l'IA ne cherche que lui`() {
+        ai = { tap("Discussions"); "C'est fait." }
+        renamed = true
+        routine("ouvre Instagram, clique sur Messages, clique sur Karim")
+        assertEquals("C'est fait.", say("mode discret")); assertEquals("Karim Benali", phone.page.name)
+        assertEquals(listOf("clique sur Messages"), asked); assertTrue(contexts.last(), "Je ne vois pas « Messages »" in contexts.last())
+        key(false); goHome()
+        say("mode discret"); assertEquals("il connaît le nouveau nom", "Karim Benali", phone.page.name)
+        renamed = false; goHome()
+        say("mode discret"); assertEquals("et l'ancien s'il revient", "Karim Benali", phone.page.name)
+        assertEquals(1, asked.size)
+    }
+
+    @Test fun `si l'IA n'y arrive pas, il ne touche plus a l'ecran, mais fait le reste`() {
+        snap(); ai = { tap("Profil"); "Je n'ai pas réussi à trouver les messages." }
+        routine("ouvre Instagram, mets-toi dans les messages, clique sur Karim, ouvre Snapchat")
+        val said = say("mode discret")
+        assertEquals("Je n'ai pas réussi à trouver les messages.", said); assertEquals("snap", phone.page.name)
+        assertEquals(1, asked.size); assertTrue(learned.ways.isEmpty()); assertFalse(phone.pressed.toString(), phone.pressed.any { "Karim" in it.first })
+    }
+
+    @Test fun `sans credit, il ne redemande pas a l'IA pour chaque etape`() {
+        snap(); broke = true
+        routine("ouvre Instagram, mets-toi dans les messages, ouvre Snapchat, passe tout en sombre")
+        val said = say("mode discret")
+        assertEquals("Je n'ai pas compris « mets-toi dans les messages ». Plus de crédit. En attendant, je me débrouille sans elle. Je n'ai pas compris « passe tout en sombre ».", said)
+        assertEquals("snap", phone.page.name); assertEquals(1, asked.size)
+    }
+
+    @Test fun `il refuse pendant l'etape de l'IA, la suite ne part pas`() {
+        ai = { tap("Messages"); tap("Karim"); type("coucou"); tap("Envoyer"); "D'accord." }
+        routine("ouvre Instagram, fais coucou à Karim, écris et toi")
+        val question = say("mode discret"); assertTrue(question, "coucou" in question)
+        assertEquals("D'accord.", answer(yes = false))
+        assertTrue(sent.isEmpty()); assertEquals("coucou", typed)
+    }
+
+    @Test fun `une question dans une routine a sa reponse`() {
+        ai = { "Il ne pleut pas à Paris." }
+        routine("ouvre Instagram, dis-moi s'il pleut à Paris, clique sur Messages")
+        assertEquals("Il ne pleut pas à Paris.", say("mode discret")); assertEquals("messages", phone.page.name)
+        assertFalse("l'écran ne la regarde pas", "Messages, 2 nouveaux" in contexts.single())
     }
 
     @Test fun `ce que fait la conversation en direct est appris aussi`() {

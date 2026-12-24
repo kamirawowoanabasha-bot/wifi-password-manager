@@ -26,6 +26,17 @@ object Recipes {
     /** L'IA n'y est pas arrivée, ou pas tout à fait. */
     private val FAILED = Regex("\\b(?:pas|impossible|aucune?|rien|introuvable|refusee?|desolee?|malheureusement|erreur|echoue|echec|sans (?:finir|succes)|n ai pu|bloquee?)\\b")
 
+    /** C'est une réponse que l'on attend, pas des gestes. */
+    fun asks(request: String): Boolean = ASKING.containsMatchIn(normalize(request))
+    private val ASKING = Regex(
+        "^(?:(?:et|puis|alors) )*(?:(?:dis|dites|donne|donnez) moi|li[st]|lisez|resume[rz]?|raconte[rz]?|explique[rz]?|tradui(?:s|re|sez)|decri(?:s|re)|calcule[rz]?|compare[rz]?|combien|quel(?:le)?s?|quoi|qui|quand|pourquoi|comment|" +
+            "est ce qu|est ce que|qu est ce|c est quoi|ou (?:est|sont|se trouve)|y a t il|il y a|a quelle)\\b",
+    )
+
+    /** L'IA dit elle-même qu'elle n'a pas pu faire [request]. « Il ne pleut pas » répond pourtant bien à une question. */
+    fun failed(answer: String, request: String = ""): Boolean = (if (asks(request)) GAVE_UP else FAILED).containsMatchIn(normalize(answer))
+    private val GAVE_UP = Regex("^(?:je suis )?(?:desolee?|malheureusement|impossible|je n (?:ai (?:pas|rien) (?:pu|reussi|trouve)|y arrive|arrive)|je ne (?:peux|trouve|vois|parviens|sais|reussis)|j ai fait beaucoup d etapes)\\b")
+
     /** « Une vidéo », « de la musique », « le mail de la banque » : à l'IA de choisir la ligne, et ce ne sera pas la même la fois d'après. */
     private val VAGUE = Regex("\\b(?:une?|des|du|de la|quelques?|quelque chose|mails?|emails?|messages?|sms|notifications?|commentaires?|photos?|images?|videos?|publications?|posts?|articles?|storys?|stories)\\b")
 
@@ -177,13 +188,14 @@ object Recipes {
 
     private fun request(text: String) = Asked(text).words
 
+    /** Ce que veut dire [text], mot à mot, sans ce qui ne compte pas : à comparer avec [same]. */
+    fun sense(text: String): List<String> = request(text).map { it.sense }
+
     private fun sameVerb(a: String, b: String) = a == b || VERBS.any { a in it && b in it }
 
     /** La même demande, à quelques mots sans importance près. */
-    fun same(a: String, b: String): Boolean {
-        val (x, y) = request(a).map { it.sense } to request(b).map { it.sense }
-        return x.isNotEmpty() && x.size == y.size && sameVerb(x[0], y[0]) && x.drop(1) == y.drop(1)
-    }
+    fun same(a: String, b: String): Boolean = same(sense(a), sense(b))
+    fun same(a: List<String>, b: List<String>): Boolean = a.isNotEmpty() && a.size == b.size && sameVerb(a[0], b[0]) && (1 until a.size).all { a[it] == b[it] }
 
     /** Deux façons de demander la même chose : au moins la moitié des mots qui comptent sont dans les deux. */
     fun alike(a: String, b: String): Boolean {

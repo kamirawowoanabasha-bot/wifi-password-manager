@@ -75,9 +75,12 @@ class HomeSearchTest {
     private fun spotify(): Unit = phone.show(Page(SPOTIFY, "accueil Spotify", List(3) { Line("Mix $it", "Ninho", height = 300) } + destin("accueil") + List(30) { Line("Conseil $it", "Playlist", height = 400) }, tabs()))
     private fun library(): Unit = phone.show(Page(SPOTIFY, "bibliothèque", List(12) { Line("Playlist $it", "Playlist · Moi") } + destin("bibliothèque") + List(6) { Line("Ancienne playlist $it", "Playlist · Moi") }, tabs()))
     private fun explore(): Unit = phone.show(Page(SPOTIFY, "explorer", keys = listOf(Key("Que souhaitez-vous écouter ?", Rect(40, 220, 1040, 340)) { phone.later(400) { ask() } }) + List(6) { Key("Genre $it", Rect(it % 2 * 540, 400 + it / 2 * 300, it % 2 * 540 + 500, 680 + it / 2 * 300)) } + tabs()))
+    /** Un album presque pareil, dans les résultats. */
+    private var alike: String? = "Destinée"
     private fun ask() {
         val field = Field("Que souhaitez-vous écouter ?", Rect(40, 60, 1040, 180), id = "query") { asked ->
-            phone.later(700) { phone.show(Page(SPOTIFY, "résultats", listOf(Line("Destin", "Titre · Jul") { albums += "mauvais titre" }) + (if (where == "nulle part") emptyList() else listOf(Line("Destinée", "Album · Guy Marchand") { albums += "mauvais album" })) + (if (normalize(asked) == "destin") destin("recherche") else emptyList()) + List(5) { Line("Résultat $it", "Titre · Inconnu") }, tabs())) }
+            val close = alike?.let { listOf(Line(it, "Album · Guy Marchand") { albums += it }) }.orEmpty()
+            phone.later(700) { phone.show(Page(SPOTIFY, "résultats", listOf(Line("Destin", "Titre · Jul") { albums += "mauvais titre" }) + close + (if (normalize(asked).startsWith("destin")) destin("recherche") else emptyList()) + List(5) { Line("Résultat $it", "Titre · Inconnu") }, tabs())) }
         }.apply { focused = true }
         phone.show(Page(SPOTIFY, "recherche Spotify", fields = listOf(field), keys = listOf(Key("Annuler", Rect(900, 60, 1080, 180)))))
     }
@@ -151,15 +154,83 @@ class HomeSearchTest {
 
     // --- L'album n'est pas sous les yeux ---
 
-    @Test fun `il va chercher l'album dans la bibliotheque, puis avec la recherche de Spotify`() {
-        Routines(app).add("en bien bien", "va sur la barre de recherche, écris Spotify, rentre et choisis l'album Destin")
-        for (place in listOf("bibliothèque", "recherche")) {
-            where = place
-            phone.goHome(); phone.run(100); clear()
-            say("en bien bien"); assertEquals("$place : $story", listOf("Destin"), albums)
+    private fun routine(orders: String = "va sur la barre de recherche, écris Spotify, rentre et choisis l'album Destin") {
+        Paths(app).clear()
+        Routines(app).add("en bien bien", orders)
+    }
+    /** Dit la phrase depuis l'écran d'accueil. Renvoie la réponse, et le temps que ça a pris. */
+    private fun again(): Pair<String, Long> {
+        phone.goHome(); phone.run(100); clear()
+        val start = SystemClock.uptimeMillis()
+        return say("en bien bien") to SystemClock.uptimeMillis() - start
+    }
+
+    @Test fun `il va chercher l'album dans la bibliotheque, et la fois d'apres il y va tout droit`() {
+        where = "bibliothèque"; routine()
+        val (_, first) = again(); assertEquals(story, listOf("Destin"), albums)
+        val (_, second) = again(); assertEquals(story, listOf("Destin"), albums)
+        assertEquals(story, listOf("Bibliothèque", "Destin"), phone.touched)
+        assertTrue("$first puis $second ms", second < first - 1_000 && second < 4_500)
+        // S'il est de nouveau à l'accueil de Spotify, il le voit au passage.
+        where = "accueil"; again(); assertEquals(story, listOf("Destin"), phone.touched)
+    }
+
+    @Test fun `sinon avec la recherche de Spotify, sans confondre avec le titre du meme nom`() {
+        where = "recherche"; routine()
+        val (_, first) = again(); assertEquals(story, listOf("Destin"), albums)
+        val (_, second) = again(); assertEquals(story, listOf("Destin"), albums)
+        assertEquals(story, listOf("Rechercher", "Que souhaitez-vous écouter ?", "⏎", "Destin"), phone.touched)
+        assertTrue("$first puis $second ms", second < first - 2_000 && second < 6_000)
+        // Il a changé de place : la recherche ne donne plus rien, alors il regarde dans la bibliothèque.
+        where = "bibliothèque"; alike = null; again(); assertEquals(story, listOf("Destin"), albums)
+    }
+
+    @Test fun `l'album n'est nulle part`() {
+        where = "nulle part"; alike = null; routine()
+        assertEquals("Je ne vois pas « album Destin », même en le cherchant dans Spotify.", again().first); assertEquals(story, emptyList<String>(), albums)
+    }
+
+    @Test fun `un nom proche, il demande une fois et s'en souvient`() {
+        where = "nulle part"; alike = "Festin"; routine()
+        phone.goHome(); phone.run(100); clear()
+        controller.withIntent(Intent().setAction(JarvisService.ACTION_TEXT).putExtra(JarvisService.EXTRA_TEXT, "en bien bien")).startCommand(0, 2)
+        phone.run(60_000) { JarvisState.question.value != null }
+        assertTrue(story, JarvisState.question.value != null)
+        assertEquals("Je ne vois pas « album Destin ». Tu veux dire « Festin » ?", JarvisState.question.value)
+        controller.withIntent(Intent().setAction(JarvisService.ACTION_YES)).startCommand(0, 3); phone.run(1_500)
+        assertEquals(story, listOf("Festin"), albums)
+        again(); assertEquals("sans redemander : $story", listOf("Festin"), albums)
+    }
+
+    @Test fun `un album et son artiste, une playlist, ou un ordre dit dans Spotify`() {
+        where = "recherche"
+        for (order in listOf("choisis l'album Destin de Ninho", "ouvre l'album Destin", "clique sur l'album Destin")) {
+            Paths(app).clear(); spotify(); phone.run(100); clear()
+            say(order); assertEquals("$order : $story", listOf("Destin"), albums)
         }
-        where = "nulle part"; phone.goHome(); phone.run(100); clear()
-        assertEquals("Je ne vois pas « album Destin », même en le cherchant dans Spotify.", say("en bien bien")); assertEquals(story, emptyList<String>(), albums)
+        Paths(app).clear(); phone.goHome(); phone.run(100); clear()
+        say("ouvre l'album Destin sur Spotify"); assertEquals(story, listOf("Destin"), albums)
+        // Spotify s'est rouvert sur une page sans onglets : il repart de la première.
+        Paths(app).clear(); clear()
+        phone.show(Page(SPOTIFY, "lecture", keys = listOf(Key("Pause", Rect(400, 1800, 680, 2000)), Key("Réduire", Rect(0, 80, 150, 200)), Key("Partager", Rect(900, 80, 1080, 200))))); phone.run(100)
+        say("choisis l'album Destin"); assertEquals(story, listOf("Destin"), albums)
+    }
+
+    @Test fun `il montre une fois comment faire avec la barre`() {
+        fun send(action: String, text: String? = null) { controller.withIntent(Intent().setAction(action).putExtra(JarvisService.EXTRA_TEXT, text)).startCommand(0, 2) }
+        fun touch(label: String, then: String) { phone.touch(label); assertTrue("$label $story", phone.run(10_000) { phone.page.name == then }); phone.run(900) }
+        Paths(app).clear()
+        say("regarde-moi faire quand je dis en bien bien"); phone.run(1_000)
+        touch("Rechercher", "recherche du téléphone")
+        phone.type("Spotify"); phone.run(700)
+        touch("Spotify", "accueil Spotify")
+        phone.touch("Destin"); phone.run(1_500); assertEquals(listOf("Destin"), albums)
+        send(JarvisService.ACTION_SHOWN); phone.run(2_000)
+        assertEquals(listOf("va sur la barre de recherche du téléphone", "écris « Spotify »", "clique sur « Spotify »", "clique sur « Destin »"), Routines(app).find("en bien bien")?.orders?.lines())
+        val (answer, time) = again()
+        assertEquals("C'est fait.", answer); assertEquals(story, listOf("Destin"), phone.touched); assertTrue("$time ms", time < 3_500)
+        // L'accueil de Spotify a changé : il sait que c'était un album.
+        where = "recherche"; again(); assertEquals(story, listOf("Destin"), albums)
     }
 
     // --- La vraie barre, quand il ne s'agit pas d'ouvrir une application ---
@@ -195,6 +266,16 @@ class HomeSearchTest {
         // La barre a changé de place : il la cherche de nouveau partout.
         bar = Bar.HOME; other(); phone.run(100); clear()
         say("va sur la barre de recherche, écris tarte aux pommes, valide"); assertEquals(story, listOf("tarte aux pommes"), searched)
+    }
+
+    @Test fun `apres accueil, il attend que l'ecran d'accueil soit la`() {
+        phone.homing = 700; bar = Bar.NEXT
+        for (orders in listOf("retourne à l'accueil et glisse à gauche", "retourne à l'accueil, glisse à gauche et clique sur Horloge")) {
+            var lost = 0
+            phone.show(Page("com.jeu", "un jeu", keys = listOf(Key("Horloge", Rect(100, 900, 980, 1100)) { lost++ }, Key("Scores", Rect(100, 1500, 980, 1700))), swiped = { lost++ })); phone.run(100); clear()
+            say(orders); phone.run(1_000)
+            assertEquals("$orders : $story", "page 2", phone.page.name); assertEquals("aucun geste dans l'application d'avant", 0, lost)
+        }
     }
 
     @Test fun `un contact trouve avec la barre`() {

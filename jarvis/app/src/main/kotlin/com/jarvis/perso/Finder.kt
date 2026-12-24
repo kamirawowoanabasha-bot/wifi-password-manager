@@ -76,6 +76,9 @@ class Finder(
     /** On est sur une nouvelle page. */
     private fun arrived() { left = null; leaving = false }
 
+    /** D'autres gestes que les siens viennent d'être faits, et sont finis. */
+    fun elsewhere() { opening = null; pressed = null; road = null; doorway = false; takes = 0; movedAt = now(); arrived() }
+
     /** Un geste va changer la page. [takes] : le temps qu'il lui faut pour glisser. */
     fun moving(screen: Screen, doorway: Boolean = false, takes: Long = 0) { road = null; pressed = null; leave(screen, doorway); this.takes = takes }
 
@@ -90,9 +93,9 @@ class Finder(
 
     /**
      * Attend que la page soit là, pour un ordre qui agit sur ce qui est affiché sans rien y chercher.
-     * Une vidéo bouge sans cesse : il suffit que ce soit la même page depuis un instant.
+     * Une vidéo bouge sans cesse : il suffit que ce soit la même page depuis un instant. [leaving] : on va aussitôt ailleurs, elle n'a pas besoin d'être complète.
      */
-    suspend fun settle() {
+    suspend fun settle(leaving: Boolean = false) {
         val control = PhoneControlService.instance ?: return delay(1_500)
         val launched = opening != null
         val cap = if (launched) OPENING_MS else 4_000L
@@ -109,10 +112,10 @@ class Finder(
                 if (here < 0) here = time
                 val since = time - movedAt
                 val moved = left?.let { screen.differs(it.texts) } != false
-                val loaded = !screen.loading || time - here >= if (launched) 3_000 else 1_500
+                val loaded = leaving || !screen.loading || time - here >= if (launched) 3_000 else 1_500
                 // Un geste qui n'a rien changé est fini lui aussi.
                 val over = since >= when { moved -> takes; pressed == null -> takes + REACT_MS; pressed?.stays == true -> REACT_MS; else -> 1_000 }
-                if (loaded && over && (takes > 0 && moved || time - same >= STILL_MS) && (!launched || time - here >= 500)) { if (left != null && !doorway) pressed?.learn(!moved); break }
+                if (loaded && over && (takes > 0 && moved || time - same >= STILL_MS) && (!launched || leaving || time - here >= 500)) { if (left != null && !doorway) pressed?.learn(!moved); break }
             }
             if (time - start >= cap) break
             delay(LOOK_MS)
@@ -121,7 +124,7 @@ class Finder(
     }
 
     /** Une autre application va s'ouvrir : celle-ci finit de démarrer, ou au moins de réagir au dernier geste, avant de laisser sa place. */
-    suspend fun yield() { if (opening != null) settle() else delay((REACT_MS - (now() - movedAt)).coerceIn(0, REACT_MS)) }
+    suspend fun yield() { if (opening != null) settle(leaving = true) else delay((REACT_MS - (now() - movedAt)).coerceIn(0, REACT_MS)) }
 
     // --- Regarder ---
 
@@ -201,7 +204,7 @@ class Finder(
             // Sur la page d'avant, une zone de texte attend peut-être encore que la suivante arrive.
             val stale = left != null && calm < 3_000
             val fields = screen.elements.filter { it.field && it.node.isEnabled }
-            field = screen.focused?.takeIf { fresh(screen) || !stale } ?: if (calm < 300 || screen.focused != null) null else fields.firstOrNull { !it.node.isPassword && !(stale && it.key in left?.fields.orEmpty()) }
+            field = screen.focused?.takeIf { fresh(screen) || !stale } ?: if (calm < 200 || screen.focused != null) null else fields.firstOrNull { !it.node.isPassword && !(stale && it.key in left?.fields.orEmpty()) }
             if (field == null && calm >= 700) when {
                 patient && calm >= 1_000 && helped < 2 && nudge(screen) -> helped++
                 fields.isEmpty() && !stale && door != null -> way = screen.elements.filter { it.interactive && it.node.isEnabled && it.label != pressed?.label && door.containsMatchIn(normalize(it.label)) }.maxByOrNull { it.box.width }?.let { Hit(screen, it, 1.0) }
@@ -235,9 +238,9 @@ class Finder(
 
     /**
      * Cherche [wanted] : s'il est là, aussitôt ; sinon il laisse la page charger, puis la fait défiler de [most] pages au plus.
-     * [brief] : n'attend pas un nom qui n'est pas là. [alikeMs] : le calme qu'il faut avant de se contenter d'un nom qui sonne pareil, ou [NEVER].
+     * [brief] : n'attend pas un nom qui n'est pas là. [glance] : un seul regard. [alikeMs] : le calme qu'il faut avant de se contenter d'un nom qui sonne pareil, ou [NEVER].
      */
-    private suspend fun find(wanted: Wanted, what: String, patient: Boolean, most: Int = MANY, brief: Boolean = false, alikeMs: Long = 0): Found {
+    private suspend fun find(wanted: Wanted, what: String, patient: Boolean, most: Int = MANY, brief: Boolean = false, glance: Boolean = false, alikeMs: Long = 0): Found {
         val limit = if (opening != null) OPENING_MS else if (patient) PATIENT_MS else 1_500L
         val cap = if (brief) 10_000L else if (patient || wanted.listed) 25_000L else 8_000L
         val last = wanted.path?.turns ?: 0
@@ -259,6 +262,7 @@ class Finder(
             val best = wanted.best(screen)
             when {
                 best != null && (sure(best, alike = calm >= alikeMs) || !brief && best.score >= PROBABLE && calm >= 600) -> hit = best
+                glance -> return@watch Unit
                 quick && calm >= 300 && !screen.loading && screen.scroller != null -> { quick = false; scroll(screen, last + 1, back = false) }
                 calm < (if (patient) 1_000 else 400) -> Unit
                 patient && helped < 4 && help(screen) -> helped++
@@ -320,6 +324,12 @@ class Finder(
         val hit = found.hit ?: return false
         take(hit, label, approve = approve)
         paths.found(app, label, hit.element.label, found.turns, by)
+        return true
+    }
+
+    /** Comme [click], mais seulement si ce nom est déjà sous les yeux. */
+    suspend fun glance(label: String, exact: Boolean, approve: suspend (String) -> Boolean): Boolean {
+        take(find(Wanted(label, exact, paths.of(front(), label)), label, patient = true, brief = true, glance = true, alikeMs = NEVER).hit ?: return false, label, approve = approve)
         return true
     }
 

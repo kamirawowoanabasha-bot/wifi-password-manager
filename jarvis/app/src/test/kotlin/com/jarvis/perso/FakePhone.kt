@@ -50,6 +50,8 @@ class FakePhone(private val app: Application) {
     /** Ce que l'écran d'accueil montre en plus des icônes, et ce qu'y fait un doigt qui glisse. */
     var extras: () -> List<Key> = { emptyList() }
     var homeSwiped: (Direction) -> Unit = {}
+    /** Le temps que met l'écran d'accueil à revenir. */
+    var homing = 0L
     /** L'écran d'accueil, avec une icône par application. */
     fun home() = Page(HOME, "accueil", keys = icons.entries.mapIndexed { i, (label, id) -> Key(label, Rect(i % 4 * 270, 300 + i / 4 * 300, i % 4 * 270 + 270, 550 + i / 4 * 300), kind = "android.widget.TextView") { apps[id]?.invoke() } } + extras(), swiped = { homeSwiped(it) })
     var page = home()
@@ -128,7 +130,7 @@ class FakePhone(private val app: Application) {
         while (clock < end) {
             if (done()) return true
             shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(20))
-            shadowOf(control as AccessibilityService).globalActionsPerformed.let { list -> val recent = list.drop(actions); actions = list.size; if (AccessibilityService.GLOBAL_ACTION_BACK in recent) back(); if (AccessibilityService.GLOBAL_ACTION_HOME in recent) show(home()) }
+            shadowOf(control as AccessibilityService).globalActionsPerformed.let { list -> val recent = list.drop(actions); actions = list.size; if (AccessibilityService.GLOBAL_ACTION_BACK in recent) back(); if (AccessibilityService.GLOBAL_ACTION_HOME in recent) if (homing == 0L) goHome() else later(homing, ::goHome) }
             generateSequence { shadowOf(app).nextStartedActivity }.forEach { intent ->
                 fresh = intent.flags and Intent.FLAG_ACTIVITY_CLEAR_TASK != 0
                 (apps[intent.`package` ?: intent.component?.packageName] ?: intents[intent.action])?.invoke()

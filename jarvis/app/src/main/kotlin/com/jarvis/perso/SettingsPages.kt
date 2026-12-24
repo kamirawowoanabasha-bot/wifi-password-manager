@@ -331,9 +331,10 @@ fun MemoryPage(nav: Nav) = Page("Mémoire", nav.back) {
         if (answers.isNullOrEmpty()) Hint("Il garde les réponses de l'IA. Celles qui ne changent pas, il les redit aussitôt ; les autres, seulement si l'IA n'est plus là. Tu peux dire « retiens ta réponse ».")
         Newest(answers.orEmpty()) { answer -> Item(answer.question.replaceFirstChar(Char::uppercase), answer.text) { learned.forget(answer) } }
     }
-    if (listOf(facts, ways, answers).any { !it.isNullOrEmpty() }) SideButton("Tout oublier") { asking = true }
+    val paths = remember { Paths(context) }
+    if (listOf(facts, ways, answers).any { !it.isNullOrEmpty() } || !paths.empty) SideButton("Tout oublier") { asking = true }
     Hint("Tout reste sur ton téléphone, même quand ton crédit est fini ou que tu changes de clé. S'il a mal appris, dis « c'est pas ça ».")
-    if (asking) Confirm("Oublier tout ce que Jarvis a retenu ? Tes routines restent.", "Tout oublier") { if (it) { memory.clear(); learned.clear() }; asking = false }
+    if (asking) Confirm("Oublier tout ce que Jarvis a retenu ? Tes routines restent.", "Tout oublier") { if (it) { memory.clear(); learned.clear(); paths.clear() }; asking = false }
 }
 
 /** Les plus récents d'abord, et le reste à la demande. */

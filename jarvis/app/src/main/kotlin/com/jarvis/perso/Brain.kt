@@ -80,9 +80,11 @@ class FreeFallback {
         ai().also { explained = false }
     } catch (e: BrainException) {
         if (!e.unavailable) throw e
-        val answer = free()
-        if (explained) answer else { explained = true; "$answer ${e.message} En attendant, je me débrouille sans elle." }
+        listOfNotNull(free(), explain(e)).joinToString(" ")
     }
+
+    /** Ce qu'il faut dire de ce problème. Null si c'est déjà fait. */
+    fun explain(e: BrainException): String? = if (explained) null else { explained = true; "${e.message} En attendant, je me débrouille sans elle." }
 }
 
 /**

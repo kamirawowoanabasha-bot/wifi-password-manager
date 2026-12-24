@@ -149,3 +149,10 @@ sealed interface Moment {
 
 /** Un ordre dans une demande qui peut en contenir plusieurs. [command] est nul si Jarvis ne l'a pas compris seul. */
 data class Step(val text: String, val command: Command?, val times: Int = 1)
+
+/** Deux étapes incomprises de suite n'en font qu'une : la phrase a peut-être été mal coupée, et une seule question à l'IA suffit. */
+fun List<Step>.merged(): List<Step> = fold(mutableListOf()) { kept, step ->
+    val last = kept.lastOrNull()
+    if (last != null && last.command == null && step.command == null) kept[kept.lastIndex] = Step("${last.text}, puis ${step.text}", null) else kept += step
+    kept
+}

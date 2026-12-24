@@ -70,7 +70,9 @@ class Memory(context: Context) {
 class Learned(context: Context) {
     /** Les ordres simples qui font [request], dite aussi comme dans [others]. [place] : l'application où il faut déjà être, si rien ne l'ouvre. */
     data class Way(val request: String, val orders: String, val place: String? = null, val others: List<String> = emptyList()) {
-        internal fun means(text: String) = Recipes.same(request, text) || others.any { Recipes.same(it, text) }
+        private val senses by lazy { (others + request).map(Recipes::sense) }
+        internal fun means(text: String) = means(Recipes.sense(text))
+        internal fun means(sense: List<String>) = senses.any { Recipes.same(it, sense) }
     }
 
     /** [lasting] : la réponse vaut pour toujours. Sinon elle ne sert que si l'IA n'est pas là, avec sa date : [day], en jours depuis 1970. */
@@ -104,7 +106,7 @@ class Learned(context: Context) {
     // --- Refaire ---
 
     /** La même demande, si l'on est au bon endroit : « like la vidéo » n'a pas les mêmes gestes partout. */
-    fun way(request: String, front: String?): Way? = ways.lastOrNull { (it.place == null || it.place == front) && it.means(request) }
+    fun way(request: String, front: String?): Way? = ways.takeIf { it.isNotEmpty() }?.let { all -> Recipes.sense(request).let { sense -> all.lastOrNull { (it.place == null || it.place == front) && it.means(sense) } } }
 
     /** Les ordres d'une demande presque pareille, à un nom ou un message près. */
     fun adapted(request: String, front: String?): String? =
