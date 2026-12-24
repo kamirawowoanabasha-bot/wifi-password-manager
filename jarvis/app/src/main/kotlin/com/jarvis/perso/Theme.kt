@@ -42,7 +42,10 @@ fun JarvisTheme(settings: Settings, content: @Composable () -> Unit) = Compositi
             background = Color(0xFF060F18), onBackground = Color(0xFFE8F4FA),
             surface = panel, onSurface = Color(0xFFE8F4FA), onSurfaceVariant = Color(0xFFA6BECC),
             surfaceContainer = Color(0xFF0A1723), surfaceContainerHigh = Color(0xFF122637), surfaceContainerHighest = Color(0xFF16303F),
+            surfaceContainerLow = Color(0xFF081420), surfaceContainerLowest = Color(0xFF050D15), surfaceVariant = Color(0xFF16303F), surfaceTint = main,
             outline = Color(0xFF3B5768), outlineVariant = Color(0xFF1C3445), error = Color(0xFFFF9C8F),
+            // Sans ces trois couleurs, Android met du mauve sur l'onglet choisi et dans certaines fenêtres.
+            secondary = main, onSecondary = Color(0xFF04202B), tertiary = main,
         ),
         content = content,
     )

@@ -70,7 +70,8 @@ class NaturalVoiceTest {
         val voice = voice(Fake(gate = gate))
         loud = true
         val speech = async { voice.speak(long, 8, 1f) }
-        withTimeout(5_000) { while (made.size < 2) delay(5) }
+        // Le premier morceau sort du haut-parleur, le deuxième est en fabrication.
+        withTimeout(5_000) { while (made.size < 2 || played.isEmpty()) delay(5) }
         voice.stop()
         withTimeout(1_000) { speech.await() }
         assertEquals("rien après « stop »", 1, played.size)
