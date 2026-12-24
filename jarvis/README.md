@@ -16,16 +16,21 @@ Assistant personnel pour Android 13 et plus (pensé pour Android 16) : il se com
 - **Noms d'applications** : si un nom n'est pas reconnu, Jarvis propose le plus proche et retient la réponse. On peut aussi lui apprendre un mot : « quand je dis la zique, ouvre Spotify ».
 - **Gestes** : hors ligne. Par défaut, la caméra avant guette ✌️ tant que l'écran est allumé ; ce geste active tous les autres. Réglable dans l'application. Voir « Lecture des gestes ».
 - **Contrôle** : service d'accessibilité d'Android. Android décoche cet accès quand une appli est fermée de force : Jarvis n'apparaît donc pas dans les applis récentes et demande à être exclu de l'économie de batterie (`KeepAlive.kt`).
+- **Agir dans une appli** (`Finder.kt`) : Jarvis appuie dès qu'il voit le bouton, sans attendre pour rien. S'il ne le voit pas encore, il laisse la page charger (deux lectures identiques de suite), puis fait défiler pour le chercher. Il compte aussi : « le troisième son », « le dernier message », « le deuxième son de Jul ». « Va dans la bibliothèque » vaut « clique sur bibliothèque ». Quand il refait un chemin déjà réussi et se perd (l'appli s'est rouverte plus loin), il la rouvre à sa première page et refait les mêmes appuis, une seule fois.
+- **Ce qu'il retient** (`Learned` dans `Notes.kt`) : quand l'IA réussit une demande dans une appli, ou quand l'utilisateur la lui montre, les gestes sont gardés. La fois d'après, ils sont refaits sans IA, donc sans crédit, même pour un autre nom (« la discussion de Rayan » au lieu de Karim). Les réponses de l'IA qui ne changent pas sont gardées aussi.
+- **Regarde-moi faire** (`Watcher.kt`, `Overlay.kt`) : l'utilisateur montre les gestes une fois, Jarvis les note comme des ordres simples (« clique sur « Bibliothèque » », « le 3e « Suivre » », « appuie longtemps sur « Nora » », « écris « Djadja » », « appuie sur entrée », « volume à 80 », « vidéo suivante »…), puis les refait seul. Beaucoup d'applis (Compose, Flutter, React Native) n'envoient pas les appuis à l'accessibilité : une vitre transparente posée devant l'appli, entre les barres du haut et du bas et au-dessus du clavier, voit le doigt, puis Jarvis refait l'appui par le nom du bouton ou, à défaut, avec un vrai geste. Les détours sont retirés (une autre appli, un retour en arrière, une page qu'on a quittée), une question qui ne revient pas à chaque fois (« Tout accepter ») devient « si besoin, … », un bouton sans nom est retenu par sa place. La leçon se termine par la bulle « Terminer » ou « c'est bon », se refait avec « recommence », s'oublie avec « annule », et s'arrête seule après une minute de calme. Elle s'arrête net devant un mot de passe, un numéro de carte ou une appli de banque, et n'en garde rien.
 
 ### Mesures de l'écoute
 
-| 400 ordres jamais entendus, 16 voix | Version 2.0 | Version 2.1 |
-|---|---|---|
-| Son nom est entendu | 72 % | 91 % |
-| L'ordre est compris | 62 % | 84 % |
-| Réveils pour rien, sur 384 autres phrases | 0 | 0 |
+| 400 ordres jamais entendus, 16 voix | Version 2.0 | Version 2.1 | Version 2.2 |
+|---|---|---|---|
+| Son nom est entendu | 72 % | 91 % | 92 % |
+| L'ordre est compris | 62 % | 84 % | 88 % |
+| Réveils pour rien, sur 384 autres phrases | 0 | 0 | 0 |
 
-Ce sont des voix de synthèse avec un bruit de fond, sans clé d'IA ni « Écoute précise ». Quelques fautes vues dans ces essais ont ensuite été ajoutées aux corrections. Un prénom très proche comme « Harvey » le réveille. Rien de cela n'a été mesuré sur un vrai téléphone.
+Ce sont des voix de synthèse avec un bruit de fond, sans clé d'IA ni « Écoute précise ». Quelques fautes vues dans ces essais ont ensuite été ajoutées aux corrections : la colonne 2.2 rejoue les mêmes enregistrements, elle ne mesure donc que la lecture des mots, pas l'oreille. Un prénom très proche comme « Harvey » le réveille. Rien de cela n'a été mesuré sur un vrai téléphone.
+
+Les phrases propres à la 2.2 (« clique sur le troisième son », « va dans la bibliothèque », « regarde-moi faire », « recommence »… : 20 phrases, 16 voix, 320 essais) donnent le même genre de résultat : nom entendu 90 %, ordre compris 82 %, détails exacts 68 %. Les ratés viennent surtout du nom (« Charlie », « J'arrive ») et de mots rares (« Akimbo », « vingtième » écrit « XXe »).
 
 ## Lecture des gestes
 
@@ -62,6 +67,7 @@ Les appels sont faits en HTTP direct, sans SDK.
 - L'IA ne peut ni lire ni toucher les applications reconnues comme bancaires, de paiement ou de mots de passe, ni les champs de mot de passe.
 - Téléphone verrouillé : seules les actions sans donnée privée fonctionnent (heure, lampe, volume, réveil…).
 - Un appui sur la bulle arrête tout. La notification permet d'éteindre Jarvis.
+- Un ordre appris ou montré, refait plus tard, demande l'accord avant un bouton qui engage (envoyer, payer, supprimer…), comme pour l'IA.
 - MediaPipe envoie d'habitude à Google des statistiques d'utilisation (jamais d'images). Jarvis coupe cet envoi : elles sont effacées sur le téléphone (`AndroidManifest.xml`).
 
 ## Fabriquer l'application
@@ -82,13 +88,14 @@ L'APK est signé avec la clé de débogage de la machine : pour passer à une ve
 | `NaturalVoice.kt`, `Packs.kt` | Voix naturelle, moteurs à télécharger |
 | `Live.kt`, `LiveTalk.kt`, `Persona.kt` | Conversation en direct, caractère |
 | `Eyes.kt`, `Posture.kt` | Caméra, orientation du téléphone |
-| `PhoneControlService.kt`, `PhoneActions.kt` | Actions sur le téléphone |
+| `PhoneControlService.kt`, `PhoneActions.kt`, `Finder.kt` | Actions sur le téléphone, recherche et appui sur les boutons |
+| `Watcher.kt` | « Regarde-moi faire » : suit les doigts et note les ordres |
 | `FineEar.kt` | Écoute précise |
 | `Notes.kt`, `Reminders.kt`, `Chat.kt` | Mémoire et routines, rappels, discussion |
 | `Gemini.kt`, `Brain.kt`, `AgentHands.kt` | IA et garde-fous |
 | `JarvisService.kt` | Service permanent |
 | `MainActivity.kt`, `HomePage.kt`, `ChatPage.kt`, `SettingsPages.kt`, `SetupPage.kt`, `HelpPage.kt` | Pages de l'application |
-| `Reactor.kt`, `Overlay.kt`, `Theme.kt`, `Parts.kt` | Orbe, bulle et lueur, apparence |
+| `Reactor.kt`, `Overlay.kt`, `Theme.kt`, `Parts.kt` | Orbe, bulle, lueur et vitre de la leçon, apparence |
 
 ## Inspirations
 
