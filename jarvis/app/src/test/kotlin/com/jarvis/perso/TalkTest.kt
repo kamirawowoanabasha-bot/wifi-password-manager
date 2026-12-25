@@ -204,6 +204,7 @@ class TalkTest {
     @Test fun `il retient comment l'oreille ecrit le nom d'une routine`() {
         Routines(app).add("en bien bien", "volume à fond")
         assertTrue("ça s'entend pareil", launches("Gervi sent bien"))
+        assertEquals("la discussion montre son vrai nom", "en bien bien", Chat.lines.value.last { it.who == Chat.Who.ME }.text); assertEquals("en bien bien", JarvisState.heard.value)
         assertFalse(launches("Jarvi, en gain bien")); assertFalse(launches("J’ai ravisant bien"))
         // L'écoute précise a mieux compris.
         assertTrue(launches("Jarvis, en bien bien.", first = "Jarvi, en gain bien")); assertTrue(launches("Jarvis, en bien bien.", first = "J’ai ravisant bien"))

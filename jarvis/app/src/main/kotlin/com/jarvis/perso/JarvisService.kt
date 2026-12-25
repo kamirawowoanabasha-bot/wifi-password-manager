@@ -532,12 +532,14 @@ class JarvisService : LifecycleService() {
         cancelWork()
         written = typed
         this.draft = draft
-        JarvisState.heard.value = text
+        // Une routine s'affiche sous le nom qu'il lui a donné, même mal entendu : il voit ce qui a été compris.
+        val shown = if (typed) text else routines.find(text)?.name ?: text
+        JarvisState.heard.value = shown
         JarvisState.answer.value = ""
         JarvisState.phase.value = Phase.WORKING
-        line = Chat.add(Chat.Who.ME, text)
+        line = Chat.add(Chat.Who.ME, shown)
         duck()
-        bubble("⏳ $text")
+        bubble("⏳ $shown")
         job = lifecycleScope.launch {
             try {
                 process(text, audio)
