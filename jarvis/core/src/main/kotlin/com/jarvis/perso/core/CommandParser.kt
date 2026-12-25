@@ -66,9 +66,6 @@ object CommandParser {
     private const val PAUSE = "(?:pau[a-z]*|peaux?|pots?|poux|pose|poste?|prose|brose|cause)"
     private const val SCROLL_END = "(?: (?:la page|l ecran|le fil|un peu|un coup|vers le bas|en bas|plus bas|dedans|dessus))*"
 
-    /** « WhatsApp à » est souvent transcrit d'une drôle de façon par le modèle de voix. */
-    private val HEARD_WHATSAPP = Regex("(?:\\b(?:de |sur )?(?:whatsappa|watsappa|ouate ?sapa|où happe à|ou happe à|au[ -]dessap{1,2}a|au tsap{1,2}a))\\b", RegexOption.IGNORE_CASE)
-
     // --- La barre de recherche ---
 
     private const val SEARCH = "recherch(?:e|es|er|ee|ees|ent)"
@@ -127,7 +124,7 @@ object CommandParser {
     }
 
     private fun read(text: String): Command? {
-        val u = Utterance(text.replace(HEARD_WHATSAPP, "WhatsApp à"))
+        val u = Utterance(Slips.tidy(text))
         val n = u.norm
         val start = POLITE.find(n)?.value?.length ?: 0
         val end = POLITE_END.find(n)?.range?.first ?: n.length
@@ -205,7 +202,7 @@ object CommandParser {
      */
     fun plan(text: String): List<Step> {
         if ('\n' in text.trim()) return text.lines().filter(String::isNotBlank).flatMap(::plan)
-        val clean = text.replace(HEARD_WHATSAPP, "WhatsApp à").trim()
+        val clean = Slips.tidy(text).trim()
         if (clean.endsWith('»')) quoted(clean)?.let { return listOf(Step(clean, it)) }
         val words = regex("[\\p{L}\\p{M}\\p{N}]+").findAll(clean).map { Word(normalize(it.value), it.range.first, it.range.last + 1) }.toList()
         if (words.isEmpty()) return listOf(Step(clean, null))
@@ -231,8 +228,9 @@ object CommandParser {
 
             val whole = segment(words.size)
             // Le texte d'un message peut contenir « et ouvre… » : il va toujours jusqu'au bout. De même pour une routine ou une chose à retenir.
+            // « Appuie sur la parole le dernier train est passé » : « passe » est un verbe, mais il ne commande rien tout seul.
             val message = takesTheRest(whole.command)
-            if (message || after.none { it.kind == Kind.ORDER } || whole.command is Command.TypeText) candidates += listOf(whole)
+            if (message || after.none { it.kind == Kind.ORDER } || whole.command is Command.TypeText || (whole.command as? Command.Lyrics)?.line != null) candidates += listOf(whole)
             if (!message) for (cut in after) {
                 val head = segment(cut.end)
                 val written = head.command as? Command.TypeText
@@ -481,7 +479,8 @@ object CommandParser {
 
     private fun sight(text: String): String? = Utterance(text).let { u -> rule(SIGHT).find(u.norm)?.let { u.originalOf(it.groups[1]!!.range) } }
 
-    private fun isLibrary(command: Command?) = (command as? Command.Click)?.label.let { it != null && regex("(?:la |ma )?bibliotheque").matches(normalize(it)) }
+    /** « Clique sur bibliothèque », ou « va dans la bibliothèque ». */
+    private fun isLibrary(command: Command?) = ((command as? Command.Click)?.label ?: (command as? Command.OpenApp)?.takeIf { it.inside }?.name).let { it != null && regex("(?:la |ma )?bibliotheque").matches(normalize(it)) }
     private fun isMusic(command: Command?) = when (command) {
         is Command.Click -> command.label
         is Command.OpenApp -> command.name
@@ -491,7 +490,7 @@ object CommandParser {
     /** Le son que la dernière étape vient peut-être de lancer. Null si c'était autre chose : une playlist est une page, on y est déjà. [sure] : c'est bien de la musique. */
     private fun song(steps: List<Step>, sure: Boolean = false): Command.OpenPlayer? {
         val last = steps.lastOrNull()?.command
-        val app = steps.lastOrNull { it.command is Command.OpenApp }?.command
+        val app = steps.lastOrNull { (it.command as? Command.OpenApp)?.inside == false }?.command
         if (app != null && !isMusic(app)) return null
         return when (last) {
             is Command.Click -> when (Labels.kindOf(last.label)) {
@@ -774,7 +773,7 @@ object CommandParser {
         if (first != null && !understood(first)) first = (listOf(first) + (first + 2..minOf(first + 4, words.lastIndex)).filter { begins(it) && words[it - 1] !in LINKS }).minBy(::lost)
         if (first != null) {
             val split = regex("$start((?:\\S+ ){${first - 1}}\\S+) (.+)$").find(s)!!
-            val name = group(split, 1).trim(',', ':', ' ').replace(regex("(?i)(?:[ ,:]+(?:tu|il|elle|(?:tu|il|elle) (?:doi[st]|va|vas)|alors|il faut que tu|je veux que tu|il faut qu['’]il|je veux qu['’]il|jarvis))+$"), "").trim(',', ':', ' ')
+            val name = group(split, 1).trim(',', ':', ' ').replace(regex("(?i)(?:[ ,:]+(?:tu|il|elle|(?:tu|il|elle) (?:doi[st]|va|vas)|alors|ou|où|il faut que tu|je veux que tu|il faut qu['’]il|je veux qu['’]il|jarvis))+$"), "").trim(',', ':', ' ')
             val orders = group(split, 2)
             if (regex("^(?:fais|dis|reponds) (?:quoi|comment)\\b").containsMatchIn(normalize(orders))) return null // Une question, pas une consigne.
             val steps = plan(orders)

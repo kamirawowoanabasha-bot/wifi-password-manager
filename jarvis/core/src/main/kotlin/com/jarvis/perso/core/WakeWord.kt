@@ -23,7 +23,7 @@ object WakeWord {
      */
     private val SOUND_ALIKES = setOf(
         "j invite", "je revis", "j avis", "leur vie", "j ai revu", "je m invite", "service", "j ai envie", "j envie", "j avais", "j invis", "je vis", "j ai vis", "j ai revi",
-        "j ai revis", "j en revis", "l arvie", "l art vie", "l invite", "je ris", "servi", "jarry", "jarre", "jardin", "la revie",
+        "j ai revis", "j en revis", "j en ravi", "j avi", "j invi", "l arvie", "l art vie", "l invite", "je ris", "servi", "jarry", "jarre", "jardin", "la revie",
     )
 
     /** Mêmes conditions. */

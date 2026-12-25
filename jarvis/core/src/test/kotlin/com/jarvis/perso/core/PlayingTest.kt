@@ -131,6 +131,12 @@ class PlayingTest {
         "ouvre Insta, clique sur Karim, clique sur Karim" to listOf(OpenApp("Insta"), Click("Karim"), Click("Karim")),
         "clique sur suivant, clique sur suivant" to listOf(Click("suivant"), Click("suivant")),
         "clique sur la playlist Akimbo et rentre dedans" to listOf(Click("playlist Akimbo")),
+        // « Va dans la bibliothèque » est déjà un appui dessus, et n'ouvre pas une autre application.
+        "ouvre Spotify, va dans la bibliothèque, clique sur ma playlist Akimbo, puis sur le son Bottega, puis rentre dedans" to
+            listOf(OpenApp("Spotify"), OpenApp("bibliothèque", inside = true), Click("Akimbo"), Click("son Bottega"), OpenPlayer(song = "Bottega")),
+        "ouvre Spotify, va dans ma bibliothèque, clique sur Akimbo, clique sur Bottega et rentre dedans" to
+            listOf(OpenApp("Spotify"), OpenApp("bibliothèque", inside = true), Click("Akimbo"), Click("Bottega"), OpenPlayer(song = "Bottega")),
+        "ouvre Insta, va dans les messages, clique sur Karim et rentre dedans" to listOf(OpenApp("Insta"), OpenApp("messages", inside = true), Click("Karim")),
     )
 
     @Test fun `dit en plusieurs fois`() {
@@ -197,6 +203,37 @@ class PlayingTest {
             "mets les paroles puis clique sur partager" to listOf(Lyrics(), Click("partager")),
             "mets les paroles puis clique sur retour" to listOf(Lyrics(), Click("retour")),
             "mets les paroles puis clique sur le son Bottega" to listOf(Lyrics(), Click("son Bottega")),
+        )
+    }
+
+    // --- Ce que la petite oreille en écrit ---
+
+    @Test fun `tel que la petite oreille l'ecrit`() {
+        all(OpenPlayer(), "se rend dans le son", "rend dans le son", "tu rentres en leçon", "entre dans le sonde", "ouvre le son engrant", "ouvre le son dans grand", "ouvre le son d’un grand", "ouvre le son nom grand")
+        all(Lyrics(), "main les paroles", "mais les paroles", "aimer les paroles", "se rende dans les paroles", "à ventre dans les paroles")
+        all(OpenPlayer(or = Click("barre en bas")), "clic sur la barre en bas", "clique sur la barre en basse", "pique sur la barre en bas")
+        check(
+            "appuie sur la parole le dernier train et passé" to listOf(Lyrics("le dernier train et passé")), "puis sur la parole le dernier train est passé" to listOf(Lyrics("le dernier train est passé")),
+            "appuie sur la parole le dernier train est passé et baisse le son" to listOf(Lyrics("le dernier train est passé"), Volume(-2)),
+            "défie jusqu'à la parole reste encore un peu" to listOf(Lyrics("reste encore un peu")),
+            "clique sur Spotfeuille, sur bibliothèque, sur ma playlistackimbo" to listOf(Click("Spotify"), Click("bibliothèque"), Click("ackimbo")),
+            "clique sur Spotifel sur bibliothèque sur ma playlist à Kimbo" to listOf(Click("Spotify"), Click("bibliothèque"), Click("à Kimbo")),
+        )
+        for (heard in listOf("nez les paroles", "naît les paroles", "aimer les paroles", "et aimer les paroles", "humain les paroles", "email et paroles", "gameil et paroles", "ML parole", "et min les paroles", "et met les paroles"))
+            check("clique sur le son Bot ga puis rentre dans le son $heard" to listOf(Click("son Bot ga"), OpenPlayer(), Lyrics()), "clique sur le son Bot ga $heard" to listOf(Click("son Bot ga"), Lyrics()))
+        val routine = plan("quand je dis bébé fais-moi plaisir ou respotifie va dans la bibliothèque et clique sur ma playlist à Kimbo").single() as Routine
+        assertEquals("bébé fais-moi plaisir", routine.name)
+        assertEquals(listOf(OpenApp("Spotify"), OpenApp("bibliothèque", inside = true), Click("à Kimbo")), plan(routine.orders))
+        assertEquals("bébé fais-moi plaisir", (plan("quand je dis bébé fais-moi plaisir ou ouvre Spotify et clique sur bibliothèque").single() as Routine).name)
+        for (name in listOf("J'avi", "J'invi", "J'en ravi")) assertEquals(name, "clique sur la barre en bas", WakeWord.find("$name clique sur la barre en bas"))
+    }
+
+    @Test fun `un message ou un nom garde ses mots`() {
+        for (said in listOf("j'aime les paroles", "le son est bien mais les paroles, bof", "je me rends dans la maison", "c'est un défi jusqu'à lundi", "ça pique sur la langue"))
+            check("envoie un message à Karim $said" to listOf(SendMessage(Channel.SMS, "Karim", said)))
+        check(
+            "ouvre portefeuille" to listOf(OpenApp("portefeuille")), "ouvre Sportif" to listOf(OpenApp("Sportif")), "ouvre mes playlists" to listOf(OpenApp("playlists")),
+            "mets la chanson J'aime les paroles sur Spotify" to listOf(PlayOn("J'aime les paroles", "spotify")), "clique sur le son Leçon de vie" to listOf(Click("son Leçon de vie")),
         )
     }
 

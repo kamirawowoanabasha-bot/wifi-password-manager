@@ -46,9 +46,44 @@ internal object Slips {
         "^(?:semaine|s['’]emmène|ça mène|en (?:même|mène)|même)[ -]moi(?:ns?)?$END" to "emmène-moi",
         "^((?:em|a)m[èe]ne[rz]?[ -]moi) (?=(?-i:\\p{Lu}))" to "$1 à ",
         "^(?:état|étain|étaient|étang) (?:à )?(?=la (?:lampe|lumière|torche))" to "éteins ",
+        "^pique sur " to "clique sur ",
+        "^(?:à |a )?puis sur (?=(?:la|le|les) |l['’])" to "appuie sur ",
+        "^(?:à |a )?ventre[sz]? dans " to "entre dans ",
         // Un petit mot en trop à la fin : un souffle, ou le début d'un mot jamais dit.
         " (?:et|en|de|à|le|la|un|il|on|que)$" to "",
     ).map { (heard, said) -> Regex(heard, RegexOption.IGNORE_CASE) to said }
+
+    /** La phrase s'arrête là, ou un autre ordre suit : « et mets les paroles » n'est pas « mais les paroles sont belles ». */
+    private const val NEXT = "(?=\\W*$|[,.;:]| (?:et|puis|ensuite) )"
+    /** « Et mets les paroles », tel que l'oreille l'écrit : « aimer les paroles », « humain les paroles », « email et paroles ». */
+    private const val SHOW_LYRICS =
+        "(?:(?:et |est )?(?:aim(?:er|ez|ée?s?|es?|ai[st]|[ée]e?)|[ée]met(?:s|tre)?|n(?:ez|é|a[iî]t?s?)|main|min|met|mai[st]?|mes|mal|humain) (?:et )?les|(?:et |est )?(?:(?:e|ga)[- ]?m[ae]il|ML)(?: et)?(?: les)?) paroles?$NEXT"
+    private const val SONG = "(?:le son|la chanson|la musique|le titre|le morceau)"
+
+    /**
+     * Corrigé même quand la phrase voulait déjà dire quelque chose : « rentre dans le son aimer les paroles » n'est pas un titre.
+     * Un message dicté passe aussi par ici : chaque ligne ne vise que des mots qu'on ne dit pas autrement.
+     */
+    private val ALWAYS = listOf(
+        "(?:$START(?:de |sur )?(?:whatsappa|watsappa|ouate ?sapa|où happe à|ou happe à|au[ -]dessap{1,2}a|au tsap{1,2}a))$END" to "WhatsApp à",
+        // « Spotifaille » s'écrit « Spotifel », « Sportefeuille », « Stotifil »… « Portefeuille » et « sportif » restent ce qu'ils sont.
+        "$START(?!spotify$END)(?:s[pt]or?t[eio]?[- ]?f{1,2}(?:[iy]e?s?|il{0,2}e?s?|el{0,2}e?s?|euille?s?|aille?s?|er|a)|spot effets?)$END" to "Spotify",
+        "$START(?:ou|où) r[eéo]s?potif\\p{L}*" to "ouvre Spotify",
+        // « Ma playlistackimbo » : le nom se colle au mot.
+        "${START}playlist(?!e?s?$END)(?=\\p{L})" to "playlist ",
+        "^$SHOW_LYRICS" to "mets les paroles",
+        // « Jarvis, rentre dans le son » : « Jarvi se rend dans le son ».
+        "$START(?:[sct]e )?ren(?:des?|ds?|ts?)(?:[- ]toi)? dans (?=(?:$SONG|(?:les|la) paroles?)$END)" to "rentre dans ",
+        "$START(r?entre[rsz]?) (?:(?:en|dans) (?:(?:le|la|les|ma|mes) )?leçons?|dans le (?:sondes?|sang|sens|songe|cent))$NEXT" to "$1 dans le son",
+        "$START(r?entre[rsz]? dans|(?:clique|appuie)[rsz]? sur|ouvre[rsz]?|lance[rsz]?|agrandi[rst]?) ($SONG(?: \\S+){0,3}?),? $SHOW_LYRICS" to "$1 $2 et mets les paroles",
+        "(^|[,.;:] ?|$START(?:et|puis|ensuite|tu) )d[ée]fi\\p{L}{0,2} (?=jusqu)" to "$1défile ",
+        "$START(barre )(tout )?en bass?es?$END" to "$1$2en bas",
+        "^clics? sur " to "clique sur ",
+        "$START((?:ouvre|mets?|affiche) $SONG) (?:en ?gr[aei]n\\p{L}*|(?:d['’]|n['’]|nom |en |dans )?(?:un )?grand|d['’]encre)$NEXT" to "$1 en grand",
+    ).map { (heard, said) -> Regex(heard, RegexOption.IGNORE_CASE) to said }
+
+    /** La phrase, sans ce que l'oreille écrit toujours de travers. */
+    fun tidy(text: String): String = ALWAYS.fold(text) { fixed, (heard, said) -> fixed.replace(heard, said) }
 
     /** La phrase corrigée, ou null s'il n'y a rien à corriger. */
     fun fix(text: String): String? {
