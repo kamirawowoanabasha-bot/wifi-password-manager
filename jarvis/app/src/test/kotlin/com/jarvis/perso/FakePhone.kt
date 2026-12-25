@@ -47,6 +47,8 @@ class FakePhone(private val app: Application) {
         val drawn: Boolean = false, val swiped: (Direction) -> Unit = {},
     ) {
         val most get() = maxOf(0, lines.sumOf { it.height } - (bottom - top))
+        /** L'application remet aussitôt la liste où elle était, tant qu'un vrai doigt ne la fait pas glisser. */
+        var held = false
     }
 
     val control: PhoneControlService = Robolectric.setupService(PhoneControlService::class.java)
@@ -223,9 +225,12 @@ class FakePhone(private val app: Application) {
         fun find(keys: List<Key>): Key? = keys.asReversed().filter { it.shown() && it.box.contains(x, y) && y < it.box.bottom - it.gap }.firstNotNullOfOrNull { key -> find(key.inside) ?: key.takeIf { it.clickable } }
         fun use(key: Key) { if (long && key.hold != null) { pressed += "${key.label} (long)" to clock; key.hold.invoke() } else { pressed += key.label to clock; key.press() } }
         popup?.let { small -> find(small.keys)?.let(::use) ?: run { popup = null }; return }
+        if (timeline(x, y)) return
         find(page.keys)?.let(::use) ?: page.fields.firstOrNull { it.box.contains(x, y) }?.let { focus(it, page) }
             ?: rows().firstOrNull { it.second.contains(x, y) && it.first.clickable }?.first?.let { line -> if (long && line.hold != null) { pressed += "${line.title} (long)" to clock; line.hold.invoke() } else { pressed += line.title to clock; line.open() } }
     }
+
+    private fun timeline(x: Int, y: Int): Boolean = page.keys.any { it.shown() && "SeekBar" in it.kind && it.box.contains(x, y) }.also { if (it) pressed += "la ligne du temps" to clock }
 
     private fun slide(from: Pair<Int, Int>, to: Pair<Int, Int>) {
         val now = page
@@ -233,7 +238,7 @@ class FakePhone(private val app: Application) {
         val direction = if (abs(dx) > abs(dy)) if (dx < 0) Direction.LEFT else Direction.RIGHT else if (dy < 0) Direction.UP else Direction.DOWN
         slides += direction
         // Partir de la ligne du temps d'un son la déplace, au lieu de faire défiler la page.
-        if (now.keys.any { it.shown() && "SeekBar" in it.kind && it.box.contains(from.first, from.second) }) { pressed += "la ligne du temps" to clock; return }
+        if (timeline(from.first, from.second)) return
         if (abs(dy) >= abs(dx) && from.second in now.top until now.bottom) { now.offset = (now.offset - dy).coerceIn(0, now.most); draw() }
         now.swiped(direction)
     }
@@ -368,7 +373,7 @@ class FakePhone(private val app: Application) {
     /** La liste glisse vite, puis ralentit, comme le fait Android. */
     private fun glide(on: Page, to: Int) {
         val from = on.offset
-        for ((ms, part) in listOf(100L to 0.6, 200L to 0.87, 300L to 0.97, 450L to 0.996, 600L to 1.0)) later(ms) { on.offset = from + ((to - from) * part).toInt(); if (page === on) draw() }
+        for ((ms, part) in if (on.held) listOf(100L to 0.3, 250L to 0.0) else listOf(100L to 0.6, 200L to 0.87, 300L to 0.97, 450L to 0.996, 600L to 1.0)) later(ms) { on.offset = from + ((to - from) * part).toInt(); if (page === on) draw() }
     }
 
     companion object { const val HOME = "com.sec.android.app.launcher" }

@@ -1,5 +1,6 @@
 package com.jarvis.perso
 
+import android.view.accessibility.AccessibilityNodeInfo
 import com.jarvis.perso.core.Act
 import com.jarvis.perso.core.Box
 import com.jarvis.perso.core.Listing
@@ -267,7 +268,8 @@ class Player(private val service: () -> PhoneControlService, private val finder:
             place = line.box
             val button = line.piece?.let(screen::button)?.takeIf { it.box.height * 2 <= line.box.height * 5 }
             // Un doigt a besoin de place : ni sous une barre, ni tout au bord.
-            if (button == null && (!screen.reaches(line.box) || line.piece?.let(screen::covered) == true)) { slide(screen, down = line.box.middle * 2 > screen.height, finger = true, part = 0.25f); return@repeat }
+            val hidden = line.piece?.let(screen::covered) ?: !free(screen, line.box)
+            if (button == null && (!screen.reaches(line.box) || hidden)) { slide(screen, down = line.box.middle * 2 > screen.height, finger = true, part = 0.25f); return@repeat }
             tell("J'appuie sur « ${line.text.take(60)} »", true)
             finder.moving(screen)
             return button?.let(service()::push) == true || service().touch(line.box)
@@ -293,7 +295,12 @@ class Player(private val service: () -> PhoneControlService, private val finder:
             var stale = 0
             while (now() - start < LONGEST_MS) {
                 seen += shown.verses
-                if (!slide(shown.screen, down, finger || shown.drawn) && !shown.drawn) break
+                if (!slide(shown.screen, down, finger || shown.drawn) && !shown.drawn) {
+                    // L'application a peut-être remis aussitôt ses lignes en place. Mais au bout de la liste, un doigt fermerait la page.
+                    if (finger || shown.screen.scroller?.turns(down) != true) break
+                    finger = true
+                    continue
+                }
                 shown = look()
                 find(shown)?.let { return it }
                 // Toujours les mêmes lignes : on est au bout, ou l'application revient seule à la phrase chantée. Un vrai doigt l'en empêche.
@@ -303,6 +310,9 @@ class Player(private val service: () -> PhoneControlService, private val finder:
         }
         return null
     }
+
+    /** Cette liste peut encore avancer, ou reculer. */
+    private fun Node.turns(down: Boolean) = info.actionList.any { it.id == if (down) AccessibilityNodeInfo.ACTION_SCROLL_FORWARD else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD }
 
     /** Fait avancer la page d'un cran. [finger] : en la tirant du doigt, d'une [part] de sa hauteur. Faux si elle n'a pas bougé. */
     private suspend fun slide(screen: Screen, down: Boolean, finger: Boolean = false, part: Float = 0.45f): Boolean {

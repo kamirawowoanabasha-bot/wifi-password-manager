@@ -117,7 +117,7 @@ class FakeSpotify(private val phone: FakePhone, private val pkg: String = "com.s
             // Une fois la page descendue, une pause reste en haut.
             Key("Mettre en pause", Rect(790, 80, 910, 200), shown = { !top() }).takeIf { door == Door.TITLE },
             Key("Paroles", Rect(640, 1960, 900, 2060), shown = { top() && ready() }, deaf = doorDeaf) { lyrics() }.takeIf { door == Door.KEY },
-            Key("", Rect(900, 1160, 1020, 1240), id = "lyrics_share_button", shown = { top() && ready() }) { phone.show(Page(pkg, "partage", keys = listOf(Key("Copier le lien", Rect(60, 1800, 1020, 1900))))) }.takeIf { door == Door.PREVIEW },
+            Key("Envoyer à un ami", Rect(900, 1160, 1020, 1240), id = "lyrics_share_button", shown = { top() && ready() }) { phone.show(Page(pkg, "partage", keys = listOf(Key("Copier le lien", Rect(60, 1800, 1020, 1900))))) }.takeIf { door == Door.PREVIEW },
             *(if (door == Door.TABS) listOf("À suivre", "Paroles", "Similaires").mapIndexed { i, label -> Key(label, Rect(i * 360, 2090, i * 360 + 360, 2200), kind = "android.view.ViewGroup", deaf = doorDeaf) { if (i == 1 && ready()) lyrics() } } else emptyList()).toTypedArray(),
             Key("", Rect(60, 1250, 1020, 1420), id = if (door == Door.PREVIEW) "lyrics_preview" else null, kind = "android.view.ViewGroup", deaf = doorDeaf, shown = { top() && ready() }, inside = listOf(text(at, Rect(80, 1260, 1000, 1330)))) { lyrics() }.takeIf { door == Door.PREVIEW || door == Door.LINE },
         )
@@ -132,8 +132,8 @@ class FakeSpotify(private val phone: FakePhone, private val pkg: String = "com.s
         phone.show(Page(pkg, "paroles", verses.map { Line(it, height = 170, id = null, deaf = lines != Lines.TOLD) { sung += it } }, if (bare) listOf(Key("Fermer", Rect(20, 80, 150, 200)), Key("Mettre en pause", Rect(460, 2060, 620, 2200)).let { if (row != Row.NONE) row(2050, listOf(it)) else it }) else listOf(
             Key("Fermer", Rect(20, 80, 150, 200)), text(playing.orEmpty(), Rect(300, 80, 780, 140)), text("Ninho", Rect(300, 145, 780, 195)),
             Key("", if (behind) Rect(60, 1890, 1020, 1960) else Rect(60, 1960, 1020, 2010), kind = "android.widget.SeekBar", clickable = false), text("1:02", Rect(60, 2020, 200, 2060)), Key("Mettre en pause", Rect(460, 2060, 620, 2200)),
-        ), top = 260, bottom = if (behind) 2340 else 1900, drawn = lines == Lines.DRAWN) { follows = false })
-        if (follows) follow(phone.page, 6)
+        ), top = 260, bottom = if (behind) 2340 else 1900, drawn = lines == Lines.DRAWN) { follows = false; phone.page.held = false })
+        if (follows) { phone.page.held = true; follow(phone.page, 6) }
     }
     private fun follow(page: Page, at: Int) { if (follows && phone.page === page) { page.offset = ((at - 3) * 170).coerceIn(0, page.most); phone.draw(); phone.later(400) { follow(page, at) } } }
 

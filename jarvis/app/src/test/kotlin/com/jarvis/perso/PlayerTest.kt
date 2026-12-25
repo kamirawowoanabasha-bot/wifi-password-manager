@@ -228,12 +228,16 @@ class PlayerTest {
 
     @Test fun `ni un apercu, ni une liste de sons ne sont la page des paroles`() {
         spotify.door = FakeSpotify.Door.TITLE
-        for (deaf in listOf(false, true)) for (offset in listOf(1_300, 1_500, 1_940, 2_140)) {
+        for (deaf in listOf(false, true)) for (offset in listOf(180, 220, 300, 500, 900, 1_500, 1_940, 2_140)) {
             spotify.doorDeaf = deaf; spotify.onPlayer(); phone.page.offset = offset; phone.draw(); phone.run(300)
             val answer = say("mets les paroles"); assertEquals("sourd=$deaf, $offset : « $answer », il a touché ${phone.touched}", "paroles", page)
         }
+        // Sous ce titre, il n'y a que de quoi les partager.
+        val keys = listOf(FakePhone.Key("Paroles", Rect(60, 600, 400, 680), clickable = false), FakePhone.Key("Partager", Rect(60, 700, 400, 900)), FakePhone.Key("", Rect(60, 1960, 1020, 2010), kind = "android.widget.SeekBar", clickable = false), FakePhone.Key("Mettre en pause", Rect(460, 2060, 620, 2200)))
+        phone.show(FakePhone.Page("com.spotify.music", "lecteur", keys = keys)); phone.run(300); phone.pressed.clear()
+        assertEquals("J'appuie sur « Paroles », mais elles ne s'ouvrent pas.", say("mets les paroles")); assertTrue("${phone.touched}", phone.touched.isEmpty())
         // La file d'attente : des sons, et une pause.
-        phone.show(FakePhone.Page("com.spotify.music", "file d'attente", spotify.songs.map { FakePhone.Line(it, "Ninho", id = null) }, listOf(FakePhone.Key("Mettre en pause", android.graphics.Rect(460, 2060, 620, 2200))), top = 260, bottom = 1900)); phone.run(300); phone.pressed.clear()
+        phone.show(FakePhone.Page("com.spotify.music", "file d'attente", spotify.songs.map { FakePhone.Line(it, "Ninho", id = null) }, listOf(FakePhone.Key("Mettre en pause", Rect(460, 2060, 620, 2200))), top = 260, bottom = 1900)); phone.run(300); phone.pressed.clear()
         assertTrue(say("mets les paroles").isNotEmpty()); assertEquals("file d'attente", page); assertTrue("${phone.touched}", phone.touched.isEmpty())
     }
 
