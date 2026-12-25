@@ -103,7 +103,7 @@ class PlayerTest {
     @Test fun `la barre s'ouvre, quelle que soit la facon dont elle est faite`() {
         for (shape in FakeSpotify.Shape.entries) for (bar in FakeSpotify.Bar.entries) for ((id, oneBlock) in listOf("now_playing_bar_layout" to false, null to false, null to true)) {
             // Sans nom et sans pause, rien ne dit que c'est une barre de musique.
-            if (shape == FakeSpotify.Shape.UNNAMED && id == null) continue
+            if (shape == FakeSpotify.Shape.UNNAMED && id == null || shape == FakeSpotify.Shape.MERGED && bar == FakeSpotify.Bar.TITLE) continue
             spotify.shape = shape; spotify.bar = bar; spotify.barId = id; spotify.oneBlock = oneBlock; phone.upside = oneBlock
             spotify.onPlaylist()
             val answer = say("rentre dans le son")
@@ -136,6 +136,10 @@ class PlayerTest {
         say("clique sur Akimbo"); assertEquals("Akimbo", page)
         phone.pressed.clear()
         say("mets en pause le son en cliquant sur pause"); assertTrue("${phone.touched}", phone.touched.none { it in spotify.songs })
+        // Et il s'en sert pour retrouver une playlist, depuis n'importe où.
+        phone.goHome(); phone.run(300); phone.pressed.clear()
+        val answer = say("clique sur le son Bottega de ma playlist Akimbo sur Spotify"); assertEquals("$page, « $answer », il a touché ${phone.touched}", listOf("Bottega"), spotify.played)
+        assertTrue("${phone.touched}", "Bibliothèque" in phone.touched)
     }
 
     @Test fun `ce que voit l'IA ne contient pas les lignes cachees`() {
@@ -147,6 +151,14 @@ class PlayerTest {
         for (label in hidden) assertFalse("$label dans :\n$shown", "« $label" in shown)
         assertTrue(shown, Regex("Bottega.*barre du son en cours").containsMatchIn(shown))
         assertTrue("les autres y sont", spotify.songs.count { "« $it" in shown } >= 6)
+    }
+
+    @Test fun `ce que la liste recouvre ne la cache pas`() {
+        // Comme sur une carte : le volet glisse par-dessus ses boutons, qui restent « visibles » pour Android.
+        phone.ordered = true
+        phone.show(FakePhone.Page("com.exemple.carte", "carte", List(12) { FakePhone.Line("Arrêt $it") }, listOf(FakePhone.Key("Ma position", android.graphics.Rect(400, 1400, 700, 1900), behind = true)), top = 900, bottom = 2300))
+        val shown = "${phone.control.screen()}"
+        for (i in 0..6) assertTrue("Arrêt $i dans :\n$shown", "« Arrêt $i" in shown)
     }
 
     // --- Les paroles ---
@@ -278,6 +290,7 @@ class PlayerTest {
             val hidden = screen.elements.indices.filter { screen.covered(screen.elements[it].piece) && screen.elements[it].label.substringBefore(" · ") in spotify.songs }
             assertTrue("des lignes passent derrière", hidden.isNotEmpty())
             for (id in hidden) { use("tap", "id" to id); assertTrue(seen, "caché derrière la barre du bas" in seen) }
+            for (id in hidden) { steps("tap" to screen.elements[id].label); assertTrue(seen, "n'est pas à l'écran" in seen) }
             assertTrue("${phone.touched}", phone.touched.isEmpty())
             use("observe_screen"); tap("Bottega"); assertTrue(seen, "Titre suivant" in seen)
             use("scroll", "direction" to "down"); tap("Paroles")
@@ -297,6 +310,15 @@ class PlayerTest {
         spotify.onPlaylist()
         say("lance le karaoké au passage de la danse")
         assertEquals(listOf("On danse au milieu des chaises"), spotify.sung)
+    }
+
+    @Test fun `ce que l'IA a touche au hasard pour voir les paroles se refait sur un autre son`() {
+        key(true); spotify.door = FakeSpotify.Door.LINE
+        // Elle appuie sur la phrase du moment : la prochaine fois, ce ne sera plus la même.
+        ai = { use("observe_screen"); tap("Bottega"); tap(spotify.verses.first { "« $it" in seen }); "C'est fait." }
+        spotify.onPlaylist()
+        val answer = say("fais apparaître le texte de la chanson en karaoké"); assertEquals("« $answer »", "paroles", page)
+        assertEquals("rentre dans le son\nmets les paroles", Learned(app).ways.single().orders)
     }
 
     @Test fun `ou qu'on soit dans la liste, meme apres avoir descendu plusieurs fois`() {

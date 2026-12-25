@@ -163,6 +163,11 @@ class FinderTest {
         assertFalse("Zanzibar" in phone.touched)
     }
 
+    @Test fun `un episode ne se confond pas avec un autre`() {
+        phone.show(Page("com.netflix.mediaclient", "série", List(30) { i -> FakePhone.Line("Épisode ${i + 1}", "45 min") })); phone.run(300)
+        for (i in listOf(11, 1, 21, 2)) { phone.pressed.clear(); say("clique sur l'épisode $i"); assertEquals(listOf("Épisode $i"), phone.touched) }
+    }
+
     @Test fun `une application bloquee ne recoit pas deux fois le meme appui`() {
         home(); phone.run(100); phone.stuck = true
         say("clique sur bibliothèque"); phone.run(2_000)

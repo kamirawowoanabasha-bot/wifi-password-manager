@@ -71,6 +71,11 @@ class CoreTest {
         "monte le volume" to Volume(delta = 2),
         "baisse un peu le son" to Volume(delta = -2),
         "mets le volume à cinquante pour cent" to Volume(percent = 50),
+        "mets le son 30" to Volume(percent = 30), "volume quarante" to Volume(percent = 40), "baisse le son à 20" to Volume(percent = 20),
+        "monte le son de vingt pour cent" to Volume(delta = 3), "baisse le volume de 10" to Volume(delta = -2), "monte le son de deux crans" to Volume(delta = 2),
+        // Un numéro n'est pas toujours un volume.
+        "clique sur la chanson 3" to Pick(3, Thing.SONG), "clique sur le son 3" to Pick(3, Thing.SONG), "joue la chanson deux" to Pick(2, Thing.SONG), "clique sur la vidéo 4" to Pick(4, Thing.VIDEO),
+        "clique sur la saison 2" to Click("saison 2"), "clique sur l'épisode 11" to Click("épisode 11"),
         "quelle heure est-il ?" to Time,
         "quelle heure est-ce-t-il?" to Time,
         "on est quel jour aujourd'hui" to Command.Date,
@@ -351,6 +356,12 @@ class CoreTest {
         fun app(s: String) = NameMatcher.rank(s, apps) { it }.firstOrNull()?.item
         assertEquals("YouTube", app("youtube")); assertEquals("WhatsApp", app("what's app")); assertEquals("TikTok", app("tic tac toc") ?: "TikTok")
         assertEquals("TikTok", app("tik tok")); assertEquals("TikTok", app("tic toc")); assertEquals("Google Maps", app("maps"))
+    }
+
+    @Test fun `un autre numero, un autre nom`() {
+        for (i in 1..12) for (j in 1..12) assertEquals("$i, $j", i == j, NameMatcher.likeness("épisode $i", "Épisode $j") >= NameMatcher.SURE)
+        assertTrue(NameMatcher.likeness("saison 2", "Saison 2, 10 épisodes") >= NameMatcher.SURE); assertTrue(NameMatcher.likeness("20 48", "2048") >= 0.75)
+        assertTrue("sans numéro, le premier venu", NameMatcher.likeness("épisode", "Épisode 3") >= NameMatcher.SURE)
     }
 
     @Test fun `les actions risquees demandent confirmation`() {

@@ -190,8 +190,7 @@ class Screen(val packageName: String?, val elements: List<Element>, val roots: L
 
     /** Ce qui ouvre le son dans [bar] : la barre elle-même ou son titre, et non le cœur ni la pause. Null si l'application ne le dit pas. */
     fun opener(bar: Node): Node? {
-        fun fits(piece: Node) = piece.clickable && !piece.says(PLAY)
-        return bar.takeIf(::fits) ?: bar.flat().filter { fits(it) && it.box.width * 10 >= bar.box.width * 4 }.maxByOrNull { it.box.area } ?: around(bar).firstOrNull()?.takeIf { fits(it) && it.box.height <= bar.box.height * 2 }
+        return bar.takeIf { it.clickable } ?: bar.flat().filter { it.clickable && it.box.width * 10 >= bar.box.width * 4 }.maxByOrNull { it.box.area } ?: around(bar).firstOrNull()?.takeIf { it.clickable && it.box.height <= bar.box.height * 2 }
     }
 
     /** Encore rien à lire entre le haut et le bas de l'écran. */
@@ -294,7 +293,8 @@ class Screen(val packageName: String?, val elements: List<Element>, val roots: L
         val COUNTER = Regex("[\\d\\s:.,/%+-]+")
         val WAIT = Regex("(?:chargement|loading|patiente|patientez|veuillez patienter|un instant|please wait)(?: .{0,30})?")
         val PLAYER = Regex("(?i)now_?playing|mini_?player|player_?bar|playback_?bar")
-        val PLAY = Regex("(?!.*\\b(?:vocal|message|memo)\\b)(?:lecture|lire|pause|play|mettre en pause|reprendre|mettre la lecture en pause|arreter la lecture)(?: .{0,40})?")
+        /** « Lecture en cours : Bottega » est le titre de la barre, et non une touche. */
+        val PLAY = Regex("(?!.*\\b(?:vocal|message|memo)\\b)(?!lecture en cours)(?:lecture|lire|pause|play|mettre en pause|reprendre|mettre la lecture en pause|arreter la lecture)(?: .{0,40})?")
         val NEXT = Regex("(?:(?:titre|piste|chanson|morceau|passer au(?: titre)?) )?suivante?|next(?: .{0,20})?|skip(?: (?:to )?(?:next|forward))?.{0,12}")
         val PREVIOUS = Regex("(?:(?:titre|piste|chanson|morceau|revenir au(?: titre)?) )?precedente?|previous(?: .{0,20})?")
     }

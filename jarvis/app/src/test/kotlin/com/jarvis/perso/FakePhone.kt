@@ -34,10 +34,10 @@ class FakePhone(private val app: Application) {
         val title: String, vararg val details: String, val height: Int = 180, val clickable: Boolean = true, val id: String? = "row_root", val menu: Boolean = false, val on: (() -> Boolean)? = null, val hold: (() -> Unit)? = null,
         val deaf: Boolean = false, val open: () -> Unit = {},
     )
-    /** [deaf] : comme dans certaines applications, il n'écoute que les vrais doigts. */
+    /** [deaf] : comme dans certaines applications, il n'écoute que les vrais doigts. [behind] : la liste passe devant lui. */
     class Key(
         val label: String, val box: Rect, val id: String? = null, val kind: String = "android.widget.Button", val clickable: Boolean = true, val inside: List<Key> = emptyList(), val shown: () -> Boolean = { true },
-        val deaf: Boolean = false, val hold: (() -> Unit)? = null, val press: () -> Unit = {},
+        val deaf: Boolean = false, val hold: (() -> Unit)? = null, val behind: Boolean = false, val press: () -> Unit = {},
     )
     /** Un champ où l'on écrit. [enter] : la touche Entrée du clavier, qui le ferme sauf si [stays]. */
     class Field(val hint: String, val box: Rect, val id: String? = null, val password: Boolean = false, val stays: Boolean = false, val enter: (String) -> Unit = {}) { var text = ""; var focused = false }
@@ -325,7 +325,7 @@ class FakePhone(private val app: Application) {
     fun draw() {
         val now = page
         val root = node("android.widget.FrameLayout", Rect(0, 0, 1080, 2340))
-        fun keys() = now.keys.filter { it.shown() }.forEach { root.add(key(it).apply { if (ordered) drawingOrder = 2 }) }
+        fun keys() = now.keys.filter { it.shown() }.forEach { root.add(key(it).apply { if (ordered) drawingOrder = if (it.behind) 1 else 3 }) }
         if (upside) keys()
         if (now.lines.isNotEmpty() && !now.drawn) {
             val list = node("androidx.recyclerview.widget.RecyclerView", Rect(0, now.top, 1080, now.bottom))
@@ -342,7 +342,7 @@ class FakePhone(private val app: Application) {
                 y += line.height
                 if (box.height() > 0) list.add(line(line, box).apply { if (ordered) drawingOrder = 1 })
             }
-            root.add(list.apply { if (ordered) drawingOrder = 1 })
+            root.add(list.apply { if (ordered) drawingOrder = 2 })
         }
         now.fields.forEach { root.add(field(it, now)) }
         if (!upside) keys()
@@ -380,5 +380,7 @@ internal class Robot(private val hands: Hands) {
     suspend fun tap(label: String) = use("tap", "id" to id(label))
     suspend fun back() = use("system_action", "action" to "back")
     suspend fun type(text: String) = use("type_text", "text" to text)
+    /** Plusieurs gestes d'un coup. */
+    suspend fun steps(vararg steps: Pair<String, String>) = use("do_steps", "steps" to org.json.JSONArray(steps.map { (action, value) -> JSONObject().put("action", action).put("value", value) }))
     private fun id(label: String) = Regex("\\[(\\d+)] \\S+ « ([^»]*) »").findAll(seen).firstOrNull { label in it.groupValues[2] }?.groupValues?.get(1)?.toInt() ?: error("« $label » n'est pas là :\n$seen")
 }

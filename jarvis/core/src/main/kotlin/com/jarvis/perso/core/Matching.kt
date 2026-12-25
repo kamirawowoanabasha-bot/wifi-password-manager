@@ -28,8 +28,17 @@ object NameMatcher {
         val byWords = if (candidateWords.size > wantedWords.size)
             candidateWords.windowed(wantedWords.size).maxOf { similarity(wanted, it.joinToString(" ")) } * 0.95
         else 0.0
-        return maxOf(whole, byWords)
+        return maxOf(whole, byWords) - if (sameNumbers(wanted, candidate)) 0.0 else 0.3
     }
+
+    /** « Épisode 11 » n'est pas « Épisode 1 », même s'il ne manque qu'une lettre. « 20 48 » est bien « 2048 ». */
+    private fun sameNumbers(wanted: String, candidate: String): Boolean {
+        if (wanted.none(Char::isDigit)) return true
+        fun numbers(text: String) = NUMBER.findAll(text).map { it.value }.toList()
+        val (asked, shown) = numbers(wanted) to numbers(candidate)
+        return shown.containsAll(asked) || shown.joinToString("") == asked.joinToString("")
+    }
+    private val NUMBER = Regex("\\d+")
 }
 
 /** Garde-fous : ces règles s'appliquent même si l'IA se trompe ou lit un texte piégé à l'écran. */

@@ -29,8 +29,8 @@ class FakeSpotify(private val phone: FakePhone, private val pkg: String = "com.s
     enum class Bar { PLAIN, DEAF, TITLE, SWIPE }
     var bar = Bar.PLAIN
     var barId: String? = "now_playing_bar_layout"
-    /** Tout côte à côte, les touches dans leur propre rangée, ou une pause dont l'application ne dit pas le nom. */
-    enum class Shape { SIMPLE, NESTED, UNNAMED }
+    /** Tout côte à côte, les touches dans leur propre rangée, une pause dont l'application ne dit pas le nom, ou le titre dit par la barre elle-même. */
+    enum class Shape { SIMPLE, NESTED, UNNAMED, MERGED }
     var shape = Shape.SIMPLE
     /** La barre et les onglets sont dans le même bloc. */
     var oneBlock = false
@@ -60,9 +60,9 @@ class FakeSpotify(private val phone: FakePhone, private val pkg: String = "com.s
     private fun bar(): Key {
         val open = { if (bar != Bar.SWIPE) phone.later(400) { player() } }
         fun title(label: String, top: Int) = if (bar == Bar.TITLE && top < 1990) Key(label, Rect(180, top, 740, top + 55), kind = "android.widget.TextView", press = open) else text(label, Rect(180, top, 740, top + 55))
-        return Key("", Rect(20, 1930, 1060, 2070), barId, "android.view.ViewGroup", clickable = bar != Bar.TITLE, deaf = bar == Bar.DEAF || bar == Bar.SWIPE, shown = { playing != null }, press = open, inside = listOf(
+        return Key(if (shape == Shape.MERGED) "Lecture en cours : ${playing.orEmpty()}, Ninho" else "", Rect(20, 1930, 1060, 2070), barId, "android.view.ViewGroup", clickable = bar != Bar.TITLE, deaf = bar == Bar.DEAF || bar == Bar.SWIPE, shown = { playing != null }, press = open, inside = listOf(
             title(playing.orEmpty(), 1945), title("Ninho", 2000),
-        ) + listOf(Key("Ajouter aux titres likés", Rect(780, 1940, 900, 2060)), Key(if (shape == Shape.UNNAMED) "" else "Mettre en pause", Rect(910, 1940, 1040, 2060))).let { if (shape == Shape.NESTED) listOf(Key("", Rect(180, 1938, 1050, 2062), kind = "android.view.ViewGroup", clickable = false, inside = it)) else it })
+        ).filter { shape != Shape.MERGED } + listOf(Key("Ajouter aux titres likés", Rect(780, 1940, 900, 2060)), Key(if (shape == Shape.UNNAMED) "" else "Mettre en pause", Rect(910, 1940, 1040, 2060))).let { if (shape == Shape.NESTED) listOf(Key("", Rect(180, 1938, 1050, 2062), kind = "android.view.ViewGroup", clickable = false, inside = it)) else it })
     }
     private fun tabs(): List<Key> = listOf<Pair<String, () -> Unit>>("Accueil" to ::home, "Rechercher" to ::home, "Bibliothèque" to ::library).mapIndexed { i, (label, open) -> Key(label, Rect(i * 360, 2090, i * 360 + 360, 2290), kind = "android.view.ViewGroup") { phone.later(300, open) } }
 

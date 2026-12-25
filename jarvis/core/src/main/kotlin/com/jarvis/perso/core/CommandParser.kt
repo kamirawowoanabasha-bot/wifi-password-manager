@@ -347,6 +347,8 @@ object CommandParser {
         if (head == GO_IN || head == IT) return false
         // « Appuie sur bébé fais-moi plaisir dans les paroles » : une phrase de la chanson.
         if (inside && !cut.linked && !cut.pause && (next.command as? Command.Lyrics)?.let { it.line == null } == true && (head is Command.ScrollTo || head is Command.Click && stage(normalize(head.label)) == null)) return false
+        // « Lance Bottega dans ma playlist Akimbo » : la playlist d'abord.
+        if (inside && !cut.linked && !cut.pause && head is Command.OpenApp && !isMusic(head)) return false
         val from = when (head) {
             is Command.Click -> stage(normalize(head.label)) ?: -1
             is Command.OpenApp -> stage(normalize(head.name)) ?: -1
@@ -681,11 +683,21 @@ object CommandParser {
             if ((mine || verb !in TOUCHES && named == rest) && named !in setOf("au hasard", "aleatoire", "en aleatoire"))
                 return place("de ma playlist $rest", Thing.SONG, verb, original)?.let { Command.Pick(if (verb in TOUCHES) 0 else 1, Thing.SONG, it.steps) }
         }
+        // « Lance le son Bottega de ma playlist Akimbo » : y aller, puis appuyer dessus. « Mets Bottega dans ma playlist », c'est l'y ajouter.
+        regex("^($PICK_VERB)(?: moi)?(?: sur| dans)? (?:(?:le |la )?$SONG )?(?!(?:le |la |les |l )?#|(?:le|la|les|mon|ma|mes)\\b)(.+?) (de|qui est dans|dans|sur) ((?:ma playlist|mes $LIKED)\\b.*)$").find(s)?.let { found ->
+            val (verb, title, link, where) = found.destructured
+            if (Ranks.toDigits(found.value).contains('#') || link == "dans" && verb in setOf("mets", "met", "passe")) return@let
+            val steps = place("de $where", Thing.SONG, verb, original)?.steps?.takeIf { it.isNotEmpty() } ?: return@let
+            // « Un son de ma playlist Akimbo » : le premier.
+            return if (regex("(?:un|une|des|n importe quel(?:le)?)(?: autre)?(?: $SONG)?").matches(title)) Command.Pick(1, Thing.SONG, steps) else Command.Pick(0, Thing.SONG, steps + Command.Click("son " + original(title)))
+        }
         val ranked = Ranks.toDigits(s)
         val lead = "(?:($PICK_VERB)(?: moi)?(?: directement)? (?:sur |a |au |dans )?)?(?:(?:le|la|l|les|mon|ma|ton|ta|ce|cette|au) )?"
         val ordinal = regex("^$lead(?:tout |toute )?#(-?\\d+)(?: (${Thing.WORDS}))?(?: (.+))?$").find(ranked)
         val numbered = if (ordinal == null && regex("\\b(?:numero|no)\\b").containsMatchIn(ranked)) regex("^$lead(${Thing.WORDS}) (?:numero|no) (\\d+)(?: (.+))?$").find(Numbers.toDigits(ranked)) else null
-        val found = ordinal ?: numbered ?: return null
+        // « Clique sur le son 3 ». « Mets le son 3 », c'est plutôt le volume.
+        val counted = if (ordinal == null && numbered == null) regex("^$lead(sons?|chansons?|morceau|titre|musique|video|piste) (\\d{1,2})()$").find(Numbers.toDigits(ranked))?.takeIf { it.groupValues[1].isNotEmpty() && !(it.groupValues[2] == "son" && it.groupValues[1] in setOf("mets", "met", "passe")) } else null
+        val found = ordinal ?: numbered ?: counted ?: return null
         val verb = found.groupValues[1]
         val number = found.groupValues[if (ordinal != null) 2 else 3].toIntOrNull() ?: return null
         val thing = Thing.ALL[found.groupValues[if (ordinal != null) 3 else 2]]
@@ -878,7 +890,14 @@ object CommandParser {
 
     /** [s] a déjà ses nombres en chiffres. */
     private fun quantities(s: String): Command? {
-        regex("(?:volume|son)(?: \\w+)? (?:a |de )?(\\d+)(?: (?:pour 100|pourcent))?$").find(s)
+        // « Monte le son de 20 pour cent » : par rapport à maintenant, en crans d'Android. Un petit nombre compte déjà des crans.
+        regex("^(monte|augmente|hausse|baisse|diminue|reduis) (?:un peu )?(?:le )?(?:volume|son) (?:de |d )(\\d+)(?: (?:pour 100|pourcent|crans?))?$").find(s)?.let {
+            val many = it.groupValues[2].toInt().coerceIn(1, 100)
+            val steps = if (many <= 5) many else (many * 15 + 50) / 100
+            return Command.Volume(delta = if (it.groupValues[1] in setOf("baisse", "diminue", "reduis")) -steps else steps)
+        }
+        // « La chanson 3 », « la saison 2 », « clique sur le son 3 » : rien à voir avec le volume.
+        regex("^(?!(?:clique|clic|appuie|touche|tape|selectionne|choisis|ouvre|va|rentre|entre|joue|ecoute|lance|regarde)\\b)(?:.* )?(?:volume|son)(?: \\w+)? (?:a |de )?(\\d+)(?: (?:pour 100|pourcent))?$").find(s)
             ?.let { return Command.Volume(percent = it.groupValues[1].toInt().coerceIn(0, 100)) }
 
         if (regex("\\b(?:minuteurs?|(?:min|un|men|mun)[ie]teurs?|minute heure|minuterie|compte a rebours|timer|chrono)\\b").containsMatchIn(s)) return duration(s)?.let { Command.Timer(it) }

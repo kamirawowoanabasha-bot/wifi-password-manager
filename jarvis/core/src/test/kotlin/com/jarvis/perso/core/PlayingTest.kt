@@ -58,6 +58,19 @@ class PlayingTest {
         "cherche des vidéos de chats, sur YouTube" to listOf(PlayOn("chats", "youtube")),
     )
 
+    @Test fun `un son de sa playlist, dit d'un coup`() {
+        val mine = listOf(OpenApp(CommandParser.MUSIC), Click("bibliothèque"), Click("Akimbo"))
+        val there = listOf(OpenApp("Spotify"), Click("bibliothèque"), Click("Akimbo"), Click("son Bottega"))
+        check(
+            "mets le son Bottega de ma playlist Akimbo" to mine + Click("son Bottega"), "lance Bottega dans ma playlist Akimbo" to mine + Click("son Bottega"), "clique sur le son Bottega de ma playlist Akimbo sur Spotify" to there,
+            "joue Bottega qui est dans ma playlist qui s'appelle Akimbo, sur Spotify, et rentre dans le son" to there + OpenPlayer(), "écoute Bottega dans mes titres likés" to listOf(OpenApp(CommandParser.MUSIC), Click("bibliothèque"), Click("titres likés"), Click("son Bottega")),
+            "lance le son Bottega de ma playlist Akimbo sur Spotify et mets les paroles" to there + Lyrics(), "mets un son de ma playlist Akimbo" to mine + Pick(1, Thing.SONG),
+            // Ni la playlist, ni un ajout.
+            "mets le son Bottega de Ninho" to listOf(PlayOn("Bottega de Ninho", "")), "mets Bottega dans ma playlist Akimbo" to listOf(null), "mets le troisième son de ma playlist Akimbo" to mine + Pick(3, Thing.SONG),
+            "ouvre Spotify dans ma playlist Akimbo" to listOf(OpenApp("Spotify"), Click("bibliothèque"), Click("Akimbo")),
+        )
+    }
+
     @Test fun `qui s'appelle`() {
         check(
             "clique sur la playlist qui s'appelle Akimbo" to listOf(Click("playlist Akimbo")),
