@@ -229,8 +229,13 @@ class Screen(val packageName: String?, val elements: List<Element>, val roots: L
         if (floor != null && y >= floor) return true
         if (playerBar?.box?.has(x, y) == true) return true
         val top = page.firstNotNullOfOrNull { under(x, y, it) } ?: return false
-        return top !in rolling && top !== scroller && top.box.height * 4 <= height
+        if (top !in rolling && top !== scroller) return top.box.height * 4 <= height
+        // Certaines applications ne disent pas ce qu'elles dessinent en dernier : une barre ou un bouton posé là est toujours devant.
+        return top.info.drawingOrder == 0 && laid.any { it.has(x, y) }
     }
+
+    /** Ce qui est posé au même endroit que la liste, sans en faire partie : des onglets, une barre, un titre. */
+    private val laid: List<Box> by lazy { pieces.filter { it !in rolling && it !== scroller && it.box.height * 4 <= height && (it.clickable || it.label.isNotEmpty()) }.map { it.box } }
 
     /** Ce qui répond à un appui sur [piece] : lui-même, le bouton ou la carte qui l'entoure, mais jamais toute la page. */
     fun button(piece: Node): Node? = (listOf(piece) + around(piece)).takeWhile { !it.scrollable && it.box.area * 4 <= width.toLong() * height * 3 }.firstOrNull { it.clickable }

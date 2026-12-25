@@ -101,13 +101,16 @@ class PlayerTest {
     }
 
     @Test fun `la barre s'ouvre, quelle que soit la facon dont elle est faite`() {
-        for (bar in FakeSpotify.Bar.entries) for ((id, oneBlock) in listOf("now_playing_bar_layout" to false, null to false, null to true)) {
-            spotify.bar = bar; spotify.barId = id; spotify.oneBlock = oneBlock
+        for (shape in FakeSpotify.Shape.entries) for (bar in FakeSpotify.Bar.entries) for ((id, oneBlock) in listOf("now_playing_bar_layout" to false, null to false, null to true)) {
+            // Sans nom et sans pause, rien ne dit que c'est une barre de musique.
+            if (shape == FakeSpotify.Shape.UNNAMED && id == null) continue
+            spotify.shape = shape; spotify.bar = bar; spotify.barId = id; spotify.oneBlock = oneBlock; phone.upside = oneBlock
             spotify.onPlaylist()
             val answer = say("rentre dans le son")
-            assertEquals("$bar, $id, $oneBlock : « $answer », il a touché ${phone.touched}", "lecteur", page)
-            assertTrue("$bar, $id, $oneBlock : il a relancé ${spotify.played}", spotify.played.isEmpty())
-            assertFalse("$bar, $id, $oneBlock : ${phone.touched}", phone.touched.any { "pause" in it || "Ajouter" in it || it == "menu" })
+            val case = "$shape, $bar, $id, $oneBlock"
+            assertEquals("$case : « $answer », il a touché ${phone.touched}", "lecteur", page)
+            assertTrue("$case : il a relancé ${spotify.played}", spotify.played.isEmpty())
+            assertFalse("$case : ${phone.touched}", phone.touched.any { "pause" in it || "Ajouter" in it || it == "menu" })
         }
     }
 
@@ -178,6 +181,18 @@ class PlayerTest {
             spotify.onLyrics(offset = if (asked.startsWith("le")) 3_000 else 0)
             val answer = say("appuie sur la parole « $asked »")
             assertEquals("$lines, $asked : « $answer »", listOf(line), spotify.sung); assertEquals("paroles", page)
+        }
+    }
+
+    @Test fun `la rangee des touches n'est pas la barre, meme sans ligne du temps`() {
+        for (row in FakeSpotify.Row.entries) {
+            spotify.row = row; spotify.onPlayer()
+            assertEquals("", say("rentre dans le son")); assertEquals("$row", "lecteur", page); assertTrue("$row, il est déjà ouvert : ${phone.touched}", phone.touched.isEmpty())
+            say("mets les paroles"); assertEquals("$row, il a touché ${phone.touched}", "paroles", page)
+        }
+        for (lines in FakeSpotify.Lines.entries) {
+            spotify.lines = lines; spotify.bare = true; spotify.onLyrics()
+            say("appuie sur la parole « le café ferme à minuit »"); assertEquals("$lines, il a touché ${phone.touched}", listOf("Le café ferme à minuit"), spotify.sung)
         }
     }
 
@@ -297,10 +312,10 @@ class PlayerTest {
     }
 
     @Test fun `descendre jusqu'a un son cache derriere la barre le montre vraiment`() {
-        for (offset in listOf(700, 2_900, 3_000, 3_100, 3_200, 3_300, 3_400)) {
-            spotify.onPlaylist("Tikita 3", offset)
+        for ((upside, ordered) in listOf(false to false, true to false, true to true)) for (offset in listOf(700, 2_900, 3_000, 3_100, 3_200, 3_270, 3_300, 3_395, 3_400)) {
+            phone.upside = upside; phone.ordered = ordered; spotify.bar = if (upside) FakeSpotify.Bar.TITLE else FakeSpotify.Bar.PLAIN; spotify.onPlaylist("Tikita 3", offset)
             val answer = say("descends jusqu'à Bottega")
-            assertTrue("depuis $offset : « $answer », on voit ${phone.written()}", phone.written().any { it.first == "Bottega" && it.second.top >= 200 && it.second.bottom <= 1_930 })
+            assertTrue("$upside, $ordered, depuis $offset : « $answer », on voit ${phone.written()}", phone.written().any { it.first == "Bottega" && it.second.top >= 200 && it.second.bottom <= 1_930 })
             assertTrue("${phone.touched}", phone.touched.isEmpty())
             // Et l'appui tombe sur lui, pas sur la barre.
             say("clique sur Bottega"); assertEquals("depuis $offset", listOf("Bottega"), spotify.played)

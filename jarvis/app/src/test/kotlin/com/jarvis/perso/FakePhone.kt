@@ -88,6 +88,9 @@ class FakePhone(private val app: Application) {
     var stuck = false
     /** La hauteur des touches du téléphone, tout en bas. Elles sont posées sur l'application, et prennent les appuis à sa place. */
     var bottomKeys = 0
+    /** L'application range ce qui est posé sur la liste avant elle. [ordered] : mais elle dit lequel est devant. */
+    var upside = false
+    var ordered = false
         set(value) { field = value; draw() }
     /** Les gestes de Jarvis arrêtés par sa propre vitre. */
     var stopped = 0
@@ -322,6 +325,8 @@ class FakePhone(private val app: Application) {
     fun draw() {
         val now = page
         val root = node("android.widget.FrameLayout", Rect(0, 0, 1080, 2340))
+        fun keys() = now.keys.filter { it.shown() }.forEach { root.add(key(it).apply { if (ordered) drawingOrder = 2 }) }
+        if (upside) keys()
         if (now.lines.isNotEmpty() && !now.drawn) {
             val list = node("androidx.recyclerview.widget.RecyclerView", Rect(0, now.top, 1080, now.bottom))
             list.isScrollable = now.most > 0
@@ -335,12 +340,12 @@ class FakePhone(private val app: Application) {
             for (line in now.lines) {
                 val box = Rect(0, maxOf(y, now.top), 1080, minOf(y + line.height, now.bottom))
                 y += line.height
-                if (box.height() > 0) list.add(line(line, box))
+                if (box.height() > 0) list.add(line(line, box).apply { if (ordered) drawingOrder = 1 })
             }
-            root.add(list)
+            root.add(list.apply { if (ordered) drawingOrder = 1 })
         }
         now.fields.forEach { root.add(field(it, now)) }
-        now.keys.filter { it.shown() }.forEach { root.add(key(it)) }
+        if (!upside) keys()
         val small = popup?.let { over -> node("android.widget.FrameLayout", Rect(over.keys.first().box).apply { over.keys.forEach { union(it.box) } }).apply { over.keys.filter { it.shown() }.forEach { add(key(it)) } } }
         val windows = listOfNotNull(
             if (bottomKeys > 0) window(AccessibilityWindowInfo.TYPE_SYSTEM, 5, null, Rect(0, 2340 - bottomKeys, 1080, 2340)) else null,
