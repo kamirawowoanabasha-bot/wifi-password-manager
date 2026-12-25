@@ -77,7 +77,7 @@ internal object Slips {
         "$START(r?entre[rsz]?) (?:(?:en|dans) (?:(?:le|la|les|ma|mes) )?leçons?|dans le (?:sondes?|sang|sens|songe|cent))$NEXT" to "$1 dans le son",
         "$START(r?entre[rsz]? dans|(?:clique|appuie)[rsz]? sur|ouvre[rsz]?|lance[rsz]?|agrandi[rst]?) ($SONG(?: \\S+){0,3}?),? $SHOW_LYRICS" to "$1 $2 et mets les paroles",
         "(^|[,.;:] ?|$START(?:et|puis|ensuite|tu) )d[ée]fi\\p{L}{0,2} (?=jusqu)" to "$1défile ",
-        "$START(barre )(tout )?en bass?es?$END" to "$1$2en bas",
+        "$START(barre (?:tout )?)en bass?es?$END" to "$1en bas",
         "^clics? sur " to "clique sur ",
         "$START((?:ouvre|mets?|affiche) $SONG) (?:en ?gr[aei]n\\p{L}*|(?:d['’]|n['’]|nom |en |dans )?(?:un )?grand|d['’]encre)$NEXT" to "$1 en grand",
     ).map { (heard, said) -> Regex(heard, RegexOption.IGNORE_CASE) to said }
