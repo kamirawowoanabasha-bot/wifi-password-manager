@@ -35,6 +35,7 @@ class VersesTest {
 
     @Test fun `un seul mot doit etre exact`() {
         assertEquals("la ligne entière, plutôt qu'un mot d'une autre", 11, at("demain")); assertEquals(4, at("revenir")); assertNull(at("devenir")); assertNull(at("mairie"))
+        assertEquals("même tout petit", 10, at("oh")); assertNull(at("ah")); assertNull(at("ma"))
     }
 
     @Test fun `sure ou seulement possible`() {

@@ -120,6 +120,16 @@ class PlayingTest {
         "clique sur la playlist Akimbo et rentre dedans" to listOf(Click("playlist Akimbo")),
     )
 
+    @Test fun `dit en plusieurs fois`() {
+        check(
+            "ensuite tu rentres dans le son" to listOf(OpenPlayer()), "puis rentre dans le son" to listOf(OpenPlayer()), "et après tu rentres dans le son" to listOf(OpenPlayer()),
+            "ensuite tu mets les paroles" to listOf(Lyrics()), "après, mets les paroles" to listOf(Lyrics()), "et ensuite clique sur Bottega" to listOf(Click("Bottega")),
+            "ensuite tu rentres dans le son et tu mets les paroles" to listOf(OpenPlayer(), Lyrics()),
+        )
+        // Raconter n'est pas demander.
+        for (asked in listOf("tu mets quoi", "tu ouvres quoi", "ensuite tu fais quoi", "tu montes quand", "tu lances quel son", "après demain à 8 heures")) assertTrue(asked, plan(asked).all { it == null })
+    }
+
     @Test fun `en sortir, c'est revenir a la page d'avant`() {
         all(Back, "sors du son", "quitte le son", "sors des paroles", "ferme les paroles", "quitte les paroles", "enlève les paroles", "sors du lecteur", "ferme le lecteur", "ferme la page du son")
         check("enlève le son" to listOf(Volume(percent = 0)), "ferme la musique" to listOf(Home), "ferme Spotify" to listOf(Home))
@@ -183,7 +193,7 @@ class PlayingTest {
         "descends jusqu'à Bottega" to listOf(ScrollTo("Bottega")), "défile jusqu'à ce que tu voies Karim" to listOf(ScrollTo("Karim")), "défile jusqu'à « Karim »" to listOf(ScrollTo("Karim")),
         "descends jusqu'à voir Bottega et clique dessus" to listOf(Click("Bottega")), "dès que tu vois Bottega, clique dessus" to listOf(Click("Bottega")), "descends jusqu'à Bottega, clique sur Bottega" to listOf(Click("Bottega")),
         "descends tout en bas" to listOf(Scroll(Direction.DOWN, end = true)), "descends jusqu'en bas" to listOf(Scroll(Direction.DOWN, end = true)), "descends jusqu'à la fin" to listOf(Scroll(Direction.DOWN, end = true)),
-        "descends jusqu'au dernier message" to listOf(Scroll(Direction.DOWN, end = true)), "remonte tout en haut" to listOf(Scroll(Direction.UP, end = true)), "remonte jusqu'au premier message" to listOf(Scroll(Direction.UP, end = true)),
+        "descends jusqu'au dernier message" to listOf(Scroll(Direction.DOWN, end = true)), "remonte tout en haut" to listOf(Scroll(Direction.UP, end = true)), "remonte jusqu'au premier message" to listOf(Scroll(Direction.UP, end = true)), "va tout en haut" to listOf(Scroll(Direction.UP, end = true)), "défile jusqu'au début" to listOf(Scroll(Direction.UP, end = true)),
         "descends en bas" to listOf(Scroll(Direction.DOWN)), "va jusqu'à la gare" to listOf(Navigate("gare", here = true)), "quand tu vois Karim dis-lui bonjour" to listOf(null),
     )
 

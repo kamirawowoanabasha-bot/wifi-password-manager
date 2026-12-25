@@ -117,7 +117,7 @@ class Player(private val service: () -> PhoneControlService, private val finder:
         if (sung(screen)) return
         if (screen.playerBar != null) { open(null, patient); screen = service().screen() }
         // Elles sont peut-être déjà là, sans que l'application le dise.
-        else if (screen.playing && door(screen) == null && look(screen).let { it.drawn && it.verses.size >= 5 }) return remember(screen)
+        else if (screen.audible && door(screen) == null && look(screen).let { it.drawn && it.verses.size >= 5 }) return remember(screen)
         val pressed = unroll(screen) ?: throw NotPossible("Je ne vois pas les paroles de ce son : l'application ne les a pas toujours.", aiMayHelp = true)
         if (!pressed) throw NotPossible("J'appuie sur « Paroles », mais elles ne s'ouvrent pas.", aiMayHelp = true)
         remember(service().screen())
@@ -188,7 +188,7 @@ class Player(private val service: () -> PhoneControlService, private val finder:
 
     /** Le bloc qui contient les lignes des paroles affichées en grand. Null sur une autre page, ou devant un simple aperçu. */
     private fun verses(screen: Screen): Node? {
-        if (screen.playerBar != null || !screen.playing && !fresh(screen) && screen.elements.none(::marked)) return null
+        if (screen.playerBar != null || !screen.audible && !fresh(screen) && screen.elements.none(::marked)) return null
         // Un aperçu est annoncé par « Paroles », au milieu de la page du son. En haut, ce serait le titre de la page.
         if (screen.elements.any { named(it) && it.box.top * 100 > screen.height * 20 }) return null
         var best: Node? = null

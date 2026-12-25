@@ -42,6 +42,8 @@ class FakeSpotify(private val phone: FakePhone, private val pkg: String = "com.s
     /** L'application dit que ses lignes se touchent, ne le dit pas, ou les dessine sans rien en dire. */
     enum class Lines { TOLD, DEAF, DRAWN }
     var lines = Lines.TOLD
+    /** Sous les paroles, il n'y a qu'une pause : ni titre, ni ligne du temps. */
+    var bare = false
     /** Les paroles reviennent toutes seules à la phrase chantée, tant qu'un doigt ne les fait pas glisser. */
     var follows = false
 
@@ -100,7 +102,7 @@ class FakeSpotify(private val phone: FakePhone, private val pkg: String = "com.s
     private fun seconds() = (SystemClock.uptimeMillis() / 1_500).toInt()
 
     fun lyrics() = phone.later(400) {
-        phone.show(Page(pkg, "paroles", verses.map { Line(it, height = 170, id = null, deaf = lines != Lines.TOLD) { sung += it } }, listOf(
+        phone.show(Page(pkg, "paroles", verses.map { Line(it, height = 170, id = null, deaf = lines != Lines.TOLD) { sung += it } }, if (bare) listOf(Key("Fermer", Rect(20, 80, 150, 200)), Key("Mettre en pause", Rect(460, 2060, 620, 2200))) else listOf(
             Key("Fermer", Rect(20, 80, 150, 200)), text(playing.orEmpty(), Rect(300, 80, 780, 140)), text("Ninho", Rect(300, 145, 780, 195)),
             Key("", Rect(60, 1960, 1020, 2010), kind = "android.widget.SeekBar", clickable = false), text("1:02", Rect(60, 2020, 200, 2060)), Key("Mettre en pause", Rect(460, 2060, 620, 2200)),
         ), top = 260, bottom = 1900, drawn = lines == Lines.DRAWN) { follows = false })

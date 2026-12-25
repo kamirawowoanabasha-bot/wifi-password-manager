@@ -14,7 +14,7 @@ object Verses {
     fun find(wanted: String, lines: List<String>): Found? {
         val said = normalize(wanted)
         val count = said.count { it == ' ' } + 1
-        if (said.length < 3) return null
+        if (said.isEmpty()) return null
         val shown = lines.map { normalize(it).split(' ').filter(String::isNotEmpty) }
         var best: Found? = null
         for ((i, first) in shown.withIndex()) {

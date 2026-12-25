@@ -2,7 +2,7 @@ package com.jarvis.perso.core
 
 /** Comprend les ordres courants en français. Renvoie null quand il faut passer la main à l'IA. */
 object CommandParser {
-    private val POLITE = Regex("^(?:(?:s il te plait|s il vous plait|stp|est ce que tu peux|est ce que tu pourrais|tu peux|peux tu|tu pourrais|pourrais tu|je veux que tu|je voudrais que tu|j aimerais que tu|alors|et|euh|bon|ok|(?:dis|dit)(?! (?:a|au) )|hey|he|maintenant|vas y) )+")
+    private val POLITE = Regex("^(?:(?:s il te plait|s il vous plait|stp|est ce que tu peux|est ce que tu pourrais|tu peux|peux tu|tu pourrais|pourrais tu|je veux que tu|je voudrais que tu|j aimerais que tu|alors|et|euh|bon|ok|(?:dis|dit)(?! (?:a|au) )|hey|he|maintenant|vas y|puis|ensuite|apres(?! demain)) )+")
     private val REQUEST = Regex("^(?:est ce que tu (?:peux|pourrais)|tu (?:peux|pourrais)|peux tu|pourrais tu|je (?:veux|voudrais) que tu) ")
     private val POLITE_END = Regex("(?: (?:s il te plait|s il vous plait|stp|merci|jarvis|jarvi|jarvie))+$")
 

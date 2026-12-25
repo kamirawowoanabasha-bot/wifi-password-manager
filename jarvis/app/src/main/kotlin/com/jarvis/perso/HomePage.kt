@@ -142,10 +142,14 @@ private fun NewsCard(nav: Nav) {
     val natural by Pack.VOICE.status.collectAsStateWithLifecycle()
     if (seen >= NEWS) return
     Panel {
-        Strong("Nouveau dans Jarvis 2.3")
-        Hint("Tes routines vont plus vite : il commence dès que tu as fini de parler, n'attend plus pour rien, et retient où se trouve chaque bouton.")
-        Hint("Il sait se servir de la barre de recherche de ton écran d'accueil : « va sur la barre de recherche, écris Spotify, ouvre-le ».")
-        Hint("S'il n'est pas sûr du nom d'une routine, il te demande une fois, puis s'en souvient.")
+        Strong("Nouveau dans Jarvis 2.4")
+        Hint("« Rentre dans le son » : il appuie sur la barre du bas et ouvre en grand le son qui passe, sans plus toucher ce qui est caché derrière.")
+        Hint("« Mets les paroles », puis « appuie sur la parole… » et quelques mots de la chanson : il fait défiler jusqu'à elle, et appuie dessus.")
+        Hint("Une routine peut se dire d'un trait : « quand je dis bébé fais-moi plaisir, clique sur Spotify, sur bibliothèque, sur ma playlist Akimbo, sur le son Bottega, puis rentre dans le son ».")
+        if (seen < 23) {
+            Hint("Tes routines vont plus vite : il commence dès que tu as fini de parler, n'attend plus pour rien, et retient où se trouve chaque bouton.")
+            Hint("Il sait se servir de la barre de recherche de ton écran d'accueil : « va sur la barre de recherche, écris Spotify, ouvre-le ».")
+        }
         if (seen < 22) {
             Hint("Montre-lui une fois, il le refait tout seul. Dis « Jarvis, regarde-moi faire », fais les gestes dans ton appli, puis touche Terminer. Après, il les refait sans IA, donc sans crédit.")
             SideButton("Voir comment faire") { nav.open(Place.ROUTINES) }
@@ -160,4 +164,4 @@ private fun NewsCard(nav: Nav) {
     }
 }
 
-const val NEWS = 23
+const val NEWS = 24

@@ -181,6 +181,17 @@ class PlayerTest {
         }
     }
 
+    @Test fun `une page de paroles presque sans rien autour, ouverte a la main`() {
+        spotify.bare = true
+        for (lines in FakeSpotify.Lines.entries) for (offset in listOf(0, 3_000)) {
+            spotify.lines = lines; spotify.onLyrics(offset)
+            val answer = say("appuie sur la parole « le café ferme à minuit »")
+            assertEquals("$lines, $offset : « $answer », il a touché ${phone.touched}", listOf("Le café ferme à minuit"), spotify.sung); assertEquals("paroles", page)
+            spotify.onPlaylist(); say("mets les paroles et clique sur « demain je prendrai la route »")
+            assertEquals("$lines, depuis la liste", listOf("Demain je prendrai la route"), spotify.sung)
+        }
+    }
+
     @Test fun `d'une seule traite, depuis la liste`() {
         spotify.onPlaylist()
         say("mets les paroles et appuie sur la phrase « on danse au milieu des chaises »")

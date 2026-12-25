@@ -172,7 +172,8 @@ class Screen(val packageName: String?, val elements: List<Element>, val roots: L
         val bar = named?.takeIf { small == null || small !in it.flat() }?.takeIf { small == null || it !in around(small) } ?: small?.let(::whole) ?: return@lazy null
         val inside = bar.flat()
         val titled = inside.any { it.label.isNotEmpty() && (!it.clickable || it.box.width * 2 >= bar.box.width) && !COUNTER.matches(it.label) && !it.says(PLAY) }
-        bar.takeUnless { timeline?.let { it !in inside } == true || !titled && inside.any { it.says(NEXT) } && inside.any { it.says(PREVIOUS) } }
+        // Sans titre, ce ne sont que les touches du son, sous sa pochette ou sous ses paroles.
+        bar.takeUnless { timeline?.let { it !in inside } == true || !titled && bar !== named }
     }
 
     /** La ligne du temps d'un son affiché en grand, que l'on fait glisser. */
@@ -180,6 +181,9 @@ class Screen(val packageName: String?, val elements: List<Element>, val roots: L
 
     /** Le son en cours est affiché en grand, avec ses touches. */
     val playing: Boolean by lazy { playerBar == null && pieces.any { it.says(PLAY) } && (timeline != null || pieces.any { it.says(NEXT) } && pieces.any { it.says(PREVIOUS) }) }
+
+    /** Une touche met en pause ou relance ce qu'on entend. */
+    val audible: Boolean by lazy { pieces.any { it.says(PLAY) } }
 
     private val barred: Set<Node> by lazy { playerBar?.flat()?.toHashSet() ?: emptySet() }
     fun inPlayer(element: Element): Boolean = element.piece in barred
