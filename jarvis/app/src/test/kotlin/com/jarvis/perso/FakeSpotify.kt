@@ -132,7 +132,7 @@ class FakeSpotify(private val phone: FakePhone, private val pkg: String = "com.s
         phone.show(Page(pkg, "paroles", verses.map { Line(it, height = 170, id = null, deaf = lines != Lines.TOLD) { sung += it } }, if (bare) listOf(Key("Fermer", Rect(20, 80, 150, 200)), Key("Mettre en pause", Rect(460, 2060, 620, 2200)).let { if (row != Row.NONE) row(2050, listOf(it)) else it }) else listOf(
             Key("Fermer", Rect(20, 80, 150, 200)), text(playing.orEmpty(), Rect(300, 80, 780, 140)), text("Ninho", Rect(300, 145, 780, 195)),
             Key("", if (behind) Rect(60, 1890, 1020, 1960) else Rect(60, 1960, 1020, 2010), kind = "android.widget.SeekBar", clickable = false), text("1:02", Rect(60, 2020, 200, 2060)), Key("Mettre en pause", Rect(460, 2060, 620, 2200)),
-        ), top = 260, bottom = if (behind) 2340 else 1900, drawn = lines == Lines.DRAWN) { follows = false; phone.page.held = false })
+        ), top = 260, bottom = if (behind) 2340 else 1900, drawn = lines == Lines.DRAWN, pulled = { if (lines != Lines.DRAWN) phone.later(300) { player() } }) { follows = false; phone.page.held = false })
         if (follows) { phone.page.held = true; follow(phone.page, 6) }
     }
     private fun follow(page: Page, at: Int) { if (follows && phone.page === page) { page.offset = ((at - 3) * 170).coerceIn(0, page.most); phone.draw(); phone.later(400) { follow(page, at) } } }

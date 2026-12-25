@@ -37,14 +37,14 @@ class FakePhone(private val app: Application) {
     /** [deaf] : comme dans certaines applications, il n'écoute que les vrais doigts. [behind] : la liste passe devant lui. [gap] : tout en bas, il laisse passer le doigt jusqu'à la liste. */
     class Key(
         val label: String, val box: Rect, val id: String? = null, val kind: String = "android.widget.Button", val clickable: Boolean = true, val inside: List<Key> = emptyList(), val shown: () -> Boolean = { true },
-        val deaf: Boolean = false, val hold: (() -> Unit)? = null, val behind: Boolean = false, val gap: Int = 0, val press: () -> Unit = {},
+        val deaf: Boolean = false, val hold: (() -> Unit)? = null, val behind: Boolean = false, val gap: Int = 0, val selected: Boolean = false, val press: () -> Unit = {},
     )
     /** Un champ où l'on écrit. [enter] : la touche Entrée du clavier, qui le ferme sauf si [stays]. */
     class Field(val hint: String, val box: Rect, val id: String? = null, val password: Boolean = false, val stays: Boolean = false, val enter: (String) -> Unit = {}) { var text = ""; var focused = false }
-    /** [swiped] : ce que fait un doigt qui glisse, en plus de faire défiler la liste. [drawn] : la liste est dessinée sans que l'application en dise rien à Android. */
+    /** [swiped] : ce que fait un doigt qui glisse, en plus de faire défiler la liste. [pulled] : quand il tire vers le bas une liste déjà tout en haut. [drawn] : la liste est dessinée sans que l'application en dise rien à Android. */
     class Page(
         val pkg: String, val name: String, val lines: List<Line> = emptyList(), val keys: List<Key> = emptyList(), val top: Int = 200, val bottom: Int = 1950, var offset: Int = 0, val fields: List<Field> = emptyList(),
-        val drawn: Boolean = false, val swiped: (Direction) -> Unit = {},
+        val drawn: Boolean = false, val pulled: () -> Unit = {}, val swiped: (Direction) -> Unit = {},
     ) {
         val most get() = maxOf(0, lines.sumOf { it.height } - (bottom - top))
         /** L'application remet aussitôt la liste où elle était, tant qu'un vrai doigt ne la fait pas glisser. */
@@ -239,6 +239,7 @@ class FakePhone(private val app: Application) {
         slides += direction
         // Partir de la ligne du temps d'un son la déplace, au lieu de faire défiler la page.
         if (timeline(from.first, from.second)) return
+        if (dy > abs(dx) && now.offset == 0 && from.second in now.top until now.bottom) now.pulled()
         if (abs(dy) >= abs(dx) && from.second in now.top until now.bottom) { now.offset = (now.offset - dy).coerceIn(0, now.most); draw() }
         now.swiped(direction)
     }
@@ -309,6 +310,7 @@ class FakePhone(private val app: Application) {
     }
 
     private fun key(key: Key): AccessibilityNodeInfo = node(key.kind, key.box, key.label.ifEmpty { null }, key.id, press = key.press.takeIf { key.clickable }).apply {
+        isSelected = key.selected
         if (key.deaf) shadowOf(this).setOnPerformActionListener { _, _ -> true }
         holds(key.label, key.hold, key.press)
         key.inside.filter { it.shown() }.forEach { add(key(it)) }

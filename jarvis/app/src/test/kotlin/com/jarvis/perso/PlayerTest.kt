@@ -244,6 +244,16 @@ class PlayerTest {
         assertTrue(say("mets les paroles").isNotEmpty()); assertEquals("file d'attente", page); assertTrue("${phone.touched}", phone.touched.isEmpty())
     }
 
+    @Test fun `l'onglet Paroles deja choisi, en bas, au-dessus ou dans la page`() {
+        for (at in listOf(1_950, 210)) {
+            val tabs = listOf("À suivre", "Paroles", "Similaires").mapIndexed { i, label -> FakePhone.Key(label, Rect(i * 360, at, i * 360 + 360, at + 100), kind = "android.view.ViewGroup", selected = i == 1) }
+            val pause = FakePhone.Key("Mettre en pause", Rect(460, 2_060, 620, 2_200))
+            phone.show(FakePhone.Page("com.google.android.apps.youtube.music", "paroles", spotify.verses.map { verse -> FakePhone.Line(verse, height = 170, id = null) { spotify.sung += verse } }, tabs + pause, top = 320, bottom = 1_900)); phone.run(300); phone.pressed.clear(); spotify.sung.clear()
+            assertEquals("", say("mets les paroles")); assertTrue("$at : ${phone.touched}", phone.touched.isEmpty())
+            say("appuie sur la parole « le café ferme à minuit »"); assertEquals("$at, il a touché ${phone.touched}", listOf("Le café ferme à minuit"), spotify.sung)
+        }
+    }
+
     // --- Une phrase précise ---
 
     @Test fun `il defile jusqu'a la phrase demandee, et appuie dessus`() {
@@ -321,6 +331,14 @@ class PlayerTest {
             spotify.onLyrics()
             val answer = say("appuie sur la parole « laisse une bougie allumée »")
             assertEquals("$lines : « $answer »", listOf("Laisse une bougie allumée"), spotify.sung)
+        }
+    }
+
+    @Test fun `chercher une phrase qui n'existe pas ne ferme pas la page`() {
+        for (lines in FakeSpotify.Lines.entries) for (follows in listOf(false, true)) for (offset in listOf(0, 1_000)) {
+            spotify.lines = lines; spotify.follows = follows; spotify.onLyrics(offset)
+            assertTrue(say("appuie sur la parole « les éléphants roses du zoo »").startsWith("Je ne trouve pas")); phone.run(1_000)
+            assertEquals("$lines, $follows, $offset", "paroles", page); assertTrue("${phone.touched}", phone.touched.isEmpty())
         }
     }
 

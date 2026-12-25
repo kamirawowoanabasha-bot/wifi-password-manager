@@ -205,8 +205,8 @@ class Player(private val service: () -> PhoneControlService, private val finder:
     /** Le bloc qui contient les lignes des paroles affichées en grand. Null sur une autre page, ou devant un simple aperçu. */
     private fun verses(screen: Screen): Node? {
         if (screen.playerBar != null || !screen.audible && !fresh(screen) && screen.elements.none(::marked)) return null
-        // Un aperçu est annoncé par « Paroles », au milieu de la page du son, et défile avec elle. Tout en haut et sans bouger, ce serait le titre de la page.
-        if (screen.elements.any { named(it) && (it.box.top * 100 > screen.height * 20 || screen.rolls(it.piece)) }) return null
+        // Un aperçu est annoncé par « Paroles », au milieu de la page du son, et défile avec elle. Tout en haut et sans bouger, ce serait le titre de la page ; et un onglet déjà choisi montre les siennes.
+        if (screen.elements.any { named(it) && !it.node.isSelected && (it.box.top * 100 > screen.height * 20 || screen.rolls(it.piece)) }) return null
         var best: Node? = null
         fun walk(node: Node) {
             if (!node.visible || node.box.height * 100 < screen.height * 42) return
@@ -295,9 +295,12 @@ class Player(private val service: () -> PhoneControlService, private val finder:
             var stale = 0
             while (now() - start < LONGEST_MS) {
                 seen += shown.verses
+                val list = shown.screen.scroller
+                // Au bout de la liste, un doigt fermerait la page.
+                if (finger && list?.turns(down) == false) break
                 if (!slide(shown.screen, down, finger || shown.drawn) && !shown.drawn) {
-                    // L'application a peut-être remis aussitôt ses lignes en place. Mais au bout de la liste, un doigt fermerait la page.
-                    if (finger || shown.screen.scroller?.turns(down) != true) break
+                    // L'application a peut-être remis aussitôt ses lignes en place : un vrai doigt l'en empêche.
+                    if (finger || list == null) break
                     finger = true
                     continue
                 }
