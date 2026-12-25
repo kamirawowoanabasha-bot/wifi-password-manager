@@ -128,6 +128,12 @@ class PlayerTest {
             val answer = say("clique sur le ${if (rank == 1) "premier" else "${rank}e"} son")
             assertEquals("$deaf, $offset, $rank : « $answer », il a touché ${phone.touched}", listOf(spotify.songs[rank - 1]), spotify.played); assertEquals("Akimbo", page)
         }
+        spotify.deaf = true
+        for (name in spotify.songs.subList(9, 13)) { spotify.onPlaylist(offset = 900); assertEquals("", say("clique sur $name")); assertEquals(listOf(name), spotify.played) }
+        // Le tout dernier ne peut pas monter plus haut : un doigt toucherait un onglet à sa place.
+        spotify.onPlaylist(offset = 900)
+        val answer = say("clique sur le 40e son")
+        assertTrue("« $answer »", answer.startsWith("Je n'arrive pas à appuyer")); assertTrue("${phone.touched}", phone.touched.isEmpty())
     }
 
     @Test fun `il est deja ouvert, ou il n'y en a pas`() {

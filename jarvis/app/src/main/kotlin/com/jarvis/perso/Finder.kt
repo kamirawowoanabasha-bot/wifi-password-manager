@@ -69,6 +69,9 @@ class Finder(
     /** Un geste qu'il ne faudrait pas refaire. */
     fun stray() { road = null }
 
+    /** L'utilisateur donne un nouvel ordre : l'appui d'avant a eu tout son temps, il n'est plus à refaire. */
+    fun begin() { pressed?.again = false }
+
     private fun now() = PhoneControlService.now()
 
     /** L'application au premier plan, ou celle qui va y arriver. */

@@ -60,8 +60,8 @@ internal class Wanted(label: String, exact: Boolean = false, val path: Paths.Pat
         .filter { it.node.isEnabled && (!it.field || it.node.isShowingHintText || it.node.text.isNullOrEmpty()) && screen.inPlayer(it) == player }
         .map { it to note(it.label) }
         .filter { it.second >= WEAK }
-        // Derrière la barre du bas, l'application peut appuyer elle-même sur la ligne, mais pas un doigt. Et à noms égaux, c'est celle que l'on voit.
-        .mapNotNull { (element, note) -> if (!screen.covered(element.piece)) element to note else if (screen.answers(element.piece)) element to note - 0.03 else null }
+        // Derrière la barre du bas, l'application peut appuyer elle-même sur la ligne, mais pas un doigt.
+        .filter { (element) -> !screen.covered(element.piece) || screen.answers(element.piece) }
 
     private fun value(noted: Pair<Element, Double>) = noted.second + if (noted.first.interactive) 0.05 else 0.0
 

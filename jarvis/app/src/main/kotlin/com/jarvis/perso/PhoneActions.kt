@@ -88,6 +88,7 @@ class PhoneActions(
         if (context.getSystemService(KeyguardManager::class.java).isKeyguardLocked && !allowedWhenLocked(command))
             throw NotPossible("Ton téléphone est verrouillé. Déverrouille-le d'abord.")
         val approve: suspend (String) -> Boolean = { label -> !careful || approved(label) }
+        if (!patient) finder.begin()
         val fresh = searching
         searching = command is Command.SearchBar
         return when (command) {
