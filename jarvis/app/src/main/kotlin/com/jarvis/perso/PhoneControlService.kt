@@ -24,6 +24,7 @@ import com.jarvis.perso.core.normalize
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
+import kotlin.math.abs
 
 /** Un morceau d'écran, lu une seule fois : chaque question posée à Android prend du temps. */
 class Node(val info: AccessibilityNodeInfo, override val box: Box, override val visible: Boolean, override val inside: List<Node>) : Piece {
@@ -37,6 +38,9 @@ class Node(val info: AccessibilityNodeInfo, override val box: Box, override val 
     val checkable = info.isCheckable
     @Suppress("DEPRECATION") // Android 16 a un état de plus, « en partie coché », que l'on compte comme non coché.
     val checked = info.isChecked
+
+    /** Ce morceau, et tout ce qu'il contient de visible. */
+    fun flat(into: MutableList<Node> = mutableListOf()): List<Node> { if (visible) { into += this; inside.forEach { it.flat(into) } }; return into }
 
     /** Un carrousel, ou des onglets que l'on glisse : ils ne font pas défiler la page. */
     private fun sideways(): Boolean {
@@ -104,9 +108,10 @@ class Element(val id: Int, val kind: String, val label: String, val states: Stri
 }
 
 /** Ce que montre le téléphone à un instant. [roots] : les fenêtres, celle du dessus en premier. */
-class Screen(val packageName: String?, val elements: List<Element>, val roots: List<Node>, private val height: Int) {
-    override fun toString() = "Application : ${packageName ?: "inconnue"}\n" +
-        if (elements.isEmpty()) "(aucun élément lisible, essaie view_screenshot)" else elements.joinToString("\n")
+class Screen(val packageName: String?, val elements: List<Element>, val roots: List<Node>, val height: Int) {
+    /** Ce que lit l'IA. Une ligne cachée derrière une barre n'y est pas : elle la prendrait pour ce qui se trouve en bas de l'écran. */
+    override fun toString() = "Application : ${packageName ?: "inconnue"}\n" + elements.filterNot { covered(it.piece) }.joinToString("\n") { if (inPlayer(it)) "$it (barre du son en cours)" else "$it" }
+        .ifEmpty { "(aucun élément lisible, essaie view_screenshot)" }
 
     /** Les fenêtres de l'application au premier plan. */
     val page: List<Node> get() = roots.filter { it.info.packageName?.toString() == packageName }.ifEmpty { roots }
@@ -136,16 +141,52 @@ class Screen(val packageName: String?, val elements: List<Element>, val roots: L
         best
     }
 
-    /** La barre « en cours de lecture », en bas des applis de musique : elle montre un titre, mais appuyer dessus ne le lance pas. */
-    val player: Box? by lazy {
-        fun plays(node: Node): Boolean = node.visible && (node.clickable && PLAY.matches(normalize(node.label)) || node.inside.any(::plays))
-        fun walk(node: Node): Box? {
-            if (!node.visible || node.scrollable) return null
-            val low = node.box.top > height * 55 / 100 && node.box.height in 1..height * 16 / 100
-            if (low && (node.id?.let(PLAYER::containsMatchIn) == true || plays(node))) return node.box
-            return node.inside.firstNotNullOfOrNull(::walk)
+    /** Tout ce que la liste fait défiler. */
+    private val rolling: Set<Node> by lazy { scroller?.flat()?.drop(1)?.toHashSet() ?: emptySet() }
+
+    private val width: Int by lazy { page.maxOfOrNull { it.box.width } ?: 0 }
+    private val pieces: List<Node> by lazy { page.flatMap { it.flat() } }
+    private fun Node.says(words: Regex) = clickable && label.isNotEmpty() && words.matches(normalize(label))
+
+    /**
+     * La barre « en cours de lecture », en bas des applis de musique, parfois posée par-dessus la liste. Appuyer sur le titre qu'elle montre ne le lance pas : il s'ouvre en grand.
+     * Null quand il l'est déjà : la rangée de ses touches n'est pas une barre.
+     */
+    val playerBar: Node? by lazy {
+        fun low(node: Node) = node.box.top > height * 55 / 100 && node.box.height in 1..height * 16 / 100 && node.box.width * 10 >= width * 6
+        var named: Node? = null
+        var small: Node? = null
+        fun walk(node: Node) {
+            if (!node.visible || node.scrollable) return
+            if (low(node)) {
+                if (named == null && node.box.height * 100 >= height * 3 && node.id?.let(PLAYER::containsMatchIn) == true) named = node
+                // La plus petite : les onglets sont parfois dans la même boîte.
+                if (node.flat().any { it.says(PLAY) }) small = node
+            }
+            node.inside.forEach(::walk)
         }
-        page.firstNotNullOfOrNull(::walk)
+        page.forEach(::walk)
+        // Un bloc un peu plus grand que la rangée du bouton fait encore partie de la barre.
+        fun whole(row: Node) = around(row).takeWhile { low(it) && it.box.height * 100 <= row.box.height * 135 }.lastOrNull() ?: row
+        val bar = named?.takeIf { small == null || small !in it.flat() }?.takeIf { small == null || it !in around(small) } ?: small?.let(::whole) ?: return@lazy null
+        val inside = bar.flat()
+        val titled = inside.any { it.label.isNotEmpty() && (!it.clickable || it.box.width * 2 >= bar.box.width) && !COUNTER.matches(it.label) && !it.says(PLAY) }
+        bar.takeUnless { timeline?.let { it !in inside } == true || !titled && inside.any { it.says(NEXT) } && inside.any { it.says(PREVIOUS) } }
+    }
+
+    /** La ligne du temps d'un son affiché en grand, que l'on fait glisser. */
+    private val timeline: Node? by lazy { pieces.firstOrNull { "SeekBar" in it.type && it.box.width * 2 >= width } }
+
+    /** Le son en cours est affiché en grand, avec ses touches. */
+    val playing: Boolean by lazy { playerBar == null && pieces.any { it.says(PLAY) } && (timeline != null || pieces.any { it.says(NEXT) } && pieces.any { it.says(PREVIOUS) }) }
+
+    private val barred: Set<Node> by lazy { playerBar?.flat()?.toHashSet() ?: emptySet() }
+    fun inPlayer(element: Element): Boolean = element.piece in barred
+
+    /** Ce qui ouvre le son dans [bar] : la barre elle-même ou son titre, et non le cœur ni la pause. Null si l'application ne le dit pas. */
+    fun opener(bar: Node): Node? {
+        fun fits(piece: Node) = piece.clickable && !piece.says(PLAY)
+        return bar.takeIf(::fits) ?: bar.flat().filter { fits(it) && it.box.width * 10 >= bar.box.width * 4 }.maxByOrNull { it.box.area } ?: around(bar).firstOrNull()?.takeIf { fits(it) && it.box.height <= bar.box.height * 2 }
     }
 
     /** Encore rien à lire entre le haut et le bas de l'écran. */
@@ -163,18 +204,38 @@ class Screen(val packageName: String?, val elements: List<Element>, val roots: L
      */
     fun under(x: Int, y: Int, window: Node): Node? {
         fun hit(node: Node, match: (Node) -> Boolean): Node? {
-            val box = node.box
-            if (!node.visible || x < box.left || x >= box.right || y < box.top || y >= box.bottom) return null
-            return node.inside.asReversed().firstNotNullOfOrNull { hit(it, match) } ?: node.takeIf(match)
+            if (!node.visible || !node.box.has(x, y)) return null
+            // Les enfants sont rangés de haut en bas, et non dans l'ordre où ils sont dessinés.
+            val above = node.inside.asReversed().let { kids -> if (kids.size < 2) kids else kids.sortedByDescending { it.info.drawingOrder } }
+            return above.firstNotNullOfOrNull { hit(it, match) } ?: node.takeIf(match)
         }
         return hit(window) { (it.clickable || it.checkable || it.info.isEditable || it.info.isLongClickable) && it.info.isEnabled } ?: hit(window) { it.label.isNotEmpty() }
     }
 
     fun element(piece: Node): Element? = elements.firstOrNull { it.piece === piece }
 
+    private fun Box.has(x: Int, y: Int) = x in left until right && y in top until bottom
+
+    /** Cette ligne de la liste est cachée derrière une barre ou des onglets : Android la dit visible, mais un doigt ne toucherait que ce qui est devant. */
+    fun covered(piece: Node): Boolean {
+        if (piece !in rolling || piece.box.empty) return false
+        val (x, y) = (piece.box.left + piece.box.right) / 2 to (piece.box.top + piece.box.bottom) / 2
+        if (y in height * 22 / 100..height * 55 / 100) return false
+        if (playerBar?.box?.has(x, y) == true) return true
+        val top = page.firstNotNullOfOrNull { under(x, y, it) } ?: return false
+        return top !in rolling && top !== scroller && top.box.height * 4 <= height
+    }
+
+    /** Ce qui répond à un appui sur [piece] : lui-même, le bouton ou la carte qui l'entoure, mais jamais toute la page. */
+    fun button(piece: Node): Node? = (listOf(piece) + around(piece)).takeWhile { !it.scrollable && it.box.area * 4 <= width.toLong() * height * 3 }.firstOrNull { it.clickable }
+
+    /** L'application sait appuyer elle-même sur [piece], sans qu'un doigt le touche. */
+    fun answers(piece: Node): Boolean = piece.clickable || around(piece).any { it.clickable && it.box.height <= maxOf(piece.box.height * 3, height / 4) }
+
     /** Rien d'autre ne recouvre le milieu de [element] : on peut le toucher du doigt. */
     fun clear(element: Element): Boolean {
         val (box, piece) = element.box to element.piece
+        if (covered(piece)) return false
         val top = roots.firstNotNullOfOrNull { under((box.left + box.right) / 2, (box.top + box.bottom) / 2, it) } ?: return false
         return top === piece || top in around(piece) || piece in around(top) && !top.clickable
     }
@@ -208,18 +269,23 @@ class Screen(val packageName: String?, val elements: List<Element>, val roots: L
     }
 
     /** Un onglet du bas de l'écran. */
-    fun isTab(piece: Node): Boolean = piece.box.top > height * 84 / 100 && piece.box.top >= (scroller?.box?.bottom ?: 0)
+    fun isTab(piece: Node): Boolean {
+        if (piece.box.top <= height * 84 / 100) return false
+        if (piece.box.top >= (scroller?.box?.bottom ?: 0)) return true
+        // La liste passe parfois derrière eux : ils sont côte à côte, et de la même taille.
+        return piece !in rolling && elements.count { it.interactive && it.piece !in rolling && abs(it.box.top - piece.box.top) * 60 <= height && abs(it.box.width - piece.box.width) * 4 <= piece.box.width } >= 3
+    }
     fun isHigh(piece: Node): Boolean = piece.box.bottom < height * 16 / 100
     /** Une conversation ouverte : on y écrit en bas, et le dernier message est en bas aussi. */
     val isChat get() = elements.any { it.field && it.box.top > height * 4 / 10 }
-
-    fun inPlayer(element: Element): Boolean = player?.let { element.box.top >= it.top && element.box.bottom <= it.bottom } == true
 
     private companion object {
         val COUNTER = Regex("[\\d\\s:.,/%+-]+")
         val WAIT = Regex("(?:chargement|loading|patiente|patientez|veuillez patienter|un instant|please wait)(?: .{0,30})?")
         val PLAYER = Regex("(?i)now_?playing|mini_?player|player_?bar|playback_?bar")
-        val PLAY = Regex("(?:lecture|lire|pause|play|mettre en pause|reprendre|mettre la lecture en pause|arreter la lecture)(?: .{0,40})?")
+        val PLAY = Regex("(?!.*\\b(?:vocal|message|memo)\\b)(?:lecture|lire|pause|play|mettre en pause|reprendre|mettre la lecture en pause|arreter la lecture)(?: .{0,40})?")
+        val NEXT = Regex("(?:(?:titre|piste|chanson|morceau|passer au(?: titre)?) )?suivante?|next(?: .{0,20})?|skip(?: (?:to )?(?:next|forward))?.{0,12}")
+        val PREVIOUS = Regex("(?:(?:titre|piste|chanson|morceau|revenir au(?: titre)?) )?precedente?|previous(?: .{0,20})?")
     }
 }
 
@@ -310,6 +376,9 @@ class PhoneControlService : AccessibilityService() {
         while (target != null && !target.isClickable) target = target.parent?.takeIf { Rect().also(it::getBoundsInScreen).height() <= limit }
         return target?.act(AccessibilityNodeInfo.ACTION_CLICK) == true || touch(piece.box)
     }
+
+    /** Demande à l'application d'appuyer elle-même sur [piece], quelle que soit sa taille. */
+    fun push(piece: Node): Boolean = piece.info.act(AccessibilityNodeInfo.ACTION_CLICK)
 
     /** Laisse le doigt posé sur [piece], comme pour ouvrir un menu. */
     fun hold(piece: Node): Boolean {
@@ -414,6 +483,11 @@ class PhoneControlService : AccessibilityService() {
         val box = list.box
         val x = (box.left + box.right) / 2f
         val (from, to) = (box.top + box.height * 0.8f to box.top + box.height * 0.3f).let { (low, high) -> if (down) low to high else high to low }
+        return pull(x, from, to)
+    }
+
+    /** Glisse un doigt de haut en bas ou de bas en haut, et s'arrête avant de le lever : la page suit, sans élan. */
+    suspend fun pull(x: Float, from: Float, to: Float): Boolean {
         val pull = GestureDescription.StrokeDescription(Path().apply { moveTo(x, from); lineTo(x, to) }, 0, 350, true)
         if (!perform(pull)) return false
         return perform(pull.continueStroke(Path().apply { moveTo(x, to); lineTo(x, to + 1) }, 0, 150, false))

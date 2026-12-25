@@ -27,6 +27,7 @@ import com.jarvis.perso.core.Channel
 import com.jarvis.perso.core.Command
 import com.jarvis.perso.core.CommandParser
 import com.jarvis.perso.core.Detours
+import com.jarvis.perso.core.Direction
 import com.jarvis.perso.core.Labels
 import com.jarvis.perso.core.Listing
 import com.jarvis.perso.core.Match
@@ -74,6 +75,7 @@ class PhoneActions(
     val paths = Paths(context)
     private val finder = Finder({ control }, tell, confirm, paths, ::restart)
     private val music by lazy { Music(finder, bars, paths, tell, confirm) { query, field -> ask(query, field) } }
+    private val player = Player({ control }, finder, tell)
     private val bars = SearchBars({ control }, finder, settings, ::isHome) { runCatching { launch(Intent(SearchManager.INTENT_ACTION_GLOBAL_SEARCH)) }.isSuccess }
     /** L'ordre précédent a ouvert une recherche : ce qu'on y écrit remplace l'ancienne. */
     private var searching = false
@@ -101,7 +103,13 @@ class PhoneActions(
             is Command.WebSearch -> look(command.query, patient)
             is Command.Navigate -> navigate(command)
             is Command.OpenSettings -> settings(command.page)
-            is Command.Scroll -> control.screen().let { finder.moving(it, takes = if (it.scroller == null) SWIPE_MS else SCROLL_MS); done(control.scroll(command.direction, it), "Je n'arrive pas à faire défiler ici.") }
+            is Command.Scroll -> control.screen().let {
+                finder.moving(it, takes = if (it.scroller == null) SWIPE_MS else SCROLL_MS)
+                if (command.end && it.scroller != null) { finder.toEnd(down = command.direction == Direction.DOWN, it); "" } else done(control.scroll(command.direction, it), "Je n'arrive pas à faire défiler ici.")
+            }
+            is Command.ScrollTo -> if (player.sung(control.screen())) verse(command.label, press = false) else finder.reveal(command.label, patient)
+            is Command.OpenPlayer -> song(command, patient, careful)
+            is Command.Lyrics -> lyrics(command, patient, careful)
             is Command.Swipe -> { finder.moving(control.screen(), takes = SWIPE_MS); done(control.swipe(command.direction, command.at), "Je n'arrive pas à glisser ici.") }
             is Command.Click -> when {
                 // Il a montré lui-même quoi répondre aux cookies : inutile de lui redemander à chaque fois.
@@ -154,10 +162,76 @@ class PhoneActions(
 
     /** Appuie sur un nom. Un album ou une playlist se cherche aussi dans la bibliothèque de l'application de musique, et avec sa recherche. */
     private suspend fun press(command: Command.Click, patient: Boolean, approve: suspend (String) -> Boolean): String {
-        val app = if (command.on == null && !command.long && Labels.isTitle(command.label, command.exact)) finder.front()?.takeIf { it in MUSIC } else null
-        return if (app == null) finder.click(command.label, command.exact, patient, command.on, command.long, approve)
-        else music.click(command.label, command.exact, app, apps().firstOrNull { it.packageName == app }?.label ?: "l'application", approve)
+        val label = command.label
+        val plain = command.on == null && !command.long
+        // « Clique sur Spotify » : ouvrir l'application vaut mieux que chercher son icône, à moins que ces mots soient un bouton de la page.
+        val front = finder.front()
+        val app = if (plain && !command.exact) appNamed(label) else null
+        /** « Messages » ou « Musique » peut aussi bien être un bouton, un peu plus bas. */
+        val known = app != null && !COMMON.matches(normalize(app))
+        if (app != null && (isHome(front) || front == context.packageName || known && !patient && finder.spot(label) == null)) { openApp(app, patient); return "" }
+        if (plain && front in MUSIC && !finder.atStart) sounding(label, patient)?.let { return it }
+        return try {
+            if (!plain || front !in MUSIC || !Labels.isTitle(label, command.exact)) finder.click(label, command.exact, patient, command.on, command.long, approve)
+            else music.click(label, command.exact, front!!, apps().firstOrNull { it.packageName == front }?.label ?: "l'application", approve)
+        } catch (e: NotPossible) { if (!known || !e.aiMayHelp) throw e; openApp(app); "" }
     }
+
+    // --- Le son en cours ---
+
+    /** Dans la musique, un nom désigne parfois le son qui passe, ou une phrase de ses paroles. Null si ce n'est qu'un bouton ou une ligne de liste. */
+    private suspend fun sounding(label: String, patient: Boolean): String? {
+        if (WORDS.matches(normalize(label))) return try { player.lyrics(patient); "" } catch (_: NotPossible) { null }
+        if (patient || Labels.isButton(label) || Labels.kindOf(label).let { it != null && it != Thing.SONG }) return null
+        val screen = control.screen()
+        if (player.sung(screen)) return if (player.line(label)) "" else null
+        // Appuyer encore sur le son qui passe le ferait repartir du début : ce qu'il veut, c'est rentrer dedans.
+        if (!Labels.namesFor(label).any { player.plays(screen, it) }) return null
+        player.open(null, patient = false)
+        return ""
+    }
+
+    /** L'application ouverte joue de la musique : on la connaît, ou elle montre un son en cours. */
+    private fun musical(): Boolean = finder.front() in MUSIC || PhoneControlService.instance?.screen()?.let { it.packageName == finder.front() && (it.playerBar != null || it.playing) } == true
+
+    /** Nulle part où un son pourrait s'afficher : l'écran d'accueil, ou Jarvis lui-même. */
+    private fun nowhere(): Boolean = finder.front().let { it == null || isHome(it) || it == context.packageName }
+
+    /** « Rentre dans le son » : celui que montre la barre du bas. */
+    private suspend fun song(command: Command.OpenPlayer, patient: Boolean, careful: Boolean): String {
+        if (musical()) { player.open(command.song, patient); return "" }
+        // « Clique sur Karim, rentre dedans » : on y est déjà.
+        if (command.song != null) return ""
+        val other = command.or
+        // Sur l'écran d'accueil, « clique sur le son » ne peut être que celui de la musique.
+        if (other != null && !(nowhere() && other is Command.Click && SOUND.containsMatchIn(normalize(other.label)) && finder.spot(other.label) == null)) return run(other, patient, careful)
+        if (other == null && !nowhere()) control.screen().let { screen ->
+            // Sous une vidéo, le son est un bouton.
+            screen.elements.firstOrNull { it.interactive && it.node.isEnabled && SOUND_BUTTON.containsMatchIn(normalize(it.label)) }?.let { if (finder.press(Finder.Hit(screen, it, 1.0))) return "" }
+        }
+        openMusic(patient)
+        player.open(null, patient = true)
+        return ""
+    }
+
+    /** « Mets les paroles », « clique sur la parole … ». */
+    private suspend fun lyrics(command: Command.Lyrics, patient: Boolean, careful: Boolean): String {
+        val line = command.line
+        val screen = control.screen()
+        val ready = musical() || player.sung(screen)
+        // « La phrase … » est peut-être dans une conversation, et « paroles » un bouton d'une autre application.
+        if (!ready && !nowhere()) {
+            command.or?.let { return run(it, patient, careful) }
+            if (line != null && player.line(line, here = true)) return ""
+            if (line == null) player.door(screen)?.let { if (finder.press(Finder.Hit(screen, it, 1.0))) return "" }
+        }
+        if (!ready) openMusic(patient)
+        player.lyrics(patient || !ready)
+        return if (line == null) "" else verse(line)
+    }
+
+    private suspend fun verse(line: String, press: Boolean = true): String =
+        if (player.line(line, press)) "" else throw NotPossible("Je ne trouve pas « $line » dans les paroles.", aiMayHelp = true)
 
     private fun done(ok: Boolean, failure: String): String = if (ok) "" else throw NotPossible(failure, aiMayHelp = true)
 
@@ -236,7 +310,10 @@ class PhoneActions(
         context.packageManager.resolveActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME), PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_DEFAULT_ONLY.toLong()))?.activityInfo?.packageName?.takeIf { it != "android" }
 
     /** L'ordre qui referait plus tard cet appui, ou null si aucun nom ne désigne ce bouton à coup sûr. [many] : on peut dire « le 2e », parmi plusieurs du même nom. */
-    fun order(screen: Screen, element: Element, many: Boolean = false): Act? = finder.order(screen, element, many)
+    fun order(screen: Screen, element: Element, many: Boolean = false): Act? = sound(screen, element) ?: finder.order(screen, element, many)
+
+    /** Le même, s'il touche au son en cours : sa barre, ses paroles, ou l'une de leurs lignes. */
+    fun sound(screen: Screen, element: Element): Act? = player.order(screen, element)
 
     /** Pendant une leçon : une application s'ouvre à sa première page, et non là où on l'avait laissée. Sinon, on montrerait un chemin qui commence au milieu. */
     var fresh = false
@@ -345,7 +422,7 @@ class PhoneActions(
     /** Entre deux fois le même ordre : le temps que l'application ait fini le premier. */
     suspend fun between(command: Command) = when (command) {
         // Ceux-là attendent eux-mêmes ce qu'ils cherchent.
-        is Command.Click, is Command.Pick, is Command.OpenApp, is Command.SearchBar, is Command.TypeText -> Unit
+        is Command.Click, is Command.Pick, is Command.OpenApp, is Command.SearchBar, is Command.TypeText, is Command.OpenPlayer, is Command.Lyrics, is Command.ScrollTo -> Unit
         is Command.Swipe, is Command.Scroll, is Command.Touch, Command.Back -> finder.settle()
         is Command.Volume, is Command.MediaControl -> delay(400)
         else -> delay(900)
@@ -744,6 +821,15 @@ class PhoneActions(
         private val MAIL = Regex("(?:mes |nos |ma |la )?(?:mails?|emails?|e mails?|boite (?:mail|de reception|aux lettres)|messagerie|courriels?|hotmail)")
         private val COOKIES = Regex("(?:tout accepter|accepter tout|accepter(?: tous)? les cookies|accepter et fermer|accept all(?: cookies)?|allow all(?: cookies)?)")
         private val LAUNCHER = Regex("launcher|^com\\.miui\\.home$")
+        private val SOUND = Regex("\\b(?:son|chanson|morceau|titre|musique|lecteur|player|lecture|paroles?)\\b")
+        private val SOUND_BUTTON = Regex("^(?:son|musique|chanson|sound)\\b(?! (?:active|desactive|coupe|on\\b|off\\b))")
+        /** Des noms d'applications qui sont aussi des boutons ailleurs. */
+        private val COMMON = Regex(
+            "(?:mes |google |samsung )?(?:messages?|messagerie|musique|music|photos?|galerie|notes?|calendrier|agenda|parametres|reglages|contacts?|telephone|horloge|internet|fichiers?|camera|appareil photo|calculatrice|meteo|rappels?|traduction|" +
+                "traduire|recherche|finder|store|boutique|profil|jeux|themes?|membres|conseils|radio|videos?|livres?|actualites|cartes?|plans?|mails?|e mails?|email|home|maison|sante|health|voyages?|fit|drive|docs|pay|tv|one|find|assistant)",
+        )
+        /** Le bouton des paroles, relevé tel quel à l'écran. */
+        private val WORDS = Regex("(?:(?:afficher|voir|apercu des) )?(?:les )?(?:paroles|lyrics)")
         /** Un champ de recherche ou d'adresse. */
         private val QUERY = Regex("search|recherch|cherch|url|query|adresse web")
 

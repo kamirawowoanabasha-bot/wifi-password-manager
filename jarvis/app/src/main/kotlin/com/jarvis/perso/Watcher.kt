@@ -282,10 +282,11 @@ class Watcher(
         val field = element?.field == true
         // Dans un texte ou une grande image, l'endroit exact compte plus que le nom.
         val wide = piece == null || piece.box.area * 100 > size.widthPixels.toLong() * size.heightPixels * WIDE || element?.interactive == false && element.label.length > 80
-        val act = if (element == null || wide) null else order(screen, element, long)
+        // Une carte de paroles est grande, mais on sait la retrouver.
+        val act = if (element == null) null else (if (long) null else actions.sound(screen, element)) ?: if (wide) null else order(screen, element, long)
         visits += Visit(app, screen.texts, acts.size, element?.label)
         when {
-            act != null -> note(if (aside(window, element!!, screen)) Act("$MAYBE ${act.order}", row = act.row) else act)
+            act != null -> note(if (element != null && aside(window, element, screen)) Act("$MAYBE ${act.order}", row = act.row) else act)
             // Le seul champ de la page se retrouve sans son nom, qui est maintenant ce qui y est écrit.
             field && screen.elements.count { it.field } == 1 -> Unit
             long -> tell(count, "Cet appui long, je ne saurai pas le refaire.")

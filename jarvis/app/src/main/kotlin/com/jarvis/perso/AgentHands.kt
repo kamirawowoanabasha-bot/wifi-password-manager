@@ -131,7 +131,7 @@ class AgentHands(
         fun search(): Element? {
             val screen = control.screen()
             guard(screen)
-            val found = NameMatcher.rank(label, screen.elements, min = 0.86) { it.label.take(120) }.filter { it.item.interactive }
+            val found = NameMatcher.rank(label, screen.elements, min = 0.86) { it.label.take(120) }.filter { it.item.interactive && !screen.covered(it.item.piece) }
             val best = found.firstOrNull() ?: return null
             val twins = found.filter { it.score > best.score - 0.02 }
             if (twins.size > 1) throw NotPossible("Plusieurs éléments s'appellent « $label ». Utilise leur numéro.")
@@ -202,6 +202,7 @@ class AgentHands(
         guard(screen)
         // Le bouton doit être encore là, avec le même libellé que celui que l'IA a vu.
         if (!target.node.refresh()) throw NotPossible("L'écran a changé. Rappelle observe_screen.")
+        if (screen.elements.any { it.node == target.node && screen.covered(it.piece) }) throw NotPossible("Cet élément est caché derrière la barre du bas : fais d'abord défiler. Pour ouvrir le son en cours, utilise phone_command « ${Recipes.SONG} ».")
         if (Safety.needsConfirmation(target.label, target.node.contentDescription?.toString(), target.viewId?.substringAfter('/'))) {
             val draft = screen.elements.firstOrNull { it.field && control.fieldText(it.node).isNotBlank() }?.let { control.fieldText(it.node) }
             val about = if (draft != null && PhoneControlService.isSendButton(target)) " pour envoyer : « ${draft.take(200)} »" else ""
@@ -251,7 +252,7 @@ class AgentHands(
                 else -> Unit
             }
             tell(step.text.replaceFirstChar(Char::uppercase))
-            val chooses = command is Command.Click || command is Command.Touch || command is Command.Pick
+            val chooses = command is Command.Click || command is Command.Touch || command is Command.Pick || command is Command.OpenPlayer || command is Command.Lyrics
             if (chooses) guard(control.screen()) else if (i > 0 && command !is Command.OpenApp) actions.settle()
             val place = PhoneControlService.instance?.front()
             repeat(step.times) { n -> if (n > 0) actions.between(command); actions.run(command, patient = i > 0, careful = true).takeIf { n == 0 && it.isNotEmpty() }?.let(answers::add) }

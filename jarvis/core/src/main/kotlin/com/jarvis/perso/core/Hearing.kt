@@ -30,6 +30,8 @@ object Hearing {
     private fun simple(command: Command) = when (command) {
         is Command.Volume -> command.percent == null
         is Command.Swipe -> command.at == null
+        is Command.OpenPlayer -> command.song == null
+        is Command.Lyrics -> command.line == null
         is Command.Torch, is Command.MediaControl, is Command.Scroll, is Command.Gestures, Command.CameraOff, Command.Home, Command.Back, Command.Recents, Command.ReadNotifications, Command.QuickSettings,
         Command.Screenshot, Command.Lock, Command.ReadScreen, Command.TakePhoto, Command.Time, Command.Date, Command.Battery, Command.Stop, Command.Help, Command.Greeting, Command.Recall, Command.ReadReminders -> true
         else -> false

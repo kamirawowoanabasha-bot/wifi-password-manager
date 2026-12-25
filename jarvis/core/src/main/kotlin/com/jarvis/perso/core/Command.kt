@@ -26,7 +26,10 @@ sealed interface Command {
     data class WebSearch(val query: String) : Command
     /** [here] : « va à la bibliothèque » peut aussi désigner un bouton à l'écran. */
     data class Navigate(val destination: String, val here: Boolean = false) : Command
-    data class Scroll(val direction: Direction) : Command
+    /** [end] : jusqu'au bout. */
+    data class Scroll(val direction: Direction, val end: Boolean = false) : Command
+    /** « Descends jusqu'à Bottega » : fait défiler jusqu'à voir [label], sans appuyer dessus. */
+    data class ScrollTo(val label: String) : Command
     /** [at] : à quelle hauteur de l'écran glisser vers la gauche ou la droite, en pour cent depuis le haut. */
     data class Swipe(val direction: Direction, val at: Int? = null) : Command
     /**
@@ -44,6 +47,14 @@ sealed interface Command {
      * [of] : ne compter que les lignes qui en parlent, comme dans « le deuxième son de Jul ».
      */
     data class Pick(val rank: Int, val thing: Thing? = null, val path: List<Command> = emptyList(), val of: String? = null) : Command
+    /**
+     * « Rentre dans le son » : ouvre en grand le son en cours, celui que montre la barre du bas.
+     * [song] : seulement si c'est celui-là qui joue, comme dans « clique sur Bottega, rentre dedans ».
+     * [or] : ce que ces mots veulent dire là où il n'y a pas de musique. « Clique en bas » est peut-être un bouton.
+     */
+    data class OpenPlayer(val song: String? = null, val or: Command? = null) : Command
+    /** « Mets les paroles » du son en cours. [line] : la phrase sur laquelle appuyer, en faisant défiler jusqu'à elle. [or] : voir [OpenPlayer]. */
+    data class Lyrics(val line: String? = null, val or: Command? = null) : Command
     /** La touche Entrée du clavier. */
     data object Enter : Command
     /** « Va sur la barre de recherche ». [phone] : celle de l'écran d'accueil, et non celle de l'application ouverte. */
@@ -101,14 +112,18 @@ val Command.standsAlone: Boolean get() = when (this) {
 }
 
 /** Ceux qui cherchent un bouton ou une zone de texte patientent eux-mêmes, et pas du tout s'ils les voient déjà. Les autres attendent que l'écran se calme. */
-val Command.needsCalm: Boolean get() = !standsAlone && this !is Command.Click && this !is Command.Pick && this !is Command.OpenApp && this !is Command.SearchHere && this !is Command.SearchBar && this !is Command.TypeText && this != Command.Enter
+val Command.needsCalm: Boolean get() = !standsAlone && !waits && this !is Command.SearchHere && this != Command.Enter
+
+/** Cherche lui-même ce qu'il lui faut à l'écran, aussi longtemps que nécessaire. */
+val Command.waits: Boolean get() = this is Command.Click || this is Command.Pick || this is Command.OpenApp || this is Command.OpenPlayer || this is Command.Lyrics || this is Command.ScrollTo || this is Command.SearchBar || this is Command.TypeText
 
 /** Agit sur ce qui est affiché : sans la bonne page, il ferait n'importe quoi. */
 val Command.dependsOnScreen: Boolean get() = when (this) {
     is Command.OpenApp -> inside
     is Command.SearchHere -> !phone
     is Command.SearchBar -> !phone
-    is Command.Pick, Command.Enter, is Command.Click, is Command.Touch, is Command.TypeText, is Command.Swipe, is Command.Scroll, Command.Back, Command.ReadScreen, Command.TakePhoto, is Command.MediaControl -> true
+    is Command.Pick, Command.Enter, is Command.Click, is Command.Touch, is Command.TypeText, is Command.Swipe, is Command.Scroll, is Command.ScrollTo, is Command.OpenPlayer, is Command.Lyrics,
+    Command.Back, Command.ReadScreen, Command.TakePhoto, is Command.MediaControl -> true
     else -> false
 }
 

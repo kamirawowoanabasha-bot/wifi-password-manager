@@ -95,7 +95,7 @@ object Recipes {
             if (touch || opens) while (kept.lastOrNull()?.order in SCROLLS) kept.removeLast()
             val last = kept.lastOrNull()
             when {
-                act.order == BACK && last != null && last.moved && last.order.startsWith("clique") && !Safety.needsConfirmation(last.order) -> kept.removeLast()
+                act.order == BACK && last != null && last.moved && opensPage(last.order) -> kept.removeLast()
                 // Une autre application aussitôt, ou un texte corrigé.
                 opens && last?.order?.startsWith("ouvre") == true || act.order.startsWith("écris") && last?.order?.startsWith("écris") == true -> kept[kept.lastIndex] = act
                 // Il s'est perdu, et a rouvert l'application pour recommencer : ce qui n'était que navigation ne compte plus.
@@ -109,7 +109,7 @@ object Recipes {
     }
 
     private fun lost(kept: List<Act>, open: Act): Boolean = kept.indexOfLast { it.order == open.order }.let { at ->
-        at >= 0 && kept.drop(at + 1).all { it.order in SCROLLS || it.order == BACK || it.moved && it.order.startsWith("clique") && !Safety.needsConfirmation(it.order) }
+        at >= 0 && kept.drop(at + 1).all { it.order in SCROLLS || it.order == BACK || it.moved && opensPage(it.order) }
     }
 
     /** Les ordres qui refont ce que l'utilisateur vient de montrer, ou null s'il n'y a rien à refaire. */
@@ -126,7 +126,9 @@ object Recipes {
     private const val MAX_SCROLLS = 3
     const val MAX_SHOWN = 40
 
-    private val TOUCH = Regex("^(?:si besoin, )?(?:clique|coche|décoche|appuie longtemps)\\b")
+    private val TOUCH = Regex("^(?:si besoin, )?(?:clique|coche|décoche|appuie longtemps|$SONG|$LYRICS|$LINE)\\b")
+    /** Ce qui ne fait qu'ouvrir une page. */
+    private fun opensPage(order: String) = (order.startsWith("clique") || order == SONG || order == LYRICS) && !Safety.needsConfirmation(order)
 
     /** Les ordres écrits par Jarvis lui-même. */
     const val DOWN = "descends"
@@ -134,6 +136,9 @@ object Recipes {
     const val BACK = "retour"
     const val HOME = "accueil"
     const val ENTER = "appuie sur entrée"
+    const val SONG = "rentre dans le son"
+    const val LYRICS = "mets les paroles"
+    const val LINE = "appuie sur la parole"
     private val SCROLLS = setOf(DOWN, UP)
 
     /** Écrit [order] « [label] », en un texte que l'on saura relire. */

@@ -4,6 +4,7 @@ import android.accessibilityservice.AccessibilityService
 import android.view.accessibility.AccessibilityNodeInfo
 import com.jarvis.perso.core.Act
 import com.jarvis.perso.core.Command
+import com.jarvis.perso.core.Labels
 import com.jarvis.perso.core.Listing
 import com.jarvis.perso.core.NameMatcher
 import com.jarvis.perso.core.Ranks
@@ -56,6 +57,12 @@ class Finder(
     private var road: Road? = null
     /** L'application vient d'être ouverte, et rien n'y a encore été touché. */
     val atStart: Boolean get() = road?.names?.isEmpty() == true
+    /** La page n'est plus celle du dernier geste. */
+    val turned: Boolean get() = left == null
+    /** Le nom de ce qu'il vient de toucher. */
+    val justPressed: String? get() = pressed?.takeIf { now() - movedAt < RECENT_MS }?.let { Recipes.names(it.label).firstOrNull() }
+    /** Combien de temps attendre ce qui doit apparaître : une application qui s'ouvre, une page qui charge, ou [short] si tout est déjà là. */
+    fun patience(patient: Boolean, short: Long): Long = if (opening != null) OPENING_MS else if (patient) PATIENT_MS else short
     /** L'application se relance : son ancienne page reste parfois affichée un moment. */
     private var relaunched = false
 
@@ -161,7 +168,7 @@ class Finder(
     }
 
     /** Regarde l'écran plusieurs fois par seconde, jusqu'à ce que [look] trouve. Elle reçoit aussi depuis combien de temps plus rien ne bouge. [emptyMs] : ce qu'on laisse à une page vide pour se remplir. */
-    private suspend fun <T : Any> watch(
+    internal suspend fun <T : Any> watch(
         what: String, limitMs: Long, reactMs: Long = 1_000, emptyMs: Long = 8_000, trust: Boolean = true, reacted: (Screen) -> Boolean = { false }, look: suspend (Screen, Long) -> T?,
     ): T? {
         val patience = Patience()
@@ -248,6 +255,8 @@ class Finder(
         var quick = last in 1..most
         /** La page déjà parcourue de haut en bas : on ne recommence que si une autre arrive. */
         var searched: Set<String>? = null
+        /** La pause ou le cœur de la barre du son en cours n'est pas dans la liste : inutile de la parcourir. */
+        val button = Labels.isButton(what)
         var helped = 0
         var turns = 0
         var close: Hit? = null
@@ -263,6 +272,7 @@ class Finder(
             when {
                 best != null && (sure(best, alike = calm >= alikeMs) || !brief && best.score >= PROBABLE && calm >= 600) -> hit = best
                 glance -> return@watch Unit
+                button && calm >= 400 && wanted.best(screen, player = true)?.takeIf { it.score >= NameMatcher.SURE }?.also { hit = it } != null -> Unit
                 quick && calm >= 300 && !screen.loading && screen.scroller != null -> { quick = false; scroll(screen, last + 1, back = false) }
                 calm < (if (patient) 1_000 else 400) -> Unit
                 patient && helped < 4 && help(screen) -> helped++
@@ -288,10 +298,7 @@ class Finder(
         val found = find(wanted, label, patient)
         var hit = found.hit
         // Rien de sûr, même en faisant défiler : le nom le plus proche, avec accord s'il est vraiment différent.
-        if (hit == null) found.close?.takeIf { it.element.interactive && (it.score >= PROBABLE || !(known && road != null) && confirm("Je ne vois pas « $label ». Tu veux dire « ${it.element.short} » ?")) }?.let { near ->
-            val page = service().screen()
-            hit = same(near, page) ?: search(page, near.element.short, 25_000) { now -> same(near, now) }.first
-        }
+        if (hit == null) found.close?.takeIf { it.element.interactive && (it.score >= PROBABLE || !(known && road != null) && confirm("Je ne vois pas « $label ». Tu veux dire « ${it.element.short} » ?")) }?.let { hit = back(it) }
         // La barre de lecture ne vaut que s'il n'y a rien d'autre.
         val best = hit ?: wanted.best(service().screen(), player = true)?.takeIf { it.score >= NameMatcher.SURE }
             ?: if (restart(approve)) return click(label, exact, patient, on, long, approve)
@@ -304,6 +311,27 @@ class Finder(
         road = way?.apply { names += label to exact }
         return ""
     }
+
+    /** Fait défiler jusqu'à voir [label], sans appuyer dessus. */
+    suspend fun reveal(label: String, patient: Boolean): String {
+        val found = find(Wanted(label), label, patient)
+        var hit = found.hit ?: found.close?.takeIf { it.score >= PROBABLE }?.let { back(it) }
+            ?: throw NotPossible(if (found.scrolled) "Je ne vois pas « $label », même en faisant défiler." else "Je ne vois pas « $label » à l'écran.", aiMayHelp = true)
+        // Derrière la barre du bas, on ne le voit pas encore.
+        repeat(2) { if (hit.screen.covered(hit.element.piece)) hit = advance(hit.screen, down = true)?.let { same(hit, it) } ?: return "" }
+        return ""
+    }
+
+    /** Fait défiler jusqu'au bout. Faux si rien n'a bougé. */
+    suspend fun toEnd(down: Boolean, from: Screen = service().screen(), capMs: Long = 20_000): Boolean {
+        val end = now() + capMs
+        var screen = from
+        while (now() < end) screen = advance(screen, down) ?: break
+        return screen !== from
+    }
+
+    /** Revient à [hit], vu un peu plus tôt en faisant défiler. */
+    private suspend fun back(hit: Hit): Hit? = service().screen().let { page -> same(hit, page) ?: search(page, hit.element.short, 25_000) { now -> same(hit, now) }.first }
 
     /** Le même bouton, s'il est toujours là. */
     fun same(hit: Hit, page: Screen = service().screen()): Hit? = Wanted(hit.element.label, exact = true).best(page)?.takeIf { it.score >= 0.95 }
@@ -404,6 +432,8 @@ class Finder(
 
     /** [asked] : le nom demandé, qui retient ce que fait ce bouton. */
     private fun press(screen: Screen, piece: Node, label: String, long: Boolean = false, asked: String = label): Boolean {
+        // Caché derrière la barre du bas, et sourd aux demandes d'Android : un doigt toucherait la barre.
+        if (screen.covered(piece) && !screen.answers(piece)) return false
         moving(screen, doorway = screen.isTab(piece))
         // Il touche exprès cette zone de texte : c'est bien là qu'il veut écrire.
         if (piece.info.isEditable) left = left?.let { Left(it.texts, it.fields - keyOf(piece.info), null) }
@@ -425,7 +455,7 @@ class Finder(
     }
 
     /** Refait un appui perdu, ou ferme ce qui recouvre la page. */
-    private fun nudge(screen: Screen): Boolean {
+    internal fun nudge(screen: Screen): Boolean {
         val control = service()
         // L'appui précédent est tombé dans le vide : l'application n'était pas encore prête.
         pressed?.takeIf { it.again }?.let { last ->
@@ -461,7 +491,7 @@ class Finder(
     }
 
     /** La page suivante. Null au bout de la liste. */
-    private suspend fun advance(screen: Screen, down: Boolean): Screen? {
+    internal suspend fun advance(screen: Screen, down: Boolean): Screen? {
         val control = service()
         val list = screen.scroller ?: return null
         val moved = control.turn(list, down) || when {
@@ -514,7 +544,7 @@ class Finder(
                 if (calm >= 1_000 && !(patient && helped++ < 4 && help(screen)) && lower++ < 2) advance(screen, down = true)
                 return@watch null
             }
-            if (climb && calm >= 300) { climb = false; if (rise(screen)) return@watch null }
+            if (climb && calm >= 300) { climb = false; if (toEnd(down = false, screen, 8_000)) return@watch null }
             val rows = list.countable
             rows.map { it.key }.let { if (it != keys) { keys = it; since = now() } }
             val steady = now() - since
@@ -540,14 +570,6 @@ class Finder(
         if (!approve(row.title)) throw NotPossible("D'accord, je n'appuie pas.")
         if (!press(choice.screen, button, row.title)) throw NotPossible("Je n'arrive pas à appuyer sur « ${row.title} ».", aiMayHelp = true)
         return ""
-    }
-
-    /** Remonte tout en haut. Faux si on y était déjà. */
-    private suspend fun rise(from: Screen): Boolean {
-        val end = now() + 8_000
-        var screen = from
-        while (now() < end) screen = advance(screen, down = false) ?: break
-        return screen !== from
     }
 
     /** Compte en faisant défiler. */
@@ -594,6 +616,7 @@ class Finder(
         const val OPENING_MS = 20_000L
         const val PATIENT_MS = 12_000L
         const val PROBABLE = 0.75
+        const val RECENT_MS = 15_000L
         /** Ce qui ne fait que basculer. Un filtre se coche aussi, mais il change la liste. */
         val SWITCH = Regex("Switch|CheckBox|ToggleButton")
         val DISMISS = Regex("(?:plus tard|pas maintenant|non merci|ignorer|passer|fermer|fermer la (?:pub|publicite|fenetre)|close|dismiss|not now|skip|no thanks|maybe later)")

@@ -91,6 +91,9 @@ object Labels {
             "(?:ajouter|retirer|supprimer|enlever|telecharger|partager|creer|masquer|afficher|modifier|signaler|activer|desactiver|mettre)(?: .*)?",
     )
 
+    /** Un bouton que l'on trouve dans toutes les applications de musique : la pause, le cœur, les trois points… */
+    fun isButton(label: String): Boolean = kindOf(label) == null && namesFor(label).any { COMMON.matches(normalize(it)) }
+
     /** Le nom d'un son, d'un album, d'une playlist… et non un bouton. [exact] : ce nom a été relevé à l'écran, sans dire de quoi il s'agit. */
     fun isTitle(label: String, exact: Boolean): Boolean = thingOf(label).let { if (it == null) exact && !COMMON.matches(normalize(label)) else it in PLAYED }
 }
