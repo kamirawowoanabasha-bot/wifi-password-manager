@@ -29,13 +29,17 @@ class FakeSpotify(private val phone: FakePhone, private val pkg: String = "com.s
     enum class Bar { PLAIN, DEAF, TITLE, SWIPE }
     var bar = Bar.PLAIN
     var barId: String? = "now_playing_bar_layout"
-    /** Tout côte à côte, les touches dans leur propre rangée, une pause dont l'application ne dit pas le nom, ou le titre dit par la barre elle-même. */
-    enum class Shape { SIMPLE, NESTED, UNNAMED, MERGED }
+    /** Tout côte à côte, les touches dans leur propre rangée, une pause dont l'application ne dit pas le nom, le titre dit par la barre elle-même, ou un cœur en plein milieu. */
+    enum class Shape { SIMPLE, NESTED, UNNAMED, MERGED, HEART }
     var shape = Shape.SIMPLE
     /** La barre et les onglets sont dans le même bloc. */
     var oneBlock = false
     /** Le temps qu'un son met à arriver dans la barre. */
     var starting = 700L
+    /** Ses premiers appuis sur un son tombent dans le vide. */
+    var lost = 0
+    /** Les sons de la liste n'écoutent que les vrais doigts. */
+    var deaf = false
     /** Ce qui ouvre les paroles : une carte plus bas, un aperçu sous la pochette, une touche, des onglets tout en bas comme sur YouTube Music, ou une simple ligne qui change avec le son. */
     enum class Door { CARD, PREVIEW, KEY, TABS, LINE, NONE }
     var door = Door.CARD
@@ -60,9 +64,9 @@ class FakeSpotify(private val phone: FakePhone, private val pkg: String = "com.s
     private fun bar(): Key {
         val open = { if (bar != Bar.SWIPE) phone.later(400) { player() } }
         fun title(label: String, top: Int) = if (bar == Bar.TITLE && top < 1990) Key(label, Rect(180, top, 740, top + 55), kind = "android.widget.TextView", press = open) else text(label, Rect(180, top, 740, top + 55))
-        return Key(if (shape == Shape.MERGED) "Lecture en cours : ${playing.orEmpty()}, Ninho" else "", Rect(20, 1930, 1060, 2070), barId, "android.view.ViewGroup", clickable = bar != Bar.TITLE, deaf = bar == Bar.DEAF || bar == Bar.SWIPE, shown = { playing != null }, press = open, inside = listOf(
+        return Key(if (shape == Shape.MERGED) "Lecture en cours : ${playing.orEmpty()}, Ninho" else "", Rect(20, 1930, 1060, 2070), barId, "android.view.ViewGroup", clickable = bar != Bar.TITLE, deaf = bar == Bar.DEAF || bar == Bar.SWIPE, shown = { playing != null }, gap = 40, press = open, inside = listOf(
             title(playing.orEmpty(), 1945), title("Ninho", 2000),
-        ).filter { shape != Shape.MERGED } + listOf(Key("Ajouter aux titres likés", Rect(780, 1940, 900, 2060)), Key(if (shape == Shape.UNNAMED) "" else "Mettre en pause", Rect(910, 1940, 1040, 2060))).let { if (shape == Shape.NESTED) listOf(Key("", Rect(180, 1938, 1050, 2062), kind = "android.view.ViewGroup", clickable = false, inside = it)) else it })
+        ).filter { shape != Shape.MERGED } + listOf(Key("Ajouter aux titres likés", if (shape == Shape.HEART) Rect(330, 1940, 450, 2060) else Rect(780, 1940, 900, 2060)), Key(if (shape == Shape.UNNAMED) "" else "Mettre en pause", Rect(910, 1940, 1040, 2060))).let { if (shape == Shape.NESTED) listOf(Key("", Rect(180, 1938, 1050, 2062), kind = "android.view.ViewGroup", clickable = false, inside = it)) else it })
     }
     private fun tabs(): List<Key> = listOf<Pair<String, () -> Unit>>("Accueil" to ::home, "Rechercher" to ::home, "Bibliothèque" to ::library).mapIndexed { i, (label, open) -> Key(label, Rect(i * 360, 2090, i * 360 + 360, 2290), kind = "android.view.ViewGroup") { phone.later(300, open) } }
 
@@ -76,9 +80,10 @@ class FakeSpotify(private val phone: FakePhone, private val pkg: String = "com.s
 
     fun home(): Unit = phone.show(page("accueil Spotify", List(5) { Line("Mix $it", height = 700, clickable = false) }))
     fun library(): Unit = phone.show(page("bibliothèque", listOf(Line("Titres likés", "Playlist · 230 titres")) + List(14) { Line("Playlist numéro $it", "Playlist · Moi") } + Line("Akimbo", "Playlist · Moi") { phone.later(900) { playlist() } } + List(6) { Line("Album $it", "Album") }))
-    fun playlist(): Unit = phone.show(page("Akimbo", listOf(Line("Akimbo", "40 titres", height = 900, clickable = false, id = null)) + songs.map { title -> Line(title, "Ninho", menu = true) { play(title) } }))
+    fun playlist(): Unit = phone.show(page("Akimbo", listOf(Line("Akimbo", "40 titres", height = 900, clickable = false, id = null)) + songs.map { title -> Line(title, "Ninho", menu = true, deaf = deaf) { play(title) } }))
 
     private fun play(title: String) {
+        if (lost > 0) { lost--; return }
         played += title
         phone.later(starting) { playing = title; phone.page.takeIf { it.pkg == pkg }?.let { old -> val at = old.offset; if (old.name == "Akimbo") { playlist(); phone.page.offset = at; phone.draw() } } }
     }

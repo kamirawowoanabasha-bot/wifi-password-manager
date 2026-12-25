@@ -127,6 +127,9 @@ class Listing(val rows: List<Row>, val scroller: Piece?, val closed: Boolean) {
                 // Un titre « Recommandés » au milieu : la liste demandée s'arrête là.
                 val stop = parent.inside.filter { piece -> piece.visible && (piece !in rows || !piece.clickable) && piece.box.top >= rows.first().box.bottom && texts(piece).any { STOP.containsMatchIn(normalize(it)) } }.minOfOrNull { it.box.top }
                 var kept = rows.filter { stop == null || it.box.top < stop }.map { row(it, view) }.filter { row -> row.texts.none { AD.containsMatchIn(normalize(it)) } }
+                // L'en-tête d'une playlist a aussi un titre et un détail, mais il ne se touche pas, et n'a pas la taille d'une ligne.
+                val size = kept.map { it.piece.box.height }.sorted().getOrElse(kept.size / 2) { 0 }
+                if (touchable >= 0.6) kept = kept.filterNot { row -> target(row.piece) == null && (row.cutTop || row.piece.box.height > size * 1.7) }
                 // « Ajouter à cette playlist » ressemble à un son, mais n'en est pas un.
                 val usual = kept.count { it.texts.size >= 2 } > kept.size / 2
                 if (thing != Thing.TAB) kept = kept.filterNot { row -> ADD.containsMatchIn(normalize(row.title)) && (row.texts.size < 2 && usual || row.texts.size < 2 && thing != null && thing != Thing.ITEM) }

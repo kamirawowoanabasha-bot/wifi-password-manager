@@ -34,10 +34,10 @@ class FakePhone(private val app: Application) {
         val title: String, vararg val details: String, val height: Int = 180, val clickable: Boolean = true, val id: String? = "row_root", val menu: Boolean = false, val on: (() -> Boolean)? = null, val hold: (() -> Unit)? = null,
         val deaf: Boolean = false, val open: () -> Unit = {},
     )
-    /** [deaf] : comme dans certaines applications, il n'écoute que les vrais doigts. [behind] : la liste passe devant lui. */
+    /** [deaf] : comme dans certaines applications, il n'écoute que les vrais doigts. [behind] : la liste passe devant lui. [gap] : tout en bas, il laisse passer le doigt jusqu'à la liste. */
     class Key(
         val label: String, val box: Rect, val id: String? = null, val kind: String = "android.widget.Button", val clickable: Boolean = true, val inside: List<Key> = emptyList(), val shown: () -> Boolean = { true },
-        val deaf: Boolean = false, val hold: (() -> Unit)? = null, val behind: Boolean = false, val press: () -> Unit = {},
+        val deaf: Boolean = false, val hold: (() -> Unit)? = null, val behind: Boolean = false, val gap: Int = 0, val press: () -> Unit = {},
     )
     /** Un champ où l'on écrit. [enter] : la touche Entrée du clavier, qui le ferme sauf si [stays]. */
     class Field(val hint: String, val box: Rect, val id: String? = null, val password: Boolean = false, val stays: Boolean = false, val enter: (String) -> Unit = {}) { var text = ""; var focused = false }
@@ -220,7 +220,7 @@ class FakePhone(private val app: Application) {
     /** Ce que fait l'application quand un doigt la touche vraiment. */
     private fun press(x: Int, y: Int, long: Boolean) {
         if (y >= 2340 - bottomKeys) { pressed += "les touches du téléphone" to clock; return }
-        fun find(keys: List<Key>): Key? = keys.asReversed().filter { it.shown() && it.box.contains(x, y) }.firstNotNullOfOrNull { key -> find(key.inside) ?: key.takeIf { it.clickable } }
+        fun find(keys: List<Key>): Key? = keys.asReversed().filter { it.shown() && it.box.contains(x, y) && y < it.box.bottom - it.gap }.firstNotNullOfOrNull { key -> find(key.inside) ?: key.takeIf { it.clickable } }
         fun use(key: Key) { if (long && key.hold != null) { pressed += "${key.label} (long)" to clock; key.hold.invoke() } else { pressed += key.label to clock; key.press() } }
         popup?.let { small -> find(small.keys)?.let(::use) ?: run { popup = null }; return }
         find(page.keys)?.let(::use) ?: page.fields.firstOrNull { it.box.contains(x, y) }?.let { focus(it, page) }

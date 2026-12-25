@@ -3,6 +3,7 @@ package com.jarvis.perso
 import android.Manifest
 import android.app.Application
 import android.content.Intent
+import android.graphics.Rect
 import android.os.SystemClock
 import androidx.test.core.app.ApplicationProvider
 import com.jarvis.perso.JarvisState.Phase
@@ -114,12 +115,37 @@ class PlayerTest {
         }
     }
 
+    @Test fun `un appui sur le son, tombe dans le vide, est refait avant d'entrer dedans`() {
+        spotify.onPlaylist("Alpha 6"); spotify.lost = 1
+        val answer = say("clique sur Bottega puis rentre dans le son")
+        assertEquals("« $answer », il a touché ${phone.touched}", "lecteur", page); assertEquals(listOf("Bottega"), spotify.played)
+    }
+
+    @Test fun `compter les sons, meme quand celui qu'il faut est cache`() {
+        // Le titre de la playlist et sa pochette, tout en haut, ne sont pas un son. Certaines listes n'écoutent que les vrais doigts.
+        for ((deaf, offset) in listOf(false to 0, false to 600, false to 900, true to 900)) for (rank in listOf(1, 5, 6, 7, 8, 9, 10, 11, 12, 13, 24)) {
+            spotify.deaf = deaf; spotify.onPlaylist(offset = offset)
+            val answer = say("clique sur le ${if (rank == 1) "premier" else "${rank}e"} son")
+            assertEquals("$deaf, $offset, $rank : « $answer », il a touché ${phone.touched}", listOf(spotify.songs[rank - 1]), spotify.played); assertEquals("Akimbo", page)
+        }
+    }
+
     @Test fun `il est deja ouvert, ou il n'y en a pas`() {
         spotify.onPlayer()
         assertEquals("", say("rentre dans le son")); assertEquals("lecteur", page); assertTrue("${phone.touched}", phone.touched.isEmpty())
         spotify.onPlaylist(); spotify.playing = null; phone.draw()
         assertTrue(say("rentre dans le son").startsWith("Je ne vois pas de son en cours"))
         assertEquals("Akimbo", page); assertTrue("il ne touche à rien : ${phone.touched}", phone.touched.isEmpty())
+    }
+
+    @Test fun `un message vocal n'est pas de la musique`() {
+        spotify.playing = "Bottega"
+        fun key(label: String, x: Int, wide: Int = 130, press: Boolean = true) = FakePhone.Key(label, Rect(x, 1_900, x + wide, 2_030), clickable = press)
+        val note = listOf(key("Supprimer", 30), key("Lire le message vocal", 180), key("Karim, 12 secondes", 320, 580, press = false), key("Envoyer", 910))
+        phone.show(FakePhone.Page("com.whatsapp", "discussion", List(6) { FakePhone.Line("Message $it", "12:0$it") }, listOf(FakePhone.Key("", Rect(20, 1_890, 1_060, 2_040), kind = "android.view.ViewGroup", clickable = false, inside = note)), bottom = 1_880))
+        phone.run(500)
+        val answer = say("rentre dans le son")
+        assertEquals("« $answer », il a touché ${phone.touched}", "lecteur", page); assertEquals(1, phone.touched.size)
     }
 
     @Test fun `depuis l'ecran d'accueil, il ouvre d'abord la musique`() {

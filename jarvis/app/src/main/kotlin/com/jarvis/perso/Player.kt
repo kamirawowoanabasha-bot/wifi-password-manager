@@ -39,7 +39,7 @@ class Player(private val service: () -> PhoneControlService, private val finder:
                 bar != null && (wanted == null || song == null && finder.turned || shows(bar, wanted)) -> Unit
                 song != null && finder.turned && calm >= 400 -> there = true
                 // L'appui sur le son est peut-être tombé dans le vide.
-                wanted != null && !finder.turned && calm >= 1_500 && finder.nudge(screen) -> return@watch null
+                wanted != null && !finder.turned && calm >= 1_500 && finder.nudge(screen, sure = bar != null) -> return@watch null
                 bar == null || calm < 2_500 -> return@watch null
             }
             Unit
@@ -77,11 +77,10 @@ class Player(private val service: () -> PhoneControlService, private val finder:
 
     /** Où poser un doigt sur la barre : sur le titre, et non sur le cœur ou la pause. Ni trop bas : là, c'est parfois la liste qui répond. */
     private fun free(screen: Screen, bar: Node): Pair<Float, Float>? {
-        val inside = bar.flat()
         val y = bar.box.top + bar.box.height * 0.4f
         return listOf(0.35f, 0.2f, 0.5f, 0.1f, 0.65f).map { bar.box.left + bar.box.width * it to y }.firstOrNull { (x, y) ->
-            val top = screen.page.firstNotNullOfOrNull { screen.under(x.toInt(), y.toInt(), it) }
-            top == null || top !in inside || !top.clickable || top.box.width * 10 >= bar.box.width * 4
+            val top = screen.under(x.toInt(), y.toInt(), bar)
+            top == null || !top.clickable || top.box.width * 10 >= bar.box.width * 4
         }
     }
 

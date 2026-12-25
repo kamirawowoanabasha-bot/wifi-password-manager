@@ -463,14 +463,14 @@ class Finder(
         return false
     }
 
-    /** Refait un appui perdu, ou ferme ce qui recouvre la page. */
-    internal fun nudge(screen: Screen): Boolean {
+    /** Refait un appui perdu, ou ferme ce qui recouvre la page. [sure] : on sait déjà qu'il s'est perdu, même si la liste a un peu glissé depuis. */
+    internal fun nudge(screen: Screen, sure: Boolean = false): Boolean {
         val control = service()
         // L'appui précédent est tombé dans le vide : l'application n'était pas encore prête.
         pressed?.takeIf { it.again }?.let { last ->
             last.again = false
             // Cette fois avec le doigt : certaines applications n'écoutent que lui.
-            if (screen.signature == last.signature) Wanted(last.label, exact = true).best(screen)?.takeIf { it.score >= 0.95 }?.let { leave(screen, doorway); return if (screen.clear(it.element)) control.touch(it.element.box) else control.click(it.element) }
+            if (sure || screen.signature == last.signature) Wanted(last.label, exact = true).best(screen)?.takeIf { it.score >= 0.95 }?.let { leave(screen, doorway); return if (screen.clear(it.element)) control.touch(it.element.box) else control.click(it.element) }
         }
         // Une publicité ou une question par-dessus : « Plus tard », « Non merci ».
         screen.elements.firstOrNull { it.interactive && DISMISS.matches(normalize(it.label)) }?.let { leave(screen, doorway); return control.click(it) }
@@ -573,13 +573,24 @@ class Finder(
         val row = choice?.row ?: throw NotPossible(
             when (choice?.total) { null -> "Je ne vois pas de liste où compter ici."; 0 -> "Je ne trouve rien qui corresponde ici."; 1 -> "Je n'en vois qu'un ici."; else -> "Je n'en vois que ${choice.total} ici." }, aiMayHelp = true,
         )
-        val button = (Listing.target(row.piece) ?: row.piece) as Node
-        if (choice.inside) { press(choice.screen, button, row.title); return pick(command.copy(of = null), patient = true, approve) }
-        tell("${name.replaceFirstChar(Char::uppercase)} : ${row.title}", true)
-        if (!approve(row.title)) throw NotPossible("D'accord, je n'appuie pas.")
-        if (!press(choice.screen, button, row.title)) throw NotPossible("Je n'arrive pas à appuyer sur « ${row.title} ».", aiMayHelp = true)
+        if (!choice.inside) {
+            tell("${name.replaceFirstChar(Char::uppercase)} : ${row.title}", true)
+            if (!approve(row.title)) throw NotPossible("D'accord, je n'appuie pas.")
+        }
+        var screen = choice.screen
+        var button = row.button
+        // Cachée derrière la barre du bas, et sourde aux demandes d'Android : elle monte d'abord sous les yeux.
+        repeat(3) {
+            if (!screen.covered(button) || screen.answers(button)) return@repeat
+            val next = lift(screen) ?: return@repeat
+            Listing.find(next.page, thing)?.rows?.lastOrNull { it.key == row.key }?.let { screen = next; button = it.button }
+        }
+        val sent = press(screen, button, row.title)
+        if (choice.inside) return pick(command.copy(of = null), patient = true, approve)
+        if (!sent) throw NotPossible("Je n'arrive pas à appuyer sur « ${row.title} ».", aiMayHelp = true)
         return ""
     }
+    private val Row.button get() = (Listing.target(piece) ?: piece) as Node
 
     /** Compte en faisant défiler. */
     private suspend fun count(first: Screen, start: Listing, rank: Int, thing: Thing?, of: String?, name: String): Choice {
