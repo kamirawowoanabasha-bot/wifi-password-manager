@@ -177,6 +177,9 @@ class PlayerTest {
             assertEquals("$said, il a touché ${phone.touched}", "Akimbo", say(said).let { page }); assertTrue("$said : ${phone.touched}", "Bibliothèque" in phone.touched)
             if ("son" in said) assertEquals(listOf(spotify.songs[2]), spotify.played)
         }
+        // Il ne la voit pas sur cette page : il va lui-même la chercher dans la bibliothèque.
+        spotify.home(); phone.run(500); phone.pressed.clear()
+        val found = say("clique sur la playlist Akimbo"); assertEquals("« $found », il a touché ${phone.touched}", listOf("Bibliothèque", "Akimbo"), phone.touched); assertEquals("Akimbo", page)
     }
 
     @Test fun `le troisieme son d'une playlist qu'on a sous les yeux`() {
