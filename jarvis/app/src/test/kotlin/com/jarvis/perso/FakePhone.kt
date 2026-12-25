@@ -232,6 +232,8 @@ class FakePhone(private val app: Application) {
         val (dx, dy) = to.first - from.first to to.second - from.second
         val direction = if (abs(dx) > abs(dy)) if (dx < 0) Direction.LEFT else Direction.RIGHT else if (dy < 0) Direction.UP else Direction.DOWN
         slides += direction
+        // Partir de la ligne du temps d'un son la déplace, au lieu de faire défiler la page.
+        if (now.keys.any { it.shown() && "SeekBar" in it.kind && it.box.contains(from.first, from.second) }) { pressed += "la ligne du temps" to clock; return }
         if (abs(dy) >= abs(dx) && from.second in now.top until now.bottom) { now.offset = (now.offset - dy).coerceIn(0, now.most); draw() }
         now.swiped(direction)
     }

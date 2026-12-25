@@ -144,6 +144,7 @@ class Screen(val packageName: String?, val elements: List<Element>, val roots: L
 
     /** Tout ce que la liste fait défiler. */
     private val rolling: Set<Node> by lazy { scroller?.flat()?.drop(1)?.toHashSet() ?: emptySet() }
+    fun rolls(piece: Node) = piece in rolling
 
     private val width: Int by lazy { page.maxOfOrNull { it.box.width } ?: 0 }
     private val pieces: List<Node> by lazy { page.flatMap { it.flat() } }
@@ -226,12 +227,15 @@ class Screen(val packageName: String?, val elements: List<Element>, val roots: L
         val (x, y) = (piece.box.left + piece.box.right) / 2 to (piece.box.top + piece.box.bottom) / 2
         if (y in height * 22 / 100..height * 55 / 100) return false
         if (floor != null && y >= floor) return true
-        if (playerBar?.box?.has(x, y) == true) return true
+        if (playerBar?.box?.has(x, y) == true || slider(x, y)) return true
         val top = page.firstNotNullOfOrNull { under(x, y, it) } ?: return false
         if (top !in rolling && top !== scroller) return top.box.height * 4 <= height
         // Certaines applications ne disent pas ce qu'elles dessinent en dernier : une barre ou un bouton posé là est toujours devant.
         return top.info.drawingOrder == 0 && laid.any { it.has(x, y) }
     }
+
+    /** Une réglette posée là, comme la ligne du temps d'un son : un doigt la ferait bouger. */
+    fun slider(x: Int, y: Int): Boolean = pieces.any { "SeekBar" in it.type && it !in rolling && it.box.has(x, y) }
 
     /** Ce qui est posé au même endroit que la liste, sans en faire partie : des onglets, une barre, un titre. */
     private val laid: List<Box> by lazy { pieces.filter { it !in rolling && it !== scroller && it.box.height * 4 <= height && (it.clickable || it.label.isNotEmpty()) }.map { it.box } }

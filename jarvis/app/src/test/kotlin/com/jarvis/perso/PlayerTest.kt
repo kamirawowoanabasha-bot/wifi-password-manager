@@ -172,6 +172,17 @@ class PlayerTest {
         phone.goHome(); phone.run(300); phone.pressed.clear()
         val answer = say("clique sur le son Bottega de ma playlist Akimbo sur Spotify"); assertEquals("$page, « $answer », il a touché ${phone.touched}", listOf("Bottega"), spotify.played)
         assertTrue("${phone.touched}", "Bibliothèque" in phone.touched)
+        for (said in listOf("mets ma playlist Akimbo sur Spotify", "clique sur le troisième son de ma playlist Akimbo sur Spotify")) {
+            phone.goHome(); phone.run(300); phone.pressed.clear(); spotify.played.clear()
+            assertEquals("$said, il a touché ${phone.touched}", "Akimbo", say(said).let { page }); assertTrue("$said : ${phone.touched}", "Bibliothèque" in phone.touched)
+            if ("son" in said) assertEquals(listOf(spotify.songs[2]), spotify.played)
+        }
+    }
+
+    @Test fun `le troisieme son d'une playlist qu'on a sous les yeux`() {
+        spotify.library(); phone.page.offset = 1_500; phone.draw(); phone.run(500); phone.pressed.clear()
+        val answer = say("clique sur le troisième son d'Akimbo")
+        assertEquals("« $answer », il a touché ${phone.touched}", listOf(spotify.songs[2]), spotify.played)
     }
 
     @Test fun `ce que voit l'IA ne contient pas les lignes cachees`() {
@@ -215,6 +226,17 @@ class PlayerTest {
         assertEquals("", say("mets les paroles")); assertEquals("paroles", page)
     }
 
+    @Test fun `ni un apercu, ni une liste de sons ne sont la page des paroles`() {
+        spotify.door = FakeSpotify.Door.TITLE
+        for (deaf in listOf(false, true)) for (offset in listOf(1_300, 1_500, 1_940, 2_140)) {
+            spotify.doorDeaf = deaf; spotify.onPlayer(); phone.page.offset = offset; phone.draw(); phone.run(300)
+            val answer = say("mets les paroles"); assertEquals("sourd=$deaf, $offset : « $answer », il a touché ${phone.touched}", "paroles", page)
+        }
+        // La file d'attente : des sons, et une pause.
+        phone.show(FakePhone.Page("com.spotify.music", "file d'attente", spotify.songs.map { FakePhone.Line(it, "Ninho", id = null) }, listOf(FakePhone.Key("Mettre en pause", android.graphics.Rect(460, 2060, 620, 2200))), top = 260, bottom = 1900)); phone.run(300); phone.pressed.clear()
+        assertTrue(say("mets les paroles").isNotEmpty()); assertEquals("file d'attente", page); assertTrue("${phone.touched}", phone.touched.isEmpty())
+    }
+
     // --- Une phrase précise ---
 
     @Test fun `il defile jusqu'a la phrase demandee, et appuie dessus`() {
@@ -228,10 +250,27 @@ class PlayerTest {
         }
     }
 
+    @Test fun `des paroles qui passent derriere les touches du bas`() {
+        spotify.behind = true
+        for (lines in FakeSpotify.Lines.entries) for (start in listOf(0, 60, 110)) for (line in listOf(9, 10, 11, 12, 24)) {
+            spotify.lines = lines; spotify.onLyrics(start)
+            val answer = say("appuie sur la parole « ${spotify.verses[line]} »")
+            assertEquals("$lines, depuis $start : « $answer », il a touché ${phone.touched}", listOf(spotify.verses[line]), spotify.sung); assertEquals("${phone.touched}", listOf(spotify.verses[line]), phone.touched)
+        }
+    }
+
+    @Test fun `une phrase mal retenue mene a celle qui lui ressemble le plus`() {
+        for (lines in FakeSpotify.Lines.entries) {
+            spotify.lines = lines; spotify.onLyrics()
+            val answer = say("appuie sur la parole « le dernier bus est passé »")
+            assertEquals("$lines : « $answer »", listOf("Le dernier train est passé"), spotify.sung)
+        }
+    }
+
     @Test fun `la rangee des touches n'est pas la barre, meme sans ligne du temps`() {
         for (row in FakeSpotify.Row.entries) {
-            spotify.row = row; spotify.onPlayer()
-            assertEquals("", say("rentre dans le son")); assertEquals("$row", "lecteur", page); assertTrue("$row, il est déjà ouvert : ${phone.touched}", phone.touched.isEmpty())
+            spotify.row = row; spotify.onPlayer(); phone.slides.clear()
+            assertEquals("", say("rentre dans le son")); assertEquals("$row", "lecteur", page); assertTrue("$row, il est déjà ouvert : ${phone.touched}, ${phone.slides}", phone.touched.isEmpty() && phone.slides.isEmpty())
             say("mets les paroles"); assertEquals("$row, il a touché ${phone.touched}", "paroles", page)
         }
         for (lines in FakeSpotify.Lines.entries) {
@@ -421,6 +460,7 @@ class PlayerTest {
         when (door) {
             FakeSpotify.Door.CARD -> { up("Paroles"); touch("Paroles", "paroles") }
             FakeSpotify.Door.KEY -> touch("Paroles", "paroles")
+            FakeSpotify.Door.TITLE -> { up(spotify.verses[1]); touch(spotify.verses[1], "paroles") }
             else -> { phone.touch(500, 1_300); assertTrue(phone.run(5_000) { page == "paroles" }); phone.run(1_200) }
         }
         up("Le café ferme à minuit"); touch("Le café ferme à minuit")
@@ -436,6 +476,7 @@ class PlayerTest {
     }
     @Test fun `il montre le chemin, avec une carte de paroles`() = demonstrate(FakeSpotify.Door.CARD, FakeSpotify.Lines.TOLD)
     @Test fun `il montre le chemin, quand la carte n'ecoute que les vrais doigts`() = demonstrate(FakeSpotify.Door.CARD, FakeSpotify.Lines.DEAF, deaf = true)
+    @Test fun `il montre le chemin, avec un titre pose sur la carte`() = demonstrate(FakeSpotify.Door.TITLE, FakeSpotify.Lines.TOLD)
     @Test fun `il montre le chemin, avec un bouton`() = demonstrate(FakeSpotify.Door.KEY, FakeSpotify.Lines.TOLD)
     @Test fun `il montre le chemin, avec un apercu`() = demonstrate(FakeSpotify.Door.PREVIEW, FakeSpotify.Lines.DEAF)
 }

@@ -152,20 +152,36 @@ class Player(private val service: () -> PhoneControlService, private val finder:
 
     /** Appuie sur ce qui ouvre les paroles, trouvé par [find] : comme Android le permet, puis du doigt sur le titre, puis sur la carte entière. */
     private suspend fun push(find: (Screen) -> Element?): Boolean {
-        for (way in 0..2) {
+        var way = 0
+        var slides = 0
+        while (way < 3) {
             val (screen, door) = still({ it.second.box }) { service().screen().let { page -> find(page)?.let { page to it } } } ?: return sung(service().screen())
             val control = service()
             val card = screen.button(door.piece)
-            val box = if (way == 1) door.box else card?.box
-            if (way > 0 && box != null && !screen.reaches(box)) { slide(screen, down = box.middle * 2 > screen.height, finger = true, part = 0.25f); continue }
+            // Son titre est parfois posé au-dessus de la carte, et non dedans : elle est alors juste en dessous.
+            val below = if (card == null && named(door)) Box(door.box.left, door.box.bottom, door.box.right, door.box.bottom + screen.height * 12 / 100) else null
+            val box = if (way == 1) door.box else card?.box ?: below
+            // Un doigt a besoin de place : ni tout au bord, ni sous une barre.
+            if (way > 0 && box != null && (!screen.reaches(box) || screen.covered(door.piece) || box === below && box.middle * 100 > screen.height * 60)) {
+                if (slides++ >= 3 || !slide(screen, down = box.middle * 2 > screen.height, finger = true, part = 0.25f)) way++
+                continue
+            }
             val sent = when {
+                box == null || box === below && !free(screen, box) -> null
                 way == 0 -> card?.let { finder.moving(screen); control.push(it) }
-                box == null || screen.covered(door.piece) -> null
                 else -> { finder.moving(screen); control.touch(box) }
             } ?: false
+            way++
             if (sent && becomes(screen) { now -> verses(now) != null || now.differs(screen.texts) && find(now)?.let { abs(it.box.top - door.box.top) * 5 > screen.height } != false }) { finder.elsewhere(); return true }
         }
         return false
+    }
+
+    /** Là, un doigt ne toucherait ni « Partager », ni la ligne du temps. */
+    private fun free(screen: Screen, box: Box): Boolean {
+        val x = (box.left + box.right) / 2
+        val said = screen.page.firstNotNullOfOrNull { screen.under(x, box.middle, it) }?.let { normalize(screen.element(it)?.label ?: it.label) }.orEmpty()
+        return !screen.slider(x, box.middle) && !BUTTON.matches(said) && !BESIDE.containsMatchIn(said)
     }
 
     /** Attend que [find] trouve deux fois de suite au même endroit : un doigt posé sur une page qui glisse tomberait à côté. */
@@ -188,8 +204,8 @@ class Player(private val service: () -> PhoneControlService, private val finder:
     /** Le bloc qui contient les lignes des paroles affichées en grand. Null sur une autre page, ou devant un simple aperçu. */
     private fun verses(screen: Screen): Node? {
         if (screen.playerBar != null || !screen.audible && !fresh(screen) && screen.elements.none(::marked)) return null
-        // Un aperçu est annoncé par « Paroles », au milieu de la page du son. En haut, ce serait le titre de la page.
-        if (screen.elements.any { named(it) && it.box.top * 100 > screen.height * 20 }) return null
+        // Un aperçu est annoncé par « Paroles », au milieu de la page du son, et défile avec elle. Tout en haut et sans bouger, ce serait le titre de la page.
+        if (screen.elements.any { named(it) && (it.box.top * 100 > screen.height * 20 || screen.rolls(it.piece)) }) return null
         var best: Node? = null
         fun walk(node: Node) {
             if (!node.visible || node.box.height * 100 < screen.height * 42) return
@@ -299,7 +315,7 @@ class Player(private val service: () -> PhoneControlService, private val finder:
         // Ni sur la ligne du temps, ni sur une touche posée par-dessus.
         val low = listOf(0.8f, 0.7f, 0.6f, 0.5f).map { area.top + area.height * it }.firstOrNull { y ->
             val top = screen.page.firstNotNullOfOrNull { screen.under(x.toInt(), y.toInt(), it) }
-            y * 100 < screen.height * 88 && (top == null || "SeekBar" !in top.type && (top in inside || !top.clickable))
+            y * 100 < screen.height * 88 && !screen.slider(x.toInt(), y.toInt()) && (top == null || top in inside || !top.clickable)
         } ?: return false
         val high = maxOf(low - area.height * part, area.top + area.height * 0.08f, screen.height * 0.1f)
         if (!service().pull(x, if (down) low else high, if (down) high else low)) return false

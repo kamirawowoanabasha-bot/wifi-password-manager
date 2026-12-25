@@ -40,8 +40,11 @@ class FakeSpotify(private val phone: FakePhone, private val pkg: String = "com.s
     var lost = 0
     /** Les sons de la liste n'écoutent que les vrais doigts. */
     var deaf = false
-    /** Ce qui ouvre les paroles : une carte plus bas, un aperçu sous la pochette, une touche, des onglets tout en bas comme sur YouTube Music, ou une simple ligne qui change avec le son. */
-    enum class Door { CARD, PREVIEW, KEY, TABS, LINE, NONE }
+    /**
+     * Ce qui ouvre les paroles : une carte plus bas, la même avec son titre posé au-dessus, un aperçu sous la pochette, une touche, des onglets tout en bas comme sur YouTube Music,
+     * ou une simple ligne qui change avec le son.
+     */
+    enum class Door { CARD, TITLE, PREVIEW, KEY, TABS, LINE, NONE }
     var door = Door.CARD
     var doorDeaf = false
     /** Les paroles arrivent après le son. */
@@ -56,6 +59,8 @@ class FakeSpotify(private val phone: FakePhone, private val pkg: String = "com.s
     var row = Row.NONE
     /** Les paroles reviennent toutes seules à la phrase chantée, tant qu'un doigt ne les fait pas glisser. */
     var follows = false
+    /** Les paroles remplissent l'écran, et passent derrière les touches du bas. */
+    var behind = false
 
     init { phone.install("Spotify", pkg) { val old = phone.left[pkg]; if (phone.fresh || old == null) phone.later(2_000) { home() } else if (phone.page.pkg != pkg) phone.later(400) { phone.show(old) } } }
 
@@ -95,15 +100,24 @@ class FakeSpotify(private val phone: FakePhone, private val pkg: String = "com.s
         fun top() = phone.page.offset < 300
         fun ready() = SystemClock.uptimeMillis() - since >= late
         fun control(label: String, x: Int) = Key(label, Rect(x, 1760, x + 160, 1920), shown = ::top)
-        val card = if (door == Door.CARD && ready()) listOf(Line("Paroles", *verses.take(4).toTypedArray(), height = 900, id = null, deaf = doorDeaf) { lyrics() }) else emptyList()
-        val lines = listOf(Line("", height = 2140, clickable = false, id = null)) + card + listOf(Line("À propos de l'artiste", "Ninho", "4 210 334 auditeurs", height = 800, id = null), Line("Crédits", "Ninho", "Interprète", height = 600, id = null))
+        val card = when {
+            !ready() -> emptyList()
+            door == Door.CARD -> listOf(Line("Paroles", *verses.take(4).toTypedArray(), height = 900, id = null, deaf = doorDeaf) { lyrics() })
+            door == Door.TITLE -> listOf(Line("Paroles", height = 120, clickable = false, id = null)) + verses.take(9).map { Line(it, height = 130, id = null, deaf = doorDeaf) { lyrics() } }
+            else -> emptyList()
+        }
+        val about = if (door == Door.TITLE) listOf(Line("À propos de l'artiste", height = 800, id = null), Line("Crédits", height = 600, id = null)) else listOf(Line("À propos de l'artiste", "Ninho", "4 210 334 auditeurs", height = 800, id = null), Line("Crédits", "Ninho", "Interprète", height = 600, id = null))
+        val lines = listOf(Line("", height = 2140, clickable = false, id = null)) + card + about
         val at = verses[seconds() % verses.size]
         val keys = listOfNotNull(
             Key("Fermer le lecteur", Rect(20, 80, 150, 200)), text("Akimbo", Rect(300, 100, 780, 180)), Key("Plus d'options pour ${playing.orEmpty()}", Rect(930, 80, 1060, 200)),
             Key(playing.orEmpty(), Rect(60, 1480, 800, 1550), clickable = false, kind = "android.widget.TextView", shown = ::top), Key("Ninho", Rect(60, 1560, 800, 1610), clickable = false, kind = "android.widget.TextView", shown = ::top),
             Key("", Rect(60, 1650, 1020, 1710), kind = "android.widget.SeekBar", clickable = false, shown = ::top).takeIf { row != Row.ALONE },
             *listOf(control("Lecture aléatoire", 60), control("Titre précédent", 260), control("Mettre en pause", 460), control("Titre suivant", 660), control("Répéter", 860)).let { if (row != Row.NONE) listOf(row(1750, it).let { all -> Key("", all.box, kind = all.kind, clickable = false, inside = all.inside, shown = ::top) }) else it }.toTypedArray(),
+            // Une fois la page descendue, une pause reste en haut.
+            Key("Mettre en pause", Rect(790, 80, 910, 200), shown = { !top() }).takeIf { door == Door.TITLE },
             Key("Paroles", Rect(640, 1960, 900, 2060), shown = { top() && ready() }, deaf = doorDeaf) { lyrics() }.takeIf { door == Door.KEY },
+            Key("", Rect(900, 1160, 1020, 1240), id = "lyrics_share_button", shown = { top() && ready() }) { phone.show(Page(pkg, "partage", keys = listOf(Key("Copier le lien", Rect(60, 1800, 1020, 1900))))) }.takeIf { door == Door.PREVIEW },
             *(if (door == Door.TABS) listOf("À suivre", "Paroles", "Similaires").mapIndexed { i, label -> Key(label, Rect(i * 360, 2090, i * 360 + 360, 2200), kind = "android.view.ViewGroup", deaf = doorDeaf) { if (i == 1 && ready()) lyrics() } } else emptyList()).toTypedArray(),
             Key("", Rect(60, 1250, 1020, 1420), id = if (door == Door.PREVIEW) "lyrics_preview" else null, kind = "android.view.ViewGroup", deaf = doorDeaf, shown = { top() && ready() }, inside = listOf(text(at, Rect(80, 1260, 1000, 1330)))) { lyrics() }.takeIf { door == Door.PREVIEW || door == Door.LINE },
         )
@@ -117,11 +131,11 @@ class FakeSpotify(private val phone: FakePhone, private val pkg: String = "com.s
     fun lyrics() = phone.later(400) {
         phone.show(Page(pkg, "paroles", verses.map { Line(it, height = 170, id = null, deaf = lines != Lines.TOLD) { sung += it } }, if (bare) listOf(Key("Fermer", Rect(20, 80, 150, 200)), Key("Mettre en pause", Rect(460, 2060, 620, 2200)).let { if (row != Row.NONE) row(2050, listOf(it)) else it }) else listOf(
             Key("Fermer", Rect(20, 80, 150, 200)), text(playing.orEmpty(), Rect(300, 80, 780, 140)), text("Ninho", Rect(300, 145, 780, 195)),
-            Key("", Rect(60, 1960, 1020, 2010), kind = "android.widget.SeekBar", clickable = false), text("1:02", Rect(60, 2020, 200, 2060)), Key("Mettre en pause", Rect(460, 2060, 620, 2200)),
-        ), top = 260, bottom = 1900, drawn = lines == Lines.DRAWN) { follows = false })
+            Key("", if (behind) Rect(60, 1890, 1020, 1960) else Rect(60, 1960, 1020, 2010), kind = "android.widget.SeekBar", clickable = false), text("1:02", Rect(60, 2020, 200, 2060)), Key("Mettre en pause", Rect(460, 2060, 620, 2200)),
+        ), top = 260, bottom = if (behind) 2340 else 1900, drawn = lines == Lines.DRAWN) { follows = false })
         if (follows) follow(phone.page, 6)
     }
-    private fun follow(page: Page, at: Int) { if (follows && phone.page === page) { page.offset = ((at - 3) * 170).coerceIn(0, page.most); phone.draw(); phone.later(900) { follow(page, at) } } }
+    private fun follow(page: Page, at: Int) { if (follows && phone.page === page) { page.offset = ((at - 3) * 170).coerceIn(0, page.most); phone.draw(); phone.later(400) { follow(page, at) } } }
 
     /** Le son [title] passe, et on est sur sa playlist. */
     fun onPlaylist(title: String = "Bottega", offset: Int = 700) { playing = title; playlist(); phone.page.offset = offset; phone.draw(); settle() }
