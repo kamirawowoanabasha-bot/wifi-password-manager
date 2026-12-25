@@ -1,11 +1,13 @@
 package com.jarvis.perso
 
 import com.jarvis.perso.core.Act
+import com.jarvis.perso.core.Box
 import com.jarvis.perso.core.Listing
 import com.jarvis.perso.core.NameMatcher
 import com.jarvis.perso.core.Recipes
 import com.jarvis.perso.core.Verses
 import com.jarvis.perso.core.normalize
+import com.jarvis.perso.core.similarity
 import kotlinx.coroutines.delay
 import kotlin.math.abs
 
@@ -15,6 +17,10 @@ import kotlin.math.abs
  */
 class Player(private val service: () -> PhoneControlService, private val finder: Finder, private val tell: (String, Boolean) -> Unit) {
     private fun now() = PhoneControlService.now()
+    private val Box.middle get() = (top + bottom) / 2
+    /** Un doigt n'appuie ni sur l'heure, tout en haut, ni sur les touches du téléphone, tout en bas. */
+    private fun Screen.reaches(box: Box) = !box.empty && box.middle * 100 >= height * 8 && box.middle < bottom
+    private val Screen.bottom get() = floor ?: (height * 88 / 100)
 
     // --- Le son en grand ---
 
@@ -97,6 +103,7 @@ class Player(private val service: () -> PhoneControlService, private val finder:
     /** La page des paroles, telle qu'elle vient de s'ouvrir. */
     private var opened: Screen? = null
     private var openedAt = 0L
+    private fun remember(screen: Screen) { opened = screen; openedAt = now() }
     private fun fresh(screen: Screen) = opened?.packageName == screen.packageName && now() - openedAt < 600_000
 
     /** Les paroles sont devant nous, en grand. */
@@ -104,60 +111,74 @@ class Player(private val service: () -> PhoneControlService, private val finder:
 
     /** Montre les paroles du son en cours. */
     suspend fun lyrics(patient: Boolean) {
-        val screen = finder.watch("le son en cours", finder.patience(patient, 3_000), reacted = { it.playing || it.playerBar != null }) { screen, calm ->
+        var screen = finder.watch("le son en cours", finder.patience(patient, 3_000), reacted = { it.playing || it.playerBar != null }) { screen, calm ->
             screen.takeIf { sung(it) || it.playing || it.playerBar != null || door(it) != null || calm >= 1_500 }
         } ?: service().screen()
         if (sung(screen)) return
-        if (screen.playerBar != null) open(null, patient)
-        val pressed = unroll(service().screen()) ?: throw NotPossible("Je ne vois pas les paroles de ce son : l'application ne les a pas toujours.", aiMayHelp = true)
+        if (screen.playerBar != null) { open(null, patient); screen = service().screen() }
+        // Elles sont peut-être déjà là, sans que l'application le dise.
+        else if (screen.playing && door(screen) == null && look(screen).let { it.drawn && it.verses.size >= 5 }) return remember(screen)
+        val pressed = unroll(screen) ?: throw NotPossible("Je ne vois pas les paroles de ce son : l'application ne les a pas toujours.", aiMayHelp = true)
         if (!pressed) throw NotPossible("J'appuie sur « Paroles », mais elles ne s'ouvrent pas.", aiMayHelp = true)
-        opened = service().screen(); openedAt = now()
+        remember(service().screen())
     }
 
     /** Fait défiler la page du son jusqu'à ce qui ouvre ses paroles, et appuie dessus. Null si elles n'y sont pas, faux si elles ne s'ouvrent pas. */
     private suspend fun unroll(first: Screen): Boolean? {
-        var screen = first
         val start = now()
-        for (down in listOf(true, false)) {
-            var turns = 0
-            while (true) {
-                if (door(screen) != null) return push()
-                if (turns++ >= MAX_TURNS || now() - start > 25_000) break
-                screen = roll(screen, down, finger = false) ?: break
+        var screen = first
+        // Elles arrivent parfois un peu après le son : il refait un tour.
+        while (true) {
+            for (down in listOf(true, false)) for (turn in 0..MAX_TURNS) {
+                if (door(screen) != null) return push(::door)
+                val moved = slide(screen, down)
+                screen = service().screen()
+                if (!moved) break
             }
-            // Elles arrivent parfois un peu après le son.
-            if (down) { delay(1_200); screen = service().screen() }
+            // Ni bouton, ni carte : la ligne qui a changé toute seule pendant ce temps est la phrase chantée.
+            alive(first, screen)?.let { line -> return push { page -> page.elements.firstOrNull { it.box.left == line.box.left && it.kind == line.kind && abs(it.box.top - line.box.top) * 50 < page.height } } }
+            if (now() - start > 9_000) return null
+            delay(800)
+            screen = service().screen()
         }
-        return null
     }
 
-    /** Appuie sur ce qui ouvre les paroles : comme Android le permet, puis du doigt sur le titre, puis sur les lignes de l'aperçu. */
-    private suspend fun push(): Boolean {
+    /** Ce qui a changé tout seul sur la page du son, alors que le son est resté le même. */
+    private fun alive(before: Screen, after: Screen): Element? {
+        fun Screen.middle() = elements.filter { it.label.count(Char::isLetter) > 3 && it.box.top * 100 in height * 20..height * 75 && !BUTTON.matches(normalize(it.label)) }
+        val old = before.middle()
+        val changed = after.middle().filter { now -> old.any { it.kind == now.kind && it.box.left == now.box.left && it.box.top == now.box.top && it.label != now.label } }
+        return changed.firstOrNull()?.takeIf { before.playing && after.playing && changed.size <= 2 && after.middle().size > changed.size }
+    }
+
+    /** Appuie sur ce qui ouvre les paroles, trouvé par [find] : comme Android le permet, puis du doigt sur le titre, puis sur la carte entière. */
+    private suspend fun push(find: (Screen) -> Element?): Boolean {
         for (way in 0..2) {
-            val (screen, door) = still(service().screen(), ::door) ?: return sung(service().screen())
+            val (screen, door) = still({ it.second.box }) { service().screen().let { page -> find(page)?.let { page to it } } } ?: return sung(service().screen())
             val control = service()
-            val sent = when (way) {
-                0 -> screen.button(door.piece)?.let { finder.moving(screen); control.push(it) }
-                1 -> if (screen.covered(door.piece)) null else { finder.moving(screen); control.touch(door.box) }
-                else -> screen.button(door.piece)?.let { finder.moving(screen); control.touch(it.box) }
+            val card = screen.button(door.piece)
+            val box = if (way == 1) door.box else card?.box
+            if (way > 0 && box != null && !screen.reaches(box)) { slide(screen, down = box.middle * 2 > screen.height, finger = true, part = 0.25f); continue }
+            val sent = when {
+                way == 0 -> card?.let { finder.moving(screen); control.push(it) }
+                box == null || screen.covered(door.piece) -> null
+                else -> { finder.moving(screen); control.touch(box) }
             } ?: false
-            if (sent && becomes(screen) { now -> verses(now) != null || now.differs(screen.texts) && door(now)?.let { abs(it.box.top - door.box.top) * 5 > screen.height } != false }) { finder.elsewhere(); return true }
+            if (sent && becomes(screen) { now -> verses(now) != null || now.differs(screen.texts) && find(now)?.let { abs(it.box.top - door.box.top) * 5 > screen.height } != false }) { finder.elsewhere(); return true }
         }
         return false
     }
 
     /** Attend que [find] trouve deux fois de suite au même endroit : un doigt posé sur une page qui glisse tomberait à côté. */
-    private suspend fun still(first: Screen, find: (Screen) -> Element?): Pair<Screen, Element>? {
-        var screen = first
-        var at = find(screen)
+    private suspend fun <T : Any> still(box: (T) -> Box, find: suspend () -> T?): T? {
+        var last = find()
         repeat(12) {
             delay(LOOK_MS)
-            val next = service().screen()
-            val found = find(next)
-            if (found != null && found.box == at?.box) return next to found
-            screen = next; at = found
+            val next = find()
+            if (next != null && last?.let { abs(box(it).top - box(next).top) <= 6 } == true) return next
+            last = next
         }
-        return at?.let { screen to it }
+        return last
     }
 
     /** Ce qui ouvre les paroles : un bouton, une carte ou son titre. */
@@ -169,7 +190,7 @@ class Player(private val service: () -> PhoneControlService, private val finder:
     private fun verses(screen: Screen): Node? {
         if (screen.playerBar != null || !screen.playing && !fresh(screen) && screen.elements.none(::marked)) return null
         // Un aperçu est annoncé par « Paroles », au milieu de la page du son. En haut, ce serait le titre de la page.
-        if (screen.elements.any { named(it) && !screen.inPlayer(it) && it.box.top * 100 > screen.height * 20 }) return null
+        if (screen.elements.any { named(it) && it.box.top * 100 > screen.height * 20 }) return null
         var best: Node? = null
         fun walk(node: Node) {
             if (!node.visible || node.box.height * 100 < screen.height * 42) return
@@ -190,87 +211,101 @@ class Player(private val service: () -> PhoneControlService, private val finder:
 
     // --- Une phrase précise ---
 
-    private class Verse(val screen: Screen, val element: Element, val score: Double)
+    /** Une ligne à l'écran. [piece] : null si l'application ne la dit pas, et qu'on l'a lue sur l'image. */
+    private class Verse(val text: String, val box: Box, val piece: Node? = null)
 
-    /** Les lignes affichées, dans l'ordre. */
-    private fun lines(screen: Screen): List<Element> {
+    /** Les lignes qu'on a sous les yeux, de haut en bas. [drawn] : lues sur l'image. */
+    private class Shown(val screen: Screen, val verses: List<Verse>, val drawn: Boolean = false)
+
+    private suspend fun look(screen: Screen = service().screen()): Shown {
         val block = verses(screen)?.flat()?.toHashSet()
-        return screen.elements.filter { if (block != null) it.piece in block else !it.field && !screen.inPlayer(it) }.filterNot { it.interactive && BUTTON.matches(normalize(it.label)) }.sortedWith(compareBy({ it.box.top }, { it.box.left }))
+        val told = screen.elements.filter { if (block != null) it.piece in block else !it.field && !screen.inPlayer(it) }
+            .filterNot { it.label.none(Char::isLetter) || it.interactive && BUTTON.matches(normalize(it.label)) }.sortedWith(compareBy({ it.box.top }, { it.box.left })).map { Verse(it.label, it.box, it.piece) }
+        if (block != null || told.count { it.box.middle * 100 in screen.height * 22..screen.height * 80 } >= 3) return Shown(screen, told)
+        // Rien au milieu de la page : l'application dessine peut-être ses paroles sans les dire à Android. On les lit sur l'image.
+        val control = service()
+        val bubble = control.bubble
+        val drawn = Reader.read(control).filter { print ->
+            print.text.any(Char::isLetter) && print.box.middle * 100 in screen.height * 10..screen.height * 85 && bubble?.let { print.box.middle in it.top..it.bottom } != true && told.none { NameMatcher.likeness(print.text, it.text.take(120)) >= 0.85 }
+        }
+        return if (drawn.size < 2) Shown(screen, told) else Shown(screen, drawn.sortedBy { it.box.top }.map { Verse(it.text, it.box) }, drawn = true)
     }
 
-    private fun look(screen: Screen, text: String): Verse? = lines(screen).let { lines -> Verses.find(text, lines.map(Element::label))?.let { Verse(screen, lines[it.at], it.score) } }
+    private fun Shown.find(text: String): Pair<Verse, Double>? = Verses.find(text, verses.map { it.text })?.let { verses[it.at] to it.score }
 
     /** Fait défiler les paroles jusqu'à la phrase [text], puis appuie dessus si [press]. [here] : seulement si elle est déjà sous les yeux. Faux si elle n'y est pas. */
     suspend fun line(text: String, press: Boolean = true, here: Boolean = false): Boolean {
-        if (here) return look(service().screen(), text)?.let { touch(it) } == true
-        var best: Verse? = null
-        val sure = through(text) { screen -> look(screen, text)?.also { if (it.score > (best?.score ?: 0.0)) best = it }?.takeIf { it.score >= Verses.SURE } }
+        if (here) return look().find(text)?.let { touch(it.first) } == true
+        var best: Pair<Verse, Double>? = null
+        val sure = through(text) { shown -> shown.find(text)?.also { if (it.second > (best?.second ?: 0.0)) best = it }?.takeIf { it.second >= Verses.SURE } }
         // Rien de sûr : on revient à celle qui ressemblait le plus.
-        val found = sure ?: best?.let { near -> through(text) { screen -> lines(screen).firstOrNull { it.label == near.element.label }?.let { Verse(screen, it, near.score) } } } ?: return false
+        val found = sure?.first ?: best?.let { (near) -> back(near) } ?: return false
         return !press || touch(found)
     }
 
     /** Appuie sur cette ligne, une fois bien visible et immobile : les paroles avancent toutes seules avec le son. */
     private suspend fun touch(verse: Verse): Boolean {
-        val label = verse.element.label
+        var place = verse.box
         repeat(4) {
-            val (screen, line) = still(service().screen()) { page -> lines(page).filter { it.label == label }.minByOrNull { abs(it.box.top - verse.element.box.top) } } ?: return@repeat back(verse)
-            val button = screen.button(line.piece)?.takeIf { it.box.height * 2 <= line.box.height * 5 }
-            val middle = (line.box.top + line.box.bottom) / 2
+            val (shown, line) = still({ it.second.box }) { look().let { shown -> shown.verses.filter { it.text.sameAs(verse) }.minByOrNull { abs(it.box.top - place.top) }?.let { shown to it } } } ?: run { back(verse)?.let { place = it.box }; return@repeat }
+            val screen = shown.screen
+            place = line.box
+            val button = line.piece?.let(screen::button)?.takeIf { it.box.height * 2 <= line.box.height * 5 }
             // Un doigt a besoin de place : ni sous une barre, ni tout au bord.
-            if (button == null && (screen.covered(line.piece) || middle * 100 !in screen.height * 10..screen.height * 88)) { roll(screen, down = middle * 2 > screen.height, finger = true, part = 0.25f); return@repeat }
-            tell("J'appuie sur « ${label.take(60)} »", true)
+            if (button == null && (!screen.reaches(line.box) || line.piece?.let(screen::covered) == true)) { slide(screen, down = line.box.middle * 2 > screen.height, finger = true, part = 0.25f); return@repeat }
+            tell("J'appuie sur « ${line.text.take(60)} »", true)
             finder.moving(screen)
-            return if (button != null) service().push(button) || service().touch(line.box) else service().touch(line.box)
+            return button?.let(service()::push) == true || service().touch(line.box)
         }
         return false
     }
 
-    /** Les paroles ont avancé pendant ce temps : on y retourne. */
-    private suspend fun back(verse: Verse) { through(verse.element.label) { screen -> lines(screen).firstOrNull { it.label == verse.element.label }?.let { Verse(screen, it, 1.0) } } }
+    /** Lue sur une image, une ligne n'est jamais tout à fait la même deux fois. */
+    private fun String.sameAs(verse: Verse) = this == verse.text || verse.piece == null && similarity(normalize(this), normalize(verse.text)) >= 0.85
 
-    /** Fait défiler jusqu'à ce que [look] trouve : d'abord vers le bas, puis en remontant. */
-    private suspend fun through(what: String, look: (Screen) -> Verse?): Verse? {
-        var screen = service().screen()
-        look(screen)?.let { return it }
+    /** Les paroles ont avancé pendant ce temps : on y retourne. */
+    private suspend fun back(verse: Verse): Verse? = through(verse.text) { shown -> shown.verses.firstOrNull { it.text.sameAs(verse) } }
+
+    /** Fait défiler jusqu'à ce que [find] trouve : d'abord vers le bas, puis en remontant. */
+    private suspend fun <T : Any> through(what: String, find: (Shown) -> T?): T? {
+        var shown = look()
+        find(shown)?.let { return it }
         tell("Je fais défiler les paroles jusqu'à « $what »…", false)
         val start = now()
         var finger = false
         for (down in listOf(true, false)) {
-            val seen = HashSet<String>()
+            val seen = mutableListOf<Verse>()
             var stale = 0
-            var turns = 0
             while (now() - start < LONGEST_MS) {
-                lines(screen).mapTo(seen) { it.label }
-                val next = roll(screen, down, finger)
-                if (next == null) { if (finger || turns > 0) break else { finger = true; continue } }
-                turns++
-                screen = next
-                look(screen)?.let { return it }
-                // Toujours les mêmes lignes : l'application revient seule à la phrase chantée. Un vrai doigt l'en empêche.
-                if (lines(screen).any { it.label !in seen }) stale = 0 else if (++stale >= 3) { if (finger) break; finger = true; stale = 0 }
+                seen += shown.verses
+                if (!slide(shown.screen, down, finger || shown.drawn) && !shown.drawn) break
+                shown = look()
+                find(shown)?.let { return it }
+                // Toujours les mêmes lignes : on est au bout, ou l'application revient seule à la phrase chantée. Un vrai doigt l'en empêche.
+                if (shown.verses.any { now -> seen.none { now.text.sameAs(it) } }) stale = 0
+                else if (++stale >= 3) { if (finger || shown.drawn) break; finger = true; stale = 0 }
             }
         }
         return null
     }
 
-    /** La page suivante, ou la précédente. [finger] : en la tirant du doigt, d'une [part] de sa hauteur. Null si elle n'a pas bougé. */
-    private suspend fun roll(screen: Screen, down: Boolean, finger: Boolean, part: Float = 0.45f): Screen? {
-        if (screen.scroller != null && !finger) return finder.advance(screen, down)
+    /** Fait avancer la page d'un cran. [finger] : en la tirant du doigt, d'une [part] de sa hauteur. Faux si elle n'a pas bougé. */
+    private suspend fun slide(screen: Screen, down: Boolean, finger: Boolean = false, part: Float = 0.45f): Boolean {
+        if (screen.scroller != null && !finger) return finder.advance(screen, down) != null
         val list = screen.scroller ?: verses(screen)
-        // Sans liste, tirer la page du son vers le bas la fermerait.
-        val area = (list ?: screen.page.maxByOrNull { it.box.area }.takeIf { down } ?: return null).box
+        // Hors des paroles et sans liste, tirer la page du son vers le bas la fermerait.
+        val area = (list ?: screen.page.maxByOrNull { it.box.area }.takeIf { down || sung(screen) } ?: return false).box
         val inside = list?.flat()?.toHashSet() ?: emptySet()
         val x = area.left + area.width * 0.5f
         // Ni sur la ligne du temps, ni sur une touche posée par-dessus.
         val low = listOf(0.8f, 0.7f, 0.6f, 0.5f).map { area.top + area.height * it }.firstOrNull { y ->
             val top = screen.page.firstNotNullOfOrNull { screen.under(x.toInt(), y.toInt(), it) }
-            top == null || "SeekBar" !in top.type && (top in inside || !top.clickable)
-        } ?: return null
-        val high = maxOf(low - area.height * part, area.top + area.height * 0.08f)
-        if (!(if (down) service().pull(x, low, high) else service().pull(x, high, low))) return null
+            y * 100 < screen.height * 88 && (top == null || "SeekBar" !in top.type && (top in inside || !top.clickable))
+        } ?: return false
+        val high = maxOf(low - area.height * part, area.top + area.height * 0.08f, screen.height * 0.1f)
+        if (!service().pull(x, if (down) low else high, if (down) high else low)) return false
         delay(LOOK_MS)
-        return service().screen().takeIf { it.texts != screen.texts || it.signature != screen.signature }
+        return service().screen().signature != screen.signature
     }
 
     // --- Ce qu'on lui montre ---
@@ -287,6 +322,10 @@ class Player(private val service: () -> PhoneControlService, private val finder:
             else -> null
         }
     }
+
+    /** L'ordre qui refera le passage d'une page à l'autre, quel que soit l'endroit touché : du son en grand à ses paroles. */
+    fun opened(before: Screen, after: Screen): String? =
+        Recipes.LYRICS.takeIf { before.packageName == after.packageName && before.playerBar == null && (before.playing || door(before) != null) && verses(before) == null && verses(after) != null }
 
     private companion object {
         const val LOOK_MS = 120L

@@ -115,6 +115,8 @@ class Watcher(
     private var touchedAt = 0L
     /** Le rang du geste retenu qui peut encore changer la page. */
     private var moving = -1
+    /** Le dernier appui retenu, et la page où il a eu lieu : ce qui s'ouvre dit parfois mieux que le bouton ce que l'on voulait. */
+    private var entered: Pair<Int, Screen>? = null
 
     /** L'application où mènent les gestes retenus. */
     private var where: String? = null
@@ -143,6 +145,7 @@ class Watcher(
         }
         page = screen.texts
         last = null
+        entered?.let { (at, from) -> actions.opened(from, screen)?.let { if (acts.getOrNull(at) != null) acts[at] = Act(it, moved = true); entered = null; report(it) } }
         if (touched) {
             touched = false
             acts.getOrNull(moving)?.let { acts[moving] = Act(it.order, moved = true, row = it.row) }
@@ -158,7 +161,7 @@ class Watcher(
         report(Recipes.BACK)
     }
 
-    private fun touch(act: Int) { touched = true; touchedAt = now(); moving = act }
+    private fun touch(act: Int) { touched = true; touchedAt = now(); moving = act; if (act < 0) entered = null }
 
     // --- Ce qu'il écrit ---
 
@@ -296,6 +299,7 @@ class Watcher(
             }
         }
         touch(if (act != null || !field && !long) acts.lastIndex else -1)
+        if (moving >= 0 && !long) entered = moving to screen
         when {
             long -> if (piece != null) control.hold(piece) else finger(x, y, true)
             // Seul un vrai doigt ouvre toujours le clavier.

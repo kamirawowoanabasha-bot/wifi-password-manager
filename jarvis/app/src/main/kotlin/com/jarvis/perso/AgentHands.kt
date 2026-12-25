@@ -213,7 +213,9 @@ class AgentHands(
         val there = screen.elements.firstOrNull { it.node == target.node } ?: screen.elements.firstOrNull { it.label == target.label && it.box == target.box }
         val act = there?.let { actions.order(screen, it) }
         if (!control.click(target)) throw NotPossible("Cet élément ne réagit pas.")
-        val moved = control.settled(screen.signature).differs(screen.texts)
+        val after = control.settled(screen.signature)
+        val moved = after.differs(screen.texts)
+        actions.opened(screen, after)?.let { trail.add(Act(it, moved = true), screen.packageName); return true }
         // Sur l'écran d'accueil, les boutons sont des applications.
         if (act != null && actions.isHome(screen.packageName)) trail.add(Act(act.order.replaceBefore('«', "ouvre "), moved = true), null)
         else trail.add(act?.let { Act(it.order, moved, it.row) }, screen.packageName)

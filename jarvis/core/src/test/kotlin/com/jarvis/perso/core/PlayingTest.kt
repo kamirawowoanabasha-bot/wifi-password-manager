@@ -120,6 +120,11 @@ class PlayingTest {
         "clique sur la playlist Akimbo et rentre dedans" to listOf(Click("playlist Akimbo")),
     )
 
+    @Test fun `en sortir, c'est revenir a la page d'avant`() {
+        all(Back, "sors du son", "quitte le son", "sors des paroles", "ferme les paroles", "quitte les paroles", "enlève les paroles", "sors du lecteur", "ferme le lecteur", "ferme la page du son")
+        check("enlève le son" to listOf(Volume(percent = 0)), "ferme la musique" to listOf(Home), "ferme Spotify" to listOf(Home))
+    }
+
     // --- Les paroles ---
 
     @Test fun `les paroles du son en cours`() {
@@ -140,10 +145,15 @@ class PlayingTest {
             Lyrics(line), "clique sur la parole $line", "appuie sur la parole où il dit $line", "clique sur les paroles $line", "défile jusqu'à la parole $line", "défile jusqu'à qu'il voit la parole $line",
             "défile jusqu'à ce que tu voies la parole $line et clique dessus", "cherche la parole $line et clique dessus", "cherche $line dans les paroles", "va à la parole $line", "va au moment où il dit $line", "va là où il dit $line",
             "mets le son quand il dit $line", "mets le son à la parole $line", "mets la musique quand Ninho dit $line", "va à la phrase où il dit $line", "appuie sur la parole « $line »",
+            "appuie sur $line dans les paroles", "clique sur la phrase $line dans les paroles", "descends jusqu'à $line dans les paroles", "va à $line dans les paroles", "clique sur la ligne où il dit $line", "lance le son à partir de $line",
         )
         // « La phrase » peut aussi être dans une conversation.
         check(
             "clique sur la phrase $line" to listOf(Lyrics(line, or = Click(line))),
+            "clique sur la ligne $line" to listOf(Lyrics(line, or = Click(line))),
+            // Là, on ne parle pas d'une chanson.
+            "clique sur la ligne 2" to listOf(Click("ligne 2")), "clique sur la ligne du dessous" to listOf(Click("ligne du dessous")),
+            "lance le son à partir du début" to listOf(PlayOn("à partir du début", "")), "mets la musique à partir de ma playlist" to listOf(PlayOn("à partir de ma playlist", "")),
             "descends jusqu'à la phrase $line" to listOf(Lyrics(line, or = ScrollTo(line))),
             "descends jusqu'à la phrase $line et clique dessus" to listOf(Lyrics(line, or = Click(line))),
         )
@@ -158,6 +168,8 @@ class PlayingTest {
             "mets les paroles et clique sur $line" to listOf(Lyrics(), Lyrics(line)),
             "mets les paroles, descends, clique sur $line" to listOf(Lyrics(), Scroll(Direction.DOWN), Lyrics(line)),
             "mets les paroles et cherche la phrase $line" to listOf(Lyrics(), Lyrics(line)),
+            "mets les paroles et va à $line" to listOf(Lyrics(), Lyrics(line)),
+            "mets les paroles, et clique sur la ligne $line" to listOf(Lyrics(), Lyrics(line, or = Click(line))),
             // Des boutons restent des boutons.
             "mets les paroles puis clique sur partager" to listOf(Lyrics(), Click("partager")),
             "mets les paroles puis clique sur retour" to listOf(Lyrics(), Click("retour")),

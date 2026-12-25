@@ -242,7 +242,7 @@ object CommandParser {
                     val allowed = when {
                         written != null -> cut.kind != Kind.SAME && !cut.told && ends(written, searching || written.bar != null, cut.kind, tail)
                         cut.kind == Kind.ORDER -> true
-                        cut.kind == Kind.SAME -> goesOn(head.command, cut, tail.first())
+                        cut.kind == Kind.SAME -> goesOn(head.command, cut, tail.first(), inside = words[cut.next].norm == "dans")
                         // Un bouton peut porter n'importe quel nom, mais pas « Bottega rentre dans le son », ni « Spotify clique sur bibliothèque ».
                         head.command is Command.Click && (next is Command.OpenPlayer || next is Command.Lyrics || words[cut.next].norm in PRESSES && words.getOrNull(cut.next + 1)?.norm == "sur" && next != null) -> true
                         // « Écris Spotify, rentre dedans choisis l'album… »
@@ -342,9 +342,11 @@ object CommandParser {
     }
 
     /** « Clique sur Spotify, sur bibliothèque » continue le même ordre. « Baisse le son, sur Spotify » et « ouvre ma playlist Akimbo dans ma bibliothèque », non : ils disent où. */
-    private fun goesOn(head: Command?, cut: Cut, next: Step): Boolean {
+    private fun goesOn(head: Command?, cut: Cut, next: Step, inside: Boolean): Boolean {
         // « Rentre » tout court attend de savoir où.
         if (head == GO_IN || head == IT) return false
+        // « Appuie sur bébé fais-moi plaisir dans les paroles » : une phrase de la chanson.
+        if (inside && !cut.linked && !cut.pause && (next.command as? Command.Lyrics)?.let { it.line == null } == true && (head is Command.ScrollTo || head is Command.Click && stage(normalize(head.label)) == null)) return false
         val from = when (head) {
             is Command.Click -> stage(normalize(head.label)) ?: -1
             is Command.OpenApp -> stage(normalize(head.name)) ?: -1
@@ -456,6 +458,7 @@ object CommandParser {
                     is Command.Click -> command.label.takeIf { command.on == null && !command.long && Labels.kindOf(it) == null && Labels.isTitle(it, exact = true) }
                     is Command.WebSearch -> command.query
                     is Command.SearchHere -> command.query.takeIf { !command.phone }
+                    is Command.Navigate -> command.destination.takeIf { command.here }
                     else -> null
                 }?.let { said -> rule(PHRASE).find(normalize(said))?.let { Utterance(said).originalOf(it.groups[1]!!.range) } ?: said }
                 if (line != null) { if (result.last().command != Command.Lyrics(line)) result += step.copy(command = Command.Lyrics(line)); continue }
@@ -593,11 +596,12 @@ object CommandParser {
     private const val AT = "(?:a|aux?|sur|jusqu (?:a|aux?)|a partir (?:de|du)|depuis)"
 
     /** « Clique sur la parole … » : une phrase de la chanson, et rien d'autre. */
-    private const val LINE = "(?:$ROLL|va|regarde) $UNTIL $THE$LYRICS (?:$SAYS )?(.+)|$FIND (?:dans les paroles )?(?:la |cette |une )?parole (?:$SAYS )?(.+)|$FIND (.+) dans les paroles|$FIND dans les paroles (.+)|$START_AT $AT $THE$LYRICS (?:$SAYS )?(.+)|" +
-        "(?:$START_AT|clique|appuie|touche)(?: $AT)? $THE(?:(?:moment|passage|partie|endroit|bout|couplet|phrase|$LYRICS) )?(?:la )?(?:ou|quand) (?:il|elle|ca|on|ils|elles|[a-z]{3,}) (?:dit|dis|disent|chante|chantent|rappe|rappent)(?: que| qu)? (.+)|" +
+    private val LINE = "(?:$ROLL|va|regarde) $UNTIL $THE$LYRICS (?:$SAYS )?(.+)|$FIND (?:dans les paroles )?(?:la |cette |une )?parole (?:$SAYS )?(.+)|$FIND (.+) dans les paroles|$FIND dans les paroles (.+)|(?:$START_AT|clique|appuie|touche|tape|selectionne|choisis|$ROLL $UNTIL)(?: $AT)? (?:$THE(?:phrase|passage|ligne) )?(.+) dans $THE$LYRICS|$START_AT $AT $THE$LYRICS (?:$SAYS )?(.+)|" +
+        "(?:va|mets|remets|lance|relance|demarre|joue|commence|reprends) $THIS(?:$SONG|musique|lecture) a partir (?:de|du) (?!$THE(?:debut|milieu|fin|refrain|\\d+|${Thing.WORDS}|bibliotheque|$PLAYERS)\\b)(.+)|" +
+        "(?:$START_AT|clique|appuie|touche)(?: $AT)? $THE(?:(?:moment|passage|partie|endroit|bout|couplet|phrase|ligne|$LYRICS) )?(?:la )?(?:ou|quand) (?:il|elle|ca|on|ils|elles|[a-z]{3,}) (?:dit|dis|disent|chante|chantent|rappe|rappent)(?: que| qu)? (.+)|" +
         "(?:clique|appuie|touche|tape|selectionne|choisis|mets|joue) (?:sur |dans )?$THE(?:parole|(?:paroles|lyrics?)(?! (?:de|du|d) )) (?!(?:des que|quand|lorsque) (?:tu|il|on) (?:le |la |les |l )?$SEEN )(?:$SAYS )?(.+)"
     /** « La phrase … » peut aussi être dans une conversation. */
-    private const val PHRASE = "$THE(?:phrase|passage) (?:$SAYS )?(?!suivante?$|precedente?$|d apres$|d avant$)(.+)"
+    private const val PHRASE = "$THE(?:phrase|passage|ligne) (?:$SAYS )?(?!suivante?$|precedente?$|d apres$|d avant$|(?:du |d en )?(?:dessous|dessus|bas|haut|milieu)$|\\d+$)(.+)"
     /** « Dès que tu vois Bottega », avant « clique dessus ». */
     private const val SIGHT = "(?:quand|lorsque|des que|une fois que) (?:tu|il|on) (?:le |la |les |l )?$SEEN $THE(.+)"
 
@@ -611,6 +615,8 @@ object CommandParser {
         // Les paroles du son en cours.
         if (has(s, "(?:$TO_LYRICS|$ROLL $UNTIL )?$THE$LYRICS(?: (?:$NOW|completes?|a l ecran|(?:du|de la|de l|de ce|de cette|de mon|de ma) (?:$SONG|musique)))*|(?:$INTO|(?:mets|lance|joue) )$THIS(?:$SONG|musique)(?: (?:$NOW))* (?:avec|pour (?:voir|avoir|lire)) (?:les |ses )?$LYRICS|(?:rentre|entre|va|clique|appuie) (?:la )?ou (?:il )?y a les paroles"))
             return Command.Lyrics(or = button("paroles"))
+        // « Ferme les paroles » : la page d'avant, et non l'écran d'accueil.
+        if (has(s, "sors (?:du |des |de (?:la |l |ce |cette )?)(?:$SONG|$PLAYER|$LYRICS)|quitte $THIS$SONG|(?:quitte|ferme|referme|enleve|retire|cache|reduis) $THE(?:$PLAYER|(?:(?:page|carte) des )?$LYRICS)")) return Command.Back
         // Le son en cours, en grand.
         rx("$INTO($THIS)?((?:$SONG|$PLAYER)(?: (?:$NOW))*)")?.takeIf { it.groupValues[1].isNotEmpty() || " " in it.groupValues[2] || regex("lecteur|player").matches(it.groupValues[2]) }
             ?.let { return Command.OpenPlayer(or = button(group(it, 2))) }

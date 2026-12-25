@@ -108,7 +108,8 @@ class Element(val id: Int, val kind: String, val label: String, val states: Stri
 }
 
 /** Ce que montre le téléphone à un instant. [roots] : les fenêtres, celle du dessus en premier. */
-class Screen(val packageName: String?, val elements: List<Element>, val roots: List<Node>, val height: Int) {
+/** [floor] : où commencent les touches du téléphone, posées sur le bas de l'application. Null si on ne le sait pas. */
+class Screen(val packageName: String?, val elements: List<Element>, val roots: List<Node>, val height: Int, val floor: Int? = null) {
     /** Ce que lit l'IA. Une ligne cachée derrière une barre n'y est pas : elle la prendrait pour ce qui se trouve en bas de l'écran. */
     override fun toString() = "Application : ${packageName ?: "inconnue"}\n" + elements.filterNot { covered(it.piece) }.joinToString("\n") { if (inPlayer(it)) "$it (barre du son en cours)" else "$it" }
         .ifEmpty { "(aucun élément lisible, essaie view_screenshot)" }
@@ -221,6 +222,7 @@ class Screen(val packageName: String?, val elements: List<Element>, val roots: L
         if (piece !in rolling || piece.box.empty) return false
         val (x, y) = (piece.box.left + piece.box.right) / 2 to (piece.box.top + piece.box.bottom) / 2
         if (y in height * 22 / 100..height * 55 / 100) return false
+        if (floor != null && y >= floor) return true
         if (playerBar?.box?.has(x, y) == true) return true
         val top = page.firstNotNullOfOrNull { under(x, y, it) } ?: return false
         return top !in rolling && top !== scroller && top.box.height * 4 <= height
@@ -318,7 +320,9 @@ class PhoneControlService : AccessibilityService() {
 
     fun screen(): Screen {
         val height = resources.displayMetrics.heightPixels
-        val roots = windows.orEmpty()
+        val all = windows.orEmpty()
+        val floor = all.filter { it.type == AccessibilityWindowInfo.TYPE_SYSTEM }.map { Rect().also(it::getBoundsInScreen) }.filter { it.bottom >= height && it.top * 100 > height * 85 && it.width() > it.height() * 4 }.minOfOrNull { it.top }
+        val roots = all
             .filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION || (it.type == AccessibilityWindowInfo.TYPE_SYSTEM && (it.isActive || it.isFocused)) }
             .sortedByDescending { it.layer }
             .mapNotNull { it.root }
@@ -327,7 +331,7 @@ class PhoneControlService : AccessibilityService() {
         val elements = mutableListOf<Element>()
         roots.forEach { collect(it, false, elements) }
         val active = rootInActiveWindow?.packageName ?: roots.firstOrNull()?.info?.packageName
-        return Screen(active?.toString(), elements, roots, height)
+        return Screen(active?.toString(), elements, roots, height, floor)
     }
 
     private fun collect(piece: Node, insideControl: Boolean, out: MutableList<Element>) {
@@ -487,11 +491,7 @@ class PhoneControlService : AccessibilityService() {
     }
 
     /** Glisse un doigt de haut en bas ou de bas en haut, et s'arrête avant de le lever : la page suit, sans élan. */
-    suspend fun pull(x: Float, from: Float, to: Float): Boolean {
-        val pull = GestureDescription.StrokeDescription(Path().apply { moveTo(x, from); lineTo(x, to) }, 0, 350, true)
-        if (!perform(pull)) return false
-        return perform(pull.continueStroke(Path().apply { moveTo(x, to); lineTo(x, to + 1) }, 0, 150, false))
-    }
+    suspend fun pull(x: Float, from: Float, to: Float): Boolean = replay(listOf(PointF(x, from), PointF(x, to)), 350, still = true)
 
     private suspend fun perform(stroke: GestureDescription.StrokeDescription): Boolean = suspendCancellableCoroutine { continuation ->
         val sent = dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), object : GestureResultCallback() {
@@ -550,6 +550,10 @@ class PhoneControlService : AccessibilityService() {
 
     /** Image de l'écran, sans la bulle ni la lueur de Jarvis. */
     suspend fun screenshot(): Bitmap? = overlay.aside { capture() }
+    /** Une image prise en passant. Android en refuse deux trop rapprochées : il réessaie une fois. */
+    suspend fun picture(): Bitmap? = capture() ?: run { delay(400); capture() }
+    /** La place de la bulle de Jarvis, qui cache ce qui est derrière. */
+    val bubble: Box? get() = overlay.place()
 
     private suspend fun capture(): Bitmap? = suspendCancellableCoroutine { continuation ->
         takeScreenshot(Display.DEFAULT_DISPLAY, mainExecutor, object : TakeScreenshotCallback {

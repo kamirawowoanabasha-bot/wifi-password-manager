@@ -1,0 +1,349 @@
+package com.jarvis.perso
+
+import android.Manifest
+import android.app.Application
+import android.content.Intent
+import android.os.SystemClock
+import androidx.test.core.app.ApplicationProvider
+import com.jarvis.perso.JarvisState.Phase
+import com.jarvis.perso.core.Box
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.android.controller.ServiceController
+import org.robolectric.annotation.Config
+
+/** Le son en cours : l'ouvrir en grand, montrer ses paroles, appuyer sur l'une d'elles. Ce qui est caché derrière la barre du bas ne doit jamais répondre à sa place. */
+@RunWith(RobolectricTestRunner::class)
+@Config(qualifiers = "w360dp-h780dp-xxhdpi")
+class PlayerTest {
+    private val app = ApplicationProvider.getApplicationContext<Application>()
+    private lateinit var phone: FakePhone
+    private lateinit var spotify: FakeSpotify
+    private lateinit var controller: ServiceController<JarvisService>
+    private val realReader = Reader.read
+    private val realGemini = JarvisService.newGemini
+    /** Ce que fait l'IA imitée, et ce qui l'a arrêtée. */
+    private var ai: suspend Robot.(String) -> String = { error("L'IA n'avait rien à faire là.") }
+    private var broken: Throwable? = null
+    /** Combien de fois il a lu une image de l'écran. */
+    private var reads = 0
+
+    @Before fun start() {
+        shadowOf(app).grantPermissions(Manifest.permission.RECORD_AUDIO)
+        JarvisService.micEnabled = false
+        Settings(app).apiKey = null
+        Chat.open(app); Chat.clear()
+        phone = FakePhone(app)
+        spotify = FakeSpotify(phone)
+        // Lue sur une image, une phrase perd parfois un accent ou une lettre.
+        Reader.read = { reads++; phone.written().map { (text, box) -> Reader.Print(text.replace('é', if (reads % 2 == 0) 'e' else 'é').replace("ll", "Il"), Box(box.left, box.top + reads % 3, box.right, box.bottom)) } }
+        JarvisService.newGemini = { object : Ai {
+            override suspend fun ask(request: String, context: String, image: ByteArray?, hands: Hands, audio: ByteArray?): String = try { Robot(hands).apply { seen = context }.ai(request) } catch (e: Throwable) { broken = e; throw e }
+        } }
+        controller = Robolectric.buildService(JarvisService::class.java, Intent()).create().startCommand(0, 1)
+        JarvisState.phase.value = Phase.WAITING
+        MainActivity.front.value = false
+        phone.run(100)
+    }
+
+    @After fun stop() {
+        controller.destroy(); phone.release()
+        Reader.read = realReader; JarvisService.newGemini = realGemini; key(false)
+        Routines(app).apply { all.forEach(::remove) }; Learned(app).clear(); Memory(app).clear(); Chat.clear()
+    }
+
+    private fun say(text: String, ms: Long = 120_000): String {
+        JarvisState.answer.value = ""
+        controller.withIntent(Intent().setAction(JarvisService.ACTION_TEXT).putExtra(JarvisService.EXTRA_TEXT, text)).startCommand(0, 2)
+        phone.run(ms) { JarvisState.phase.value.let { it == Phase.SPEAKING || it == Phase.WAITING } && JarvisState.answer.value.isNotEmpty() || JarvisState.phase.value == Phase.WAITING }
+        broken?.let { throw it }
+        return JarvisState.answer.value.also { phone.run(1_000) }
+    }
+    private val page get() = phone.page.name
+    /** Avec ou sans clé d'IA. */
+    private fun key(on: Boolean) { Settings.known = if (on) "coffre" to "AIza-test" else null; app.getSharedPreferences("jarvis", 0).edit().apply { if (on) putString("key", "coffre") else remove("key") }.commit() }
+
+    // --- Entrer dans le son ---
+
+    @Test fun `quelle que soit la phrase, c'est la barre du bas qui s'ouvre, jamais ce qui est cache derriere`() {
+        for (said in listOf(
+            "rentre dans le son", "clique sur le son en bas", "clique en bas", "clique tout en bas", "clique sur la barre en bas", "clique sur le son", "ouvre le son en grand", "ouvre le lecteur", "clique sur le lecteur",
+            "rentre dans la musique", "clique sur la barre de lecture", "clique sur le son qui passe", "mets le son en plein écran",
+        )) {
+            spotify.onPlaylist()
+            val answer = say(said)
+            assertEquals("$said : « $answer », il a touché ${phone.touched}", "lecteur", page)
+            assertEquals("$said : un seul appui", 1, phone.pressed.size)
+            assertTrue("$said a relancé ${spotify.played}", spotify.played.isEmpty())
+        }
+    }
+
+    @Test fun `cliquer sur le nom du son qui passe l'ouvre, au lieu de le relancer`() {
+        spotify.onPlaylist("Bottega", offset = 4_300)
+        assertTrue("il est sous ses yeux", phone.written().any { it.first == "Bottega" && it.second.top < 1_800 })
+        say("clique sur Bottega")
+        assertEquals("lecteur", page); assertTrue("${spotify.played}", spotify.played.isEmpty())
+        // Un autre son de la liste, lui, se lance.
+        spotify.onPlaylist("Tikita 3", offset = 4_300)
+        say("clique sur Bottega")
+        assertEquals("Akimbo", page); assertEquals(listOf("Bottega"), spotify.played)
+        phone.run(1_500)
+        say("clique sur Bottega")
+        assertEquals("la deuxième fois, il rentre dedans", "lecteur", page); assertEquals(listOf("Bottega"), spotify.played)
+    }
+
+    @Test fun `la barre s'ouvre, quelle que soit la facon dont elle est faite`() {
+        for (bar in FakeSpotify.Bar.entries) for ((id, oneBlock) in listOf("now_playing_bar_layout" to false, null to false, null to true)) {
+            spotify.bar = bar; spotify.barId = id; spotify.oneBlock = oneBlock
+            spotify.onPlaylist()
+            val answer = say("rentre dans le son")
+            assertEquals("$bar, $id, $oneBlock : « $answer », il a touché ${phone.touched}", "lecteur", page)
+            assertTrue("$bar, $id, $oneBlock : il a relancé ${spotify.played}", spotify.played.isEmpty())
+            assertFalse("$bar, $id, $oneBlock : ${phone.touched}", phone.touched.any { "pause" in it || "Ajouter" in it || it == "menu" })
+        }
+    }
+
+    @Test fun `il est deja ouvert, ou il n'y en a pas`() {
+        spotify.onPlayer()
+        assertEquals("", say("rentre dans le son")); assertEquals("lecteur", page); assertTrue("${phone.touched}", phone.touched.isEmpty())
+        spotify.onPlaylist(); spotify.playing = null; phone.draw()
+        assertTrue(say("rentre dans le son").startsWith("Je ne vois pas de son en cours"))
+        assertEquals("Akimbo", page); assertTrue("il ne touche à rien : ${phone.touched}", phone.touched.isEmpty())
+    }
+
+    @Test fun `depuis l'ecran d'accueil, il ouvre d'abord la musique`() {
+        for (said in listOf("rentre dans le son", "clique sur le son", "ouvre le son en grand")) {
+            spotify.onPlaylist(); phone.goHome(); phone.run(300); phone.pressed.clear()
+            val answer = say(said)
+            assertEquals("$said : « $answer »", "lecteur", page); assertTrue("${spotify.played}", spotify.played.isEmpty())
+        }
+    }
+
+    @Test fun `un onglet reste un onglet, meme quand la liste passe derriere`() {
+        spotify.onPlaylist()
+        say("clique sur bibliothèque"); assertEquals("bibliothèque", page)
+        say("clique sur Akimbo"); assertEquals("Akimbo", page)
+        phone.pressed.clear()
+        say("mets en pause le son en cliquant sur pause"); assertTrue("${phone.touched}", phone.touched.none { it in spotify.songs })
+    }
+
+    @Test fun `ce que voit l'IA ne contient pas les lignes cachees`() {
+        spotify.onPlaylist()
+        val screen = phone.control.screen()
+        val hidden = screen.elements.filter { screen.covered(it.piece) }.map { it.label.substringBefore(" · ") }.filter { it in spotify.songs }
+        assertTrue("des lignes passent derrière", hidden.size >= 2)
+        val shown = "$screen"
+        for (label in hidden) assertFalse("$label dans :\n$shown", "« $label" in shown)
+        assertTrue(shown, Regex("Bottega.*barre du son en cours").containsMatchIn(shown))
+        assertTrue("les autres y sont", spotify.songs.count { "« $it" in shown } >= 6)
+    }
+
+    // --- Les paroles ---
+
+    @Test fun `il ouvre les paroles, ou qu'elles soient et quoi qu'elles ecoutent`() {
+        for (door in FakeSpotify.Door.entries - FakeSpotify.Door.NONE) for (deaf in listOf(false, true)) for (from in listOf("la liste", "le son")) {
+            spotify.door = door; spotify.doorDeaf = deaf
+            if (from == "la liste") spotify.onPlaylist() else spotify.onPlayer()
+            val answer = say(if (deaf) "rentre dans paroles" else "mets les paroles")
+            assertEquals("$door, sourd=$deaf, depuis $from : « $answer », il a touché ${phone.touched}", "paroles", page)
+            assertTrue("${spotify.played} ${spotify.sung}", spotify.played.isEmpty() && spotify.sung.isEmpty())
+        }
+    }
+
+    @Test fun `elles n'y sont pas, y sont deja, ou arrivent en retard`() {
+        spotify.door = FakeSpotify.Door.NONE; spotify.onPlayer()
+        assertTrue(say("mets les paroles").startsWith("Je ne vois pas les paroles de ce son"))
+        assertEquals("lecteur", page)
+        spotify.door = FakeSpotify.Door.CARD; spotify.onLyrics()
+        assertEquals("", say("mets les paroles")); assertEquals("paroles", page); assertTrue("${phone.touched}", phone.touched.isEmpty())
+        spotify.late = 5_000; spotify.onPlaylist()
+        assertEquals("", say("mets les paroles")); assertEquals("paroles", page)
+    }
+
+    // --- Une phrase précise ---
+
+    @Test fun `il defile jusqu'a la phrase demandee, et appuie dessus`() {
+        for (lines in FakeSpotify.Lines.entries) for ((asked, line) in listOf(
+            "bébé fais-moi plaisir" to "Bébé, fais-moi plaisir", "si tu passes par là" to "Et si tu passes par là", "le café ferme à minuit" to "Le café ferme à minuit", "et les draps qui sèche dehors" to "Et les draps qui sèchent dehors",
+        )) {
+            spotify.lines = lines
+            spotify.onLyrics(offset = if (asked.startsWith("le")) 3_000 else 0)
+            val answer = say("appuie sur la parole « $asked »")
+            assertEquals("$lines, $asked : « $answer »", listOf(line), spotify.sung); assertEquals("paroles", page)
+        }
+    }
+
+    @Test fun `d'une seule traite, depuis la liste`() {
+        spotify.onPlaylist()
+        say("mets les paroles et appuie sur la phrase « on danse au milieu des chaises »")
+        assertEquals(listOf("On danse au milieu des chaises"), spotify.sung)
+        spotify.onPlaylist()
+        say("clique sur la parole « demain je prendrai la route »")
+        assertEquals(listOf("Demain je prendrai la route"), spotify.sung)
+    }
+
+    @Test fun `une phrase a cheval sur deux lignes, ou qui n'existe pas`() {
+        spotify.onLyrics()
+        say("appuie sur la parole « tu liras cette lettre un jour si le vent veut bien l'apporter »")
+        assertEquals(listOf("Tu liras cette lettre un jour"), spotify.sung)
+        spotify.onLyrics()
+        assertTrue(say("appuie sur la parole « les éléphants roses du zoo »").startsWith("Je ne trouve pas « les éléphants roses du zoo » dans les paroles"))
+        assertTrue("${spotify.sung}", spotify.sung.isEmpty())
+    }
+
+    @Test fun `les paroles qui reviennent toutes seules ne l'empechent pas d'y arriver`() {
+        for (lines in listOf(FakeSpotify.Lines.TOLD, FakeSpotify.Lines.DEAF)) {
+            spotify.lines = lines; spotify.follows = true
+            spotify.onLyrics()
+            val answer = say("appuie sur la parole « laisse une bougie allumée »")
+            assertEquals("$lines : « $answer »", listOf("Laisse une bougie allumée"), spotify.sung)
+        }
+    }
+
+    @Test fun `descends jusqu'a une phrase, sans appuyer`() {
+        spotify.onLyrics()
+        assertEquals("", say("descends jusqu'à voir « la radio joue notre chanson »"))
+        assertTrue("${phone.written().map { it.first }}", phone.written().any { it.first == "La radio joue notre chanson" }); assertTrue("${spotify.sung}", spotify.sung.isEmpty())
+    }
+
+    // --- La routine ---
+
+    @Test fun `bebe, fais-moi plaisir`() {
+        assertTrue(say("quand je dis bébé, fais-moi plaisir, clique sur Spotify, sur bibliothèque, sur ma playlist qui s'appelle Akimbo, ensuite sur le son Bottega, ensuite tu rentres dans le son, mets les paroles et appuie sur la parole « reste encore un peu ce soir »").isNotEmpty())
+        phone.goHome(); phone.run(500); phone.pressed.clear()
+        val answer = say("bébé, fais-moi plaisir")
+        assertEquals("« $answer », il a touché ${phone.touched}", listOf("Reste encore un peu ce soir"), spotify.sung)
+        assertEquals("un seul lancement", listOf("Bottega"), spotify.played)
+    }
+
+    // --- Ce qu'il avait appris, ce qu'on lui montre, et l'IA ---
+
+    @Test fun `ce qu'il avait mal appris avant ne compte plus`() {
+        for ((said, orders) in listOf("rentre dans le son" to "clique sur « Tikita 3 »", "mets les paroles" to "clique sur « Paroles et musique 7 »", "clique en bas" to "touche l'écran à 50 pour 100 et 70 pour 100")) for (place in listOf("com.spotify.music", null)) {
+            Learned(app).clear(); Learned(app).keep(Learned.Way(said, orders, place))
+            spotify.onPlaylist()
+            val answer = say(said)
+            assertEquals("$said, $place : « $answer »", if ("paroles" in said) "paroles" else "lecteur", page); assertTrue("${spotify.played}", spotify.played.isEmpty())
+            // De même au milieu d'une routine.
+            Routines(app).add("ma routine", "monte le son, $said")
+            spotify.onPlaylist()
+            say("ma routine")
+            assertEquals("$said, $place, en routine", if ("paroles" in said) "paroles" else "lecteur", page); assertTrue("${spotify.played}", spotify.played.isEmpty())
+        }
+    }
+
+    private fun touch(label: String, then: String? = null) { phone.touch(label); if (then == null) phone.run(1_500) else { assertTrue("$label → $then, mais on est sur $page", phone.run(20_000) { page == then }); phone.run(1_200) } }
+    private fun up(until: String) { repeat(30) { if (phone.written().any { it.first == until && it.second.bottom < 1_850 }) return; phone.drag(540 to 1_500, 540 to 700); phone.run(900) }; error("$until n'arrive pas : ${phone.written().map { it.first }}") }
+
+    @Test fun `l'IA non plus ne touche pas ce qui est cache`() {
+        key(true)
+        ai = {
+            use("observe_screen")
+            assertTrue(seen, "barre du son en cours" in seen)
+            val screen = phone.control.screen()
+            val hidden = screen.elements.indices.filter { screen.covered(screen.elements[it].piece) && screen.elements[it].label.substringBefore(" · ") in spotify.songs }
+            assertTrue("des lignes passent derrière", hidden.isNotEmpty())
+            for (id in hidden) { use("tap", "id" to id); assertTrue(seen, "caché derrière la barre du bas" in seen) }
+            assertTrue("${phone.touched}", phone.touched.isEmpty())
+            use("observe_screen"); tap("Bottega"); assertTrue(seen, "Titre suivant" in seen)
+            use("scroll", "direction" to "down"); tap("Paroles")
+            "C'est fait."
+        }
+        spotify.onPlaylist()
+        val answer = say("fais apparaître le texte de la chanson en karaoké")
+        assertEquals("« $answer », il a touché ${phone.touched}", "paroles", page); assertTrue("${spotify.played}", spotify.played.isEmpty())
+        // Ce qu'il en retient passe par la barre et les paroles, et non par un nom ou un endroit.
+        assertEquals("rentre dans le son\nmets les paroles", Learned(app).ways.single().orders)
+        ai = { error("Il devait le refaire sans elle.") }
+        spotify.onPlaylist("Alpha 6")
+        say("fais apparaître le texte de la chanson en karaoké")
+        assertEquals("il a touché ${phone.touched}", "paroles", page); assertTrue("${spotify.played}", spotify.played.isEmpty())
+        // Elle peut aussi le demander à Jarvis avec ses mots.
+        ai = { use("phone_command", "command" to "rentre dans le son, puis appuie sur la parole « on danse au milieu des chaises »"); "C'est fait." }
+        spotify.onPlaylist()
+        say("lance le karaoké au passage de la danse")
+        assertEquals(listOf("On danse au milieu des chaises"), spotify.sung)
+    }
+
+    @Test fun `ou qu'on soit dans la liste, meme apres avoir descendu plusieurs fois`() {
+        spotify.onPlaylist(offset = 0)
+        for (times in 0..3) {
+            repeat(times) { say("descends") }
+            say("clique sur le son"); assertEquals("après $times fois", "lecteur", page); assertTrue("${spotify.played}", spotify.played.isEmpty())
+            spotify.onPlaylist(offset = times * 1_300)
+        }
+        say("descends, descends, descends tout en bas et rentre dans le son"); assertEquals("lecteur", page); assertTrue("${spotify.played}", spotify.played.isEmpty())
+        // La musique est ouverte sur une autre page que celle du son.
+        for (other in listOf(spotify::home, spotify::library)) { other(); phone.run(800); phone.pressed.clear(); say("rentre dans le son"); assertEquals("lecteur", page); assertEquals(1, phone.pressed.size) }
+    }
+
+    @Test fun `descendre jusqu'a un son cache derriere la barre le montre vraiment`() {
+        for (offset in listOf(700, 2_900, 3_000, 3_100, 3_200, 3_300, 3_400)) {
+            spotify.onPlaylist("Tikita 3", offset)
+            val answer = say("descends jusqu'à Bottega")
+            assertTrue("depuis $offset : « $answer », on voit ${phone.written()}", phone.written().any { it.first == "Bottega" && it.second.top >= 200 && it.second.bottom <= 1_930 })
+            assertTrue("${phone.touched}", phone.touched.isEmpty())
+            // Et l'appui tombe sur lui, pas sur la barre.
+            say("clique sur Bottega"); assertEquals("depuis $offset", listOf("Bottega"), spotify.played)
+        }
+    }
+
+    @Test fun `dans une autre application de musique`() {
+        for (id in listOf("com.google.android.apps.youtube.music", "deezer.android.app", "com.sec.android.app.music", "fr.exemple.musique")) for (deaf in listOf(false, true)) {
+            val other = FakeSpotify(phone, id).apply { barId = null; door = FakeSpotify.Door.TABS; doorDeaf = deaf; bar = if (deaf) FakeSpotify.Bar.DEAF else FakeSpotify.Bar.TITLE }
+            other.onPlaylist()
+            val answer = say("rentre dans le son")
+            assertEquals("$id : « $answer », il a touché ${phone.touched}", "lecteur", page); assertTrue("${other.played}", other.played.isEmpty())
+            say("clique sur paroles"); assertEquals("$id, sourd=$deaf, il a touché ${phone.touched}", "paroles", page)
+            say("clique sur la parole « demain je prendrai la route »"); assertEquals("$id, sourd=$deaf", listOf("Demain je prendrai la route"), other.sung)
+            assertFalse("${phone.touched}", "les touches du téléphone" in phone.touched)
+        }
+    }
+
+    @Test fun `tout cela va vite`() {
+        fun time(said: String, done: () -> Boolean): Long { val start = SystemClock.uptimeMillis(); controller.withIntent(Intent().setAction(JarvisService.ACTION_TEXT).putExtra(JarvisService.EXTRA_TEXT, said)).startCommand(0, 2); assertTrue(said, phone.run(60_000, done)); return SystemClock.uptimeMillis() - start }
+        spotify.onPlaylist()
+        val open = time("rentre dans le son") { phone.pressed.isNotEmpty() }
+        phone.run(3_000)
+        val lyrics = time("mets les paroles") { page == "paroles" }
+        phone.run(3_000)
+        val line = time("appuie sur la parole « bébé fais-moi plaisir »") { spotify.sung.isNotEmpty() }
+        println("TEMPS barre $open ms, paroles $lyrics ms, phrase $line ms")
+        assertTrue("barre $open ms, paroles $lyrics ms, phrase $line ms", open < 500 && lyrics < 4_000 && line < 1_500)
+    }
+
+    /** Il montre toute la routine au doigt, puis la redemande. */
+    private fun demonstrate(door: FakeSpotify.Door, lines: FakeSpotify.Lines, deaf: Boolean = false) {
+        spotify.door = door; spotify.doorDeaf = deaf; spotify.lines = lines
+        say("regarde-moi faire quand je dis bébé fais-moi plaisir"); phone.run(500)
+        touch("Spotify", "accueil Spotify"); touch("Bibliothèque", "bibliothèque"); up("Akimbo"); touch("Akimbo", "Akimbo"); up("Bottega"); touch("Bottega")
+        phone.touch(400, 1_990); assertTrue("la barre s'ouvre", phone.run(5_000) { page == "lecteur" }); phone.run(1_200)
+        when (door) {
+            FakeSpotify.Door.CARD -> { up("Paroles"); touch("Paroles", "paroles") }
+            FakeSpotify.Door.KEY -> touch("Paroles", "paroles")
+            else -> { phone.touch(500, 1_300); assertTrue(phone.run(5_000) { page == "paroles" }); phone.run(1_200) }
+        }
+        up("Le café ferme à minuit"); touch("Le café ferme à minuit")
+        assertEquals("son doigt a bien fait son effet", listOf("Le café ferme à minuit"), spotify.sung)
+        controller.withIntent(Intent().setAction(JarvisService.ACTION_SHOWN)).startCommand(0, 2); phone.run(20_000) { JarvisState.answer.value.startsWith("C'est retenu") }; phone.run(500)
+        assertEquals(
+            listOf("ouvre « Spotify »", "clique sur « Bibliothèque »", "clique sur « Akimbo »", "clique sur « Bottega »", "rentre dans le son", "mets les paroles", "appuie sur la parole « Le café ferme à minuit »"),
+            Routines(app).find("bébé fais-moi plaisir")?.orders?.lines(),
+        )
+        phone.goHome(); phone.run(500); spotify.playing = null; spotify.played.clear(); spotify.sung.clear()
+        val answer = say("bébé fais-moi plaisir")
+        assertEquals("« $answer », il a touché ${phone.touched}", listOf("Le café ferme à minuit"), spotify.sung); assertEquals(listOf("Bottega"), spotify.played)
+    }
+    @Test fun `il montre le chemin, avec une carte de paroles`() = demonstrate(FakeSpotify.Door.CARD, FakeSpotify.Lines.TOLD)
+    @Test fun `il montre le chemin, quand la carte n'ecoute que les vrais doigts`() = demonstrate(FakeSpotify.Door.CARD, FakeSpotify.Lines.DEAF, deaf = true)
+    @Test fun `il montre le chemin, avec un bouton`() = demonstrate(FakeSpotify.Door.KEY, FakeSpotify.Lines.TOLD)
+    @Test fun `il montre le chemin, avec un apercu`() = demonstrate(FakeSpotify.Door.PREVIEW, FakeSpotify.Lines.DEAF)
+}

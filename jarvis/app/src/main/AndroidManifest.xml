@@ -91,8 +91,11 @@
             </intent-filter>
         </receiver>
 
-        <!-- MediaPipe, qui lit les gestes, envoie à Google des statistiques d'utilisation. Sans cet élément, elles sont effacées au lieu de partir. -->
+        <!-- MediaPipe, qui lit les gestes, et ML Kit, qui lit l'écran, envoient à Google des statistiques d'utilisation. Sans cet élément, elles sont effacées au lieu de partir. -->
         <service android:name="com.google.android.datatransport.runtime.backends.TransportBackendDiscovery" tools:node="remove" />
+
+        <!-- ML Kit ne démarre que si Jarvis doit lire une image de l'écran, et non à chaque ouverture de l'application. -->
+        <provider android:name="com.google.mlkit.common.internal.MlKitInitProvider" android:authorities="${applicationId}.mlkitinitprovider" tools:node="remove" />
 
         <uses-native-library android:name="libOpenCL.so" android:required="false" tools:targetApi="31" />
     </application>

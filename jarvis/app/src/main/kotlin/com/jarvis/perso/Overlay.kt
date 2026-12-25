@@ -29,6 +29,7 @@ import android.view.WindowManager
 import android.view.animation.LinearInterpolator
 import android.widget.LinearLayout
 import android.widget.TextView
+import com.jarvis.perso.core.Box
 import kotlinx.coroutines.delay
 import kotlin.math.PI
 import kotlin.math.hypot
@@ -218,6 +219,9 @@ class Overlay(private val service: AccessibilityService) {
         shown.forEach { it.visibility = View.INVISIBLE }
         try { delay(80); return block() } finally { shown.forEach { it.visibility = View.VISIBLE } }
     }
+
+    /** Où est la bulle, si elle est affichée. */
+    fun place(): Box? = bubble?.let { view -> IntArray(2).also(view::getLocationOnScreen).let { (x, y) -> Box(x, y, x + view.width, y + view.height) } }
 
     fun release() { pane(null); hide(); glow(false) }
 

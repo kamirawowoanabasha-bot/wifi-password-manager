@@ -197,6 +197,12 @@ class PhoneActions(
     /** Nulle part où un son pourrait s'afficher : l'écran d'accueil, ou Jarvis lui-même. */
     private fun nowhere(): Boolean = finder.front().let { it == null || isHome(it) || it == context.packageName }
 
+    /** Voir [Player.opened]. */
+    fun opened(before: Screen, after: Screen): String? = player.opened(before, after)
+
+    /** Le son en cours et ses paroles : il sait y aller tout seul, mieux qu'avec un geste retenu avant de l'avoir appris. */
+    fun masters(command: Command?): Boolean = (command is Command.OpenPlayer || command is Command.Lyrics) && (nowhere() || musical())
+
     /** « Rentre dans le son » : celui que montre la barre du bas. */
     private suspend fun song(command: Command.OpenPlayer, patient: Boolean, careful: Boolean): String {
         if (musical()) { player.open(command.song, patient); return "" }

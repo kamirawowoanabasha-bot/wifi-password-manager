@@ -17,6 +17,7 @@ import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction
 import android.view.accessibility.AccessibilityWindowInfo
 import com.jarvis.perso.core.Direction
+import org.json.JSONObject
 import org.robolectric.Robolectric
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.shadows.ShadowAccessibilityService
@@ -28,8 +29,11 @@ import kotlin.math.abs
 
 /** Un téléphone imité, à taille d'A16 : ses applications mettent du temps à s'ouvrir, et leurs listes ne montrent que les lignes à l'écran. */
 class FakePhone(private val app: Application) {
-    /** [on] : l'état de l'interrupteur, si la ligne en a un. [hold] : ce que fait un appui long. */
-    class Line(val title: String, vararg val details: String, val height: Int = 180, val clickable: Boolean = true, val id: String? = "row_root", val menu: Boolean = false, val on: (() -> Boolean)? = null, val hold: (() -> Unit)? = null, val open: () -> Unit = {})
+    /** [on] : l'état de l'interrupteur, si la ligne en a un. [hold] : ce que fait un appui long. [deaf] : elle ne dit pas qu'on peut la toucher, et n'écoute que les vrais doigts. */
+    class Line(
+        val title: String, vararg val details: String, val height: Int = 180, val clickable: Boolean = true, val id: String? = "row_root", val menu: Boolean = false, val on: (() -> Boolean)? = null, val hold: (() -> Unit)? = null,
+        val deaf: Boolean = false, val open: () -> Unit = {},
+    )
     /** [deaf] : comme dans certaines applications, il n'écoute que les vrais doigts. */
     class Key(
         val label: String, val box: Rect, val id: String? = null, val kind: String = "android.widget.Button", val clickable: Boolean = true, val inside: List<Key> = emptyList(), val shown: () -> Boolean = { true },
@@ -37,10 +41,10 @@ class FakePhone(private val app: Application) {
     )
     /** Un champ où l'on écrit. [enter] : la touche Entrée du clavier, qui le ferme sauf si [stays]. */
     class Field(val hint: String, val box: Rect, val id: String? = null, val password: Boolean = false, val stays: Boolean = false, val enter: (String) -> Unit = {}) { var text = ""; var focused = false }
-    /** [swiped] : ce que fait un doigt qui glisse, en plus de faire défiler la liste. */
+    /** [swiped] : ce que fait un doigt qui glisse, en plus de faire défiler la liste. [drawn] : la liste est dessinée sans que l'application en dise rien à Android. */
     class Page(
         val pkg: String, val name: String, val lines: List<Line> = emptyList(), val keys: List<Key> = emptyList(), val top: Int = 200, val bottom: Int = 1950, var offset: Int = 0, val fields: List<Field> = emptyList(),
-        val swiped: (Direction) -> Unit = {},
+        val drawn: Boolean = false, val swiped: (Direction) -> Unit = {},
     ) {
         val most get() = maxOf(0, lines.sumOf { it.height } - (bottom - top))
     }
@@ -82,6 +86,9 @@ class FakePhone(private val app: Application) {
     var slowness = 60L
     /** L'application est bloquée : elle ne répondra pas à temps au prochain appui. */
     var stuck = false
+    /** La hauteur des touches du téléphone, tout en bas. Elles sont posées sur l'application, et prennent les appuis à sa place. */
+    var bottomKeys = 0
+        set(value) { field = value; draw() }
     /** Les gestes de Jarvis arrêtés par sa propre vitre. */
     var stopped = 0
         private set
@@ -200,8 +207,16 @@ class FakePhone(private val app: Application) {
         return page.lines.map { line -> line to Rect(0, maxOf(y, page.top), 1080, minOf(y + line.height, page.bottom)).also { y += line.height } }.filter { it.second.height() > 0 }
     }
 
+    /** Ce qui est écrit à l'écran, tel qu'un œil le voit : les touches par-dessus la liste. */
+    fun written(): List<Pair<String, Rect>> {
+        fun texts(keys: List<Key>): List<Pair<String, Rect>> = keys.filter { it.shown() }.flatMap { key -> listOf(key.label to key.box).filter { it.first.isNotEmpty() } + texts(key.inside) }
+        val front = texts(page.keys)
+        return rows().map { (line, box) -> line.title to box }.filter { (_, box) -> front.none { Rect.intersects(it.second, box) } } + front
+    }
+
     /** Ce que fait l'application quand un doigt la touche vraiment. */
     private fun press(x: Int, y: Int, long: Boolean) {
+        if (y >= 2340 - bottomKeys) { pressed += "les touches du téléphone" to clock; return }
         fun find(keys: List<Key>): Key? = keys.asReversed().filter { it.shown() && it.box.contains(x, y) }.firstNotNullOfOrNull { key -> find(key.inside) ?: key.takeIf { it.clickable } }
         fun use(key: Key) { if (long && key.hold != null) { pressed += "${key.label} (long)" to clock; key.hold.invoke() } else { pressed += key.label to clock; key.press() } }
         popup?.let { small -> find(small.keys)?.let(::use) ?: run { popup = null }; return }
@@ -269,7 +284,7 @@ class FakePhone(private val app: Application) {
     @Suppress("DEPRECATION") // Android 16 a un état de plus pour les cases « en partie » cochées.
     private fun line(line: Line, box: Rect): AccessibilityNodeInfo {
         val row = node("android.view.ViewGroup", box, id = line.id, press = null)
-        if (line.clickable) {
+        if (line.clickable && !line.deaf) {
             row.isClickable = true
             shadowOf(row).setOnPerformActionListener { action, _ -> if (action == AccessibilityNodeInfo.ACTION_CLICK) { pressed += line.title to clock; line.open() }; true }
         }
@@ -307,7 +322,7 @@ class FakePhone(private val app: Application) {
     fun draw() {
         val now = page
         val root = node("android.widget.FrameLayout", Rect(0, 0, 1080, 2340))
-        if (now.lines.isNotEmpty()) {
+        if (now.lines.isNotEmpty() && !now.drawn) {
             val list = node("androidx.recyclerview.widget.RecyclerView", Rect(0, now.top, 1080, now.bottom))
             list.isScrollable = now.most > 0
             if (now.offset < now.most) list.addAction(AccessibilityAction.ACTION_SCROLL_FORWARD)
@@ -328,6 +343,7 @@ class FakePhone(private val app: Application) {
         now.keys.filter { it.shown() }.forEach { root.add(key(it)) }
         val small = popup?.let { over -> node("android.widget.FrameLayout", Rect(over.keys.first().box).apply { over.keys.forEach { union(it.box) } }).apply { over.keys.filter { it.shown() }.forEach { add(key(it)) } } }
         val windows = listOfNotNull(
+            if (bottomKeys > 0) window(AccessibilityWindowInfo.TYPE_SYSTEM, 5, null, Rect(0, 2340 - bottomKeys, 1080, 2340)) else null,
             if (keyboard) window(AccessibilityWindowInfo.TYPE_INPUT_METHOD, 3, null, Rect(0, 1500, 1080, 2250)) else null,
             small?.let { window(AccessibilityWindowInfo.TYPE_APPLICATION, 2, it, Rect().also(it::getBoundsInScreen)) },
             window(AccessibilityWindowInfo.TYPE_APPLICATION, 1, root, Rect(0, 0, 1080, 2340)),
@@ -349,4 +365,15 @@ class FakePhone(private val app: Application) {
     }
 
     companion object { const val HOME = "com.sec.android.app.launcher" }
+}
+
+/** Une IA imitée : elle lit l'écran, puis touche ou écrit, comme la vraie. */
+internal class Robot(private val hands: Hands) {
+    var seen = ""
+    suspend fun use(tool: String, vararg input: Pair<String, Any>) { seen = hands.run(tool, JSONObject(mapOf(*input))).text }
+    suspend fun open(name: String) = use("open_app", "name" to name)
+    suspend fun tap(label: String) = use("tap", "id" to id(label))
+    suspend fun back() = use("system_action", "action" to "back")
+    suspend fun type(text: String) = use("type_text", "text" to text)
+    private fun id(label: String) = Regex("\\[(\\d+)] \\S+ « ([^»]*) »").findAll(seen).firstOrNull { label in it.groupValues[2] }?.groupValues?.get(1)?.toInt() ?: error("« $label » n'est pas là :\n$seen")
 }

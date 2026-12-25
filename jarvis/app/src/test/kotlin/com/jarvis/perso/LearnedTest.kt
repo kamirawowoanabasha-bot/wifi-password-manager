@@ -46,17 +46,6 @@ class LearnedTest {
     private val contexts = mutableListOf<String>()
     private var broke = false
 
-    /** Elle lit l'écran, puis touche ou écrit, comme la vraie. */
-    private class Robot(private val hands: Hands) {
-        var seen = ""
-        suspend fun use(tool: String, vararg input: Pair<String, Any>) { seen = hands.run(tool, JSONObject(mapOf(*input))).text }
-        suspend fun open(name: String) = use("open_app", "name" to name)
-        suspend fun tap(label: String) = use("tap", "id" to id(label))
-        suspend fun back() = use("system_action", "action" to "back")
-        suspend fun type(text: String) = use("type_text", "text" to text)
-        private fun id(label: String) = Regex("\\[(\\d+)] \\S+ « ([^»]*) »").findAll(seen).firstOrNull { label in it.groupValues[2] }?.groupValues?.get(1)?.toInt() ?: error("« $label » n'est pas là :\n$seen")
-    }
-
     // --- Une messagerie et des réglages imités ---
 
     private val people = listOf("Karim Benali", "Inès Dupont", "Maman", "Yanis", "Sofiane", "Léa Martin", "Le groupe du foot", "Hugo", "Nora", "Amine", "Chloé", "Théo", "Lina", "Rayan")

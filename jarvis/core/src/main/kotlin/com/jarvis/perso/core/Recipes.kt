@@ -92,7 +92,9 @@ object Recipes {
         for (act in acts) {
             val touch = TOUCH.containsMatchIn(act.order)
             val opens = act.order.startsWith("ouvre")
-            if (touch || opens) while (kept.lastOrNull()?.order in SCROLLS) kept.removeLast()
+            // Les paroles et leurs phrases se retrouvent sans l'aide de ces glissements, même quand la page du son défile d'un bloc.
+            val sung = act.order == LYRICS || act.order.startsWith(LINE)
+            if (touch || opens) while (kept.lastOrNull()?.order.let { it in SCROLLS || sung && it in SLIDES }) kept.removeLast()
             val last = kept.lastOrNull()
             when {
                 act.order == BACK && last != null && last.moved && opensPage(last.order) -> kept.removeLast()
@@ -140,6 +142,7 @@ object Recipes {
     const val LYRICS = "mets les paroles"
     const val LINE = "appuie sur la parole"
     private val SCROLLS = setOf(DOWN, UP)
+    private val SLIDES = setOf("vidéo suivante", "vidéo précédente", "glisse vers le haut", "glisse vers le bas")
 
     /** Écrit [order] « [label] », en un texte que l'on saura relire. */
     fun quote(order: String, label: String) = "$order « ${label.replace(regex("«[\\s\\h]*|[\\s\\h]*»"), "\"").replace('\n', ' ').trim()} »"

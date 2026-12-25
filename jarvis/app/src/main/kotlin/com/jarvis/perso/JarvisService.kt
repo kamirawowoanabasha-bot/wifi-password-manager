@@ -642,7 +642,7 @@ class JarvisService : LifecycleService() {
      * lève une [NotPossible] si ça ne marche plus, et [done] dit jusqu'où il est allé. [front] : l'application ouverte. [after] : d'autres ordres viennent d'être faits.
      */
     private suspend fun byHeart(text: String, done: MutableList<String>, plan: List<Step> = CommandParser.plan(text), front: String? = origin, after: Boolean = false): String? {
-        if (text.isBlank() || learned.ways.isEmpty() || !unlocked()) return null
+        if (text.isBlank() || learned.ways.isEmpty() || !unlocked() || actions.masters(plan.singleOrNull()?.command)) return null
         // Un ordre clair se fait tel quel, sauf « ouvre la story de Karim », qui n'est pas une application.
         fun unclear() = plan.any { step -> step.command == null || step.command is Command.OpenApp && !actions.hasApp((step.command as Command.OpenApp).name) }
         val orders = learned.way(text, front)?.orders ?: (if (unclear()) learned.adapted(text, front) else null) ?: return null

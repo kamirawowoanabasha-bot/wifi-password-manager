@@ -42,6 +42,8 @@ dependencies {
         // Sert à recevoir des modèles par le Play Store : inutile ici, et cela se lançait à chaque ouverture de l'application.
         exclude("com.google.android.play", "ai-delivery")
     }
+    // Lit ce qui est écrit sur une image de l'écran, dans le téléphone et sans internet.
+    implementation("com.google.mlkit:text-recognition:16.0.1")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
     implementation("com.squareup.okhttp3:okhttp:5.5.1")
     implementation("androidx.core:core-ktx:1.19.1")

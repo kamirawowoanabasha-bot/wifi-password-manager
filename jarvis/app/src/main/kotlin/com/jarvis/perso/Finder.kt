@@ -317,9 +317,18 @@ class Finder(
         val found = find(Wanted(label), label, patient)
         var hit = found.hit ?: found.close?.takeIf { it.score >= PROBABLE }?.let { back(it) }
             ?: throw NotPossible(if (found.scrolled) "Je ne vois pas « $label », même en faisant défiler." else "Je ne vois pas « $label » à l'écran.", aiMayHelp = true)
-        // Derrière la barre du bas, on ne le voit pas encore.
-        repeat(2) { if (hit.screen.covered(hit.element.piece)) hit = advance(hit.screen, down = true)?.let { same(hit, it) } ?: return "" }
+        // Derrière la barre du bas, on ne le voit pas encore. Une page entière le ferait repartir par le haut.
+        repeat(3) { if (hit.screen.covered(hit.element.piece)) hit = lift(hit.screen)?.let { same(hit, it) } ?: return "" }
         return ""
+    }
+
+    /** Remonte la liste d'un tiers d'écran, du doigt. Null si elle n'a pas bougé. */
+    private suspend fun lift(screen: Screen): Screen? {
+        val box = screen.scroller?.box ?: return null
+        val (from, to) = screen.height * 0.65f to screen.height * 0.35f
+        if (from >= box.bottom || to <= box.top || !service().pull((box.left + box.right) / 2f, from, to)) return null
+        delay(GLIDE_MS)
+        return service().screen().takeIf { it.signature != screen.signature }
     }
 
     /** Fait défiler jusqu'au bout. Faux si rien n'a bougé. */
