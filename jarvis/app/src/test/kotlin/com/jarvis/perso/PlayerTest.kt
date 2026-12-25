@@ -294,6 +294,18 @@ class PlayerTest {
         assertEquals("un seul lancement", listOf("Bottega"), spotify.played)
     }
 
+    @Test fun `la phrase qui lance la routine est aussi une parole du son`() {
+        for (end in listOf("rentre dans le son, mets les paroles et appuie sur la parole bébé fais-moi plaisir", "puis appuie sur la parole bébé fais-moi plaisir", "ensuite tu rentres dans le son, puis dans les paroles, et tu cliques sur la phrase bébé fais-moi plaisir")) {
+            phone.goHome(); phone.run(500)
+            say("lorsque je dis bébé fais-moi plaisir, clique sur Spotify, sur bibliothèque, sur ma playlist qui s'appelle Akimbo, sur le son Bottega, $end")
+            assertEquals("$end : ${Routines(app).all.map { it.orders }}", 1, Routines(app).all.size)
+            phone.goHome(); phone.run(500); phone.pressed.clear(); spotify.sung.clear(); spotify.played.clear()
+            val answer = say("bébé fais-moi plaisir")
+            assertEquals("$end : « $answer », il a touché ${phone.touched}", listOf("Bébé, fais-moi plaisir"), spotify.sung); assertEquals(listOf("Bottega"), spotify.played)
+            Routines(app).apply { all.forEach(::remove) }; spotify.playing = null
+        }
+    }
+
     // --- Ce qu'il avait appris, ce qu'on lui montre, et l'IA ---
 
     @Test fun `ce qu'il avait mal appris avant ne compte plus`() {
