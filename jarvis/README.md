@@ -36,6 +36,8 @@ Ce sont des voix de synthèse avec un bruit de fond, sans clé d'IA ni « Écout
 
 Les phrases propres à la 2.2 (« clique sur le troisième son », « va dans la bibliothèque », « regarde-moi faire », « recommence »… : 20 phrases, 16 voix, 320 essais) donnent le même genre de résultat : nom entendu 90 %, ordre compris 82 %, détails exacts 68 %. Les ratés viennent surtout du nom (« Charlie », « J'arrive ») et de mots rares (« Akimbo », « vingtième » écrit « XXe »).
 
+Celles de la 2.4 (« rentre dans le son », « mets les paroles », « appuie sur la parole… », « clique sur la barre en bas », « ouvre le son en grand »… : 8 phrases courtes, 16 voix) sont comprises de 11 à 16 fois sur 16 par des voix qui n'avaient pas servi à écrire les corrections, puis au moins 15 fois sur 16 une fois leurs fautes ajoutées. La longue phrase qui dicte toute une routine passe moins bien, 1 fois sur 2 : ces voix lisent « Akimbo », « Bottega » et « Spotify » de travers. Une fois la routine enregistrée, « bébé, fais-moi plaisir » la lance 26 fois sur 32, et Jarvis demande confirmation 4 autres fois.
+
 ### Mesures des routines
 
 | Téléphone simulé : une appli s'ouvre en 2 s, une page en 0,6 s | Version 2.2 | Version 2.3 |
