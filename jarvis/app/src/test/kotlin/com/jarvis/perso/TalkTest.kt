@@ -214,11 +214,21 @@ class TalkTest {
         Routines(app).add("En bien bien", "volume à fond, puis pause")
         assertEquals("refaire la routine ne le fait pas oublier", 1, Routines(app).all.single().heard.size)
         // Ce qui n'a rien à voir, ou qui est déjà un ordre, n'est pas retenu.
-        for (other in listOf("Jarvis, quelle heure est-il", "Jarvis", "Jarvis, raconte-moi une histoire", "On mange quoi ce soir")) launches("Jarvis, en bien bien.", first = other)
+        for (other in listOf("Jarvis, quelle heure est-il", "Jarvis", "Jarvis, raconte-moi une histoire", "On mange quoi ce soir", "Jarvis, en bas", "Jamais bien")) launches("Jarvis, en bien bien.", first = other)
         assertEquals(setOf("en gain bien"), Routines(app).all.single().heard); assertEquals(1, Routines(app).all.single().calls.size)
         // Ce n'était pas ça.
         assertTrue(launches("Jarvi, en gain bien")); answer("Jarvis, c'est pas ça")
         assertTrue(Routines(app).all.single().heard.isEmpty()); assertFalse(launches("Jarvi, en gain bien"))
+    }
+
+    @Test fun `une routine refaite remplace celle qui s'entend pareil`() {
+        fun kept() = Routines(app).all.single().let { it.name to it.orders }
+        hear("jarvis quand je dis en bien bien volume à fond"); assertEquals("en bien bien" to "volume à fond", kept())
+        hear("jarvis quand je dis en bien coupe le son"); assertEquals("en bien bien" to "coupe le son", kept())
+        assertEquals("D'accord. Quand tu diras « en bien bien », je ferai : coupe le son.", JarvisState.answer.value)
+        send(JarvisService.ACTION_TEXT, "quand je dis en bien, volume à fond"); settle(1_000)
+        assertEquals("en bien" to "volume à fond", kept())
+        assertTrue(launches("Jarvis, en bien bien"))
     }
 
     @Test fun `dans le doute, il demande une seule fois`() {

@@ -142,10 +142,14 @@ private fun NewsCard(nav: Nav) {
     val natural by Pack.VOICE.status.collectAsStateWithLifecycle()
     if (seen >= NEWS) return
     Panel {
-        Strong("Nouveau dans Jarvis 2.2")
-        Hint("Montre-lui une fois, il le refait tout seul. Dis « Jarvis, regarde-moi faire », fais les gestes dans ton appli, puis touche Terminer. Après, il les refait sans IA, donc sans crédit.")
-        SideButton("Voir comment faire") { nav.open(Place.ROUTINES) }
-        Hint("Il appuie aussi dès qu'il voit le bouton au lieu d'attendre, comprend « le troisième son », et fait défiler tout seul pour trouver.")
+        Strong("Nouveau dans Jarvis 2.3")
+        Hint("Tes routines vont plus vite : il commence dès que tu as fini de parler, n'attend plus pour rien, et retient où se trouve chaque bouton.")
+        Hint("Il sait se servir de la barre de recherche de ton écran d'accueil : « va sur la barre de recherche, écris Spotify, ouvre-le ».")
+        Hint("S'il n'est pas sûr du nom d'une routine, il te demande une fois, puis s'en souvient.")
+        if (seen < 22) {
+            Hint("Montre-lui une fois, il le refait tout seul. Dis « Jarvis, regarde-moi faire », fais les gestes dans ton appli, puis touche Terminer. Après, il les refait sans IA, donc sans crédit.")
+            SideButton("Voir comment faire") { nav.open(Place.ROUTINES) }
+        }
         if (seen < 21) {
             Hint("Il comprend aussi bien mieux ce que tu dis. Et s'il ne réagit pas toujours à son nom, apprends-lui ta voix : cinq petites phrases à lire.")
             SideButton("Lui apprendre ma voix") { nav.open(Place.EAR) }
@@ -156,4 +160,4 @@ private fun NewsCard(nav: Nav) {
     }
 }
 
-const val NEWS = 22
+const val NEWS = 23

@@ -137,7 +137,7 @@ class JarvisService : LifecycleService() {
     private var missed: Missed? = null
 
     /** « Regarde-moi faire » : [phrase] refera ce qu'il montre. [request] : c'était une demande restée sans résultat. */
-    private class Showing(val phrase: String, val request: Boolean, val watcher: Watcher) { var text = "👁 Vas-y, je regarde" }
+    private class Showing(val phrase: String, val request: Boolean, val spoken: Boolean, val watcher: Watcher) { var text = "👁 Vas-y, je regarde" }
     private var showing: Showing? = null
 
     /** Ce que l'IA a répondu en dernier, pour « retiens ta réponse », et ce qu'elle a fait pour ça. */
@@ -726,7 +726,7 @@ class JarvisService : LifecycleService() {
         control.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
         val watcher = Watcher(control, actions, lifecycleScope, { steps, text -> showing?.let { it.text = if (steps == 0) "👁 $text" else "👁 $steps · $text"; drawBubble() } }, ::endShow)
         // Une routine qui ne marche plus est remplacée. Une demande, elle, pourra resservir pour un autre nom.
-        showing = Showing(phrase, request != null && routines.find(request) == null, watcher)
+        showing = Showing(phrase, request != null && routines.find(request) == null, spoken = !written, watcher)
         JarvisState.watching.value = phrase
         watcher.start()
         drawBubble()
@@ -768,9 +768,10 @@ class JarvisService : LifecycleService() {
         // Lire une dernière fois l'écran a pu y trouver un mot de passe.
         if (showing !== lesson) return
         dropShow()
+        var phrase = lesson.phrase
         if (orders != null) {
-            if (lesson.request) learned.keep(Learned.Way(lesson.phrase, orders)) else routines.add(lesson.phrase, orders, shown = true)
-            Chat.add(Chat.Who.STEP, "Montré pour « ${lesson.phrase} » : ${orders.replace("\n", ", puis ")}")
+            if (lesson.request) learned.keep(Learned.Way(phrase, orders)) else phrase = routines.add(phrase, orders, shown = true, spoken = lesson.spoken).name
+            Chat.add(Chat.Who.STEP, "Montré pour « $phrase » : ${orders.replace("\n", ", puis ")}")
         }
         val steps = orders?.lines()?.size ?: 0
         val blind = lesson.watcher.nameless
@@ -779,7 +780,7 @@ class JarvisService : LifecycleService() {
                 why == Watcher.End.SECRET -> "Je ne regarde pas les mots de passe ni les numéros de carte. J'arrête là, et je n'ai rien gardé. Recommence en t'arrêtant juste avant."
                 why == Watcher.End.BANK -> "Je ne regarde pas dans les applications de banque ou de mots de passe. J'arrête là, et je n'ai rien gardé."
                 orders == null -> "Je n'ai vu aucun geste, alors je n'ai rien retenu. Pour réessayer, dis « regarde-moi faire »."
-                else -> "C'est retenu, en $steps étape${if (steps > 1) "s" else ""}. Dis « ${lesson.phrase} » et je le referai." +
+                else -> "C'est retenu, en $steps étape${if (steps > 1) "s" else ""}. Dis « $phrase » et je le referai." +
                     if (blind == 0) "" else " Attention, ${if (blind == 1) "un bouton n'a pas de nom : j'ai retenu sa place" else "$blind boutons n'ont pas de nom : j'ai retenu leur place"}."
             },
         )
@@ -828,8 +829,8 @@ class JarvisService : LifecycleService() {
     private fun learn(routine: Command.Routine): String {
         val unknown = CommandParser.plan(routine.orders).filter { it.command == null }
         if (unknown.isNotEmpty() && !settings.hasApiKey) return "Je ne sais pas faire « ${unknown.first().text} ». Redis-moi ta routine avec des ordres que je connais."
-        routines.add(routine.name, routine.orders)
-        return "D'accord. Quand tu diras « ${routine.name} », je ferai : ${routine.orders}."
+        val name = routines.add(routine.name, routine.orders, spoken = !written).name
+        return "D'accord. Quand tu diras « $name », je ferai : ${routine.orders}."
     }
 
     private fun remind(what: String) = ui {

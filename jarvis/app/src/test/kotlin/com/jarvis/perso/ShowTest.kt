@@ -124,6 +124,7 @@ class ShowTest {
     private fun replay(phrase: String): String { phone.goHome(); phone.pressed.clear(); played.clear(); phone.run(500); return say(phrase).also { phone.run(1_500) } }
 
     @Test fun `il montre sa routine une fois, et Jarvis la refait`() {
+        Routines(app).add("bébé bébé, fais-moi plaisirs", "pause")
         assertEquals("D'accord. Quelle phrase diras-tu pour que je le refasse ?", say("regarde-moi faire"))
         assertTrue(say("bébé, fais-moi plaisir").startsWith("D'accord, pour « bébé, fais-moi plaisir »"))
         phone.run(500)
@@ -139,6 +140,8 @@ class ShowTest {
         assertEquals("C'est retenu, en 5 étapes. Dis « bébé, fais-moi plaisir » et je le referai.", wait())
         assertNull(phone.control.pane)
         assertEquals(listOf("volume à 80", "ouvre « Spotify »", "clique sur « Bibliothèque »", "clique sur « Akimbo »", "clique sur « Bottega »"), orders("bébé fais-moi plaisir"))
+
+        assertEquals("elle remplace celle qui s'entendait pareil", listOf("bébé, fais-moi plaisir"), Routines(app).all.map { it.name })
 
         volume(3)
         replay("bébé fais-moi plaisir")

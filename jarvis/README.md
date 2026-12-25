@@ -8,15 +8,18 @@ Assistant personnel pour Android 13 et plus (pensé pour Android 16) : il se com
 - **Réécoute** : le moteur avance par tranches de 1,3 s, et un mot à cheval sur deux tranches est mal lu. Une phrase adressée à Jarvis mais pas claire est donc relue avec un autre découpage, et la version la plus claire est gardée (`Hearing.kt`).
 - **Son nom et tes mots** : la petite oreille écrit « Jarvis » de cent façons (« Gervice », « Jardie », « J'invite »…). Les plus éloignées ne comptent que suivies d'un ordre clair (`WakeWord.kt`), et les fautes fréquentes des ordres sont rattrapées (`Slips.kt`). Jarvis apprend aussi la voix de son utilisateur : cinq phrases à lire dans les réglages, ou tout seul quand il a fallu répéter (`NameLearner.kt`).
 - **Écoute précise** (facultative, gratuite) : les phrases adressées à Jarvis sont relues par [Parakeet v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3) de NVIDIA (CC BY 4.0), hors ligne. À télécharger une fois depuis l'application : 490 Mo (`FineEar.kt`).
-- **Volume du micro** : une voix faible ou lointaine est amplifiée (`Sound.kt` dans `core/`). La fin d'une phrase est repérée plus vite quand l'ordre est complet, plus tard si elle s'arrête sur « et » ou « dans ».
+- **Volume du micro** : une voix faible ou lointaine est amplifiée (`Sound.kt` dans `core/`).
+- **Fin de phrase** (`Phrases.kt`, `Dialogue.kt`) : dès que la voix s'arrête, la fin de la phrase est lue sans attendre. Le nom d'une routine part après 0,4 s de silence, un ordre complet après 0,55 s, le reste après 0,85 s, et une phrase qui s'arrête sur « et » ou « dans » attend 1,5 s. Si la voix reprend, la phrase est réécoutée depuis son début : elle n'est pas coupée. Un téléphone trop lent pour ça ne lit rien en avance.
 - **Interruption** : pendant qu'il parle, Jarvis passe sur le micro des appels, qui retire l'écho du haut-parleur, et ne guette plus que « Jarvis » et « stop » (`Echo`, `Ears.kt`).
 - **Voix naturelle** (facultative, gratuite) : [Supertonic 3](https://github.com/supertone-inc/supertonic), dix voix françaises, hors ligne. À télécharger une fois : 130 Mo (`NaturalVoice.kt`). Sans elle, ou si le téléphone est trop lent, Jarvis se sert de la synthèse vocale d'Android.
 - **Commandes courantes** : comprises sans IA ni Internet, même plusieurs à la suite (« ouvre Discord, scrolle et ouvre mes mails ») (`core/`).
-- **Mémoire, routines, rappels** : « retiens que… », « quand je dis bonne nuit, coupe le son et éteins la lampe », « rappelle-moi dans dix minutes de… » (`Notes.kt`, `Reminders.kt`). Jarvis refuse de noter les codes et les mots de passe.
+- **Mémoire, routines, rappels** : « retiens que… », « quand je dis bonne nuit, coupe le son et éteins la lampe », « rappelle-moi dans dix minutes de… » (`Notes.kt`, `Reminders.kt`). Jarvis refuse de noter les codes et les mots de passe. Dans une routine, l'IA ne fait que l'étape qu'il n'a pas comprise.
+- **Nom des routines** (`Phrasebook.kt`) : « en bien bien » n'est pas une phrase courante, et la petite oreille écrit plutôt « sent bien ». Jarvis compare donc ce qui s'entend, pas ce qui s'écrit. Dans le doute, il demande une fois « Tu veux que je lance… ? » et retient comment l'oreille écrit ce nom. « C'est pas ça » le lui fait oublier. Deux noms qui s'entendent pareil sont la même routine.
 - **Noms d'applications** : si un nom n'est pas reconnu, Jarvis propose le plus proche et retient la réponse. On peut aussi lui apprendre un mot : « quand je dis la zique, ouvre Spotify ».
 - **Gestes** : hors ligne. Par défaut, la caméra avant guette ✌️ tant que l'écran est allumé ; ce geste active tous les autres. Réglable dans l'application. Voir « Lecture des gestes ».
 - **Contrôle** : service d'accessibilité d'Android. Android décoche cet accès quand une appli est fermée de force : Jarvis n'apparaît donc pas dans les applis récentes et demande à être exclu de l'économie de batterie (`KeepAlive.kt`).
-- **Agir dans une appli** (`Finder.kt`) : Jarvis appuie dès qu'il voit le bouton, sans attendre pour rien. S'il ne le voit pas encore, il laisse la page charger (deux lectures identiques de suite), puis fait défiler pour le chercher. Il compte aussi : « le troisième son », « le dernier message », « le deuxième son de Jul ». « Va dans la bibliothèque » vaut « clique sur bibliothèque ». Quand il refait un chemin déjà réussi et se perd (l'appli s'est rouverte plus loin), il la rouvre à sa première page et refait les mêmes appuis, une seule fois.
+- **Agir dans une appli** (`Finder.kt`) : Jarvis appuie dès qu'il voit le bouton, sans attendre pour rien. S'il ne le voit pas encore, il laisse la page charger (deux lectures identiques de suite), puis fait défiler pour le chercher. Il compte aussi : « le troisième son », « le dernier message », « le deuxième son de Jul ». « Va dans la bibliothèque » vaut « clique sur bibliothèque ». Quand il refait un chemin déjà réussi et se perd (l'appli s'est rouverte plus loin), il la rouvre à sa première page et refait les mêmes appuis, une seule fois. Un bouton qui ne change pas la page (un interrupteur, un cœur) n'est suivi d'aucune attente, et Jarvis retient où il a trouvé chaque bouton pour y retourner tout droit (`Paths.kt`).
+- **Barre de recherche du téléphone** (`SearchBars.kt`) : « va sur la barre de recherche, écris Spotify, ouvre-le ». Il la cherche en bas de l'écran d'accueil, sur la page d'à côté, puis avec toutes les applications, et retient où elle était. « Écris… » depuis l'écran d'accueil va dans cette barre ; dans une application, Jarvis attend la zone de texte, ou touche d'abord ce qui l'ouvre (« Ajouter un commentaire »).
 - **Ce qu'il retient** (`Learned` dans `Notes.kt`) : quand l'IA réussit une demande dans une appli, ou quand l'utilisateur la lui montre, les gestes sont gardés. La fois d'après, ils sont refaits sans IA, donc sans crédit, même pour un autre nom (« la discussion de Rayan » au lieu de Karim). Les réponses de l'IA qui ne changent pas sont gardées aussi.
 - **Regarde-moi faire** (`Watcher.kt`, `Overlay.kt`) : l'utilisateur montre les gestes une fois, Jarvis les note comme des ordres simples (« clique sur « Bibliothèque » », « le 3e « Suivre » », « appuie longtemps sur « Nora » », « écris « Djadja » », « appuie sur entrée », « volume à 80 », « vidéo suivante »…), puis les refait seul. Beaucoup d'applis (Compose, Flutter, React Native) n'envoient pas les appuis à l'accessibilité : une vitre transparente posée devant l'appli, entre les barres du haut et du bas et au-dessus du clavier, voit le doigt, puis Jarvis refait l'appui par le nom du bouton ou, à défaut, avec un vrai geste. Les détours sont retirés (une autre appli, un retour en arrière, une page qu'on a quittée), une question qui ne revient pas à chaque fois (« Tout accepter ») devient « si besoin, … », un bouton sans nom est retenu par sa place. La leçon se termine par la bulle « Terminer » ou « c'est bon », se refait avec « recommence », s'oublie avec « annule », et s'arrête seule après une minute de calme. Elle s'arrête net devant un mot de passe, un numéro de carte ou une appli de banque, et n'en garde rien.
 
@@ -31,6 +34,20 @@ Assistant personnel pour Android 13 et plus (pensé pour Android 16) : il se com
 Ce sont des voix de synthèse avec un bruit de fond, sans clé d'IA ni « Écoute précise ». Quelques fautes vues dans ces essais ont ensuite été ajoutées aux corrections : la colonne 2.2 rejoue les mêmes enregistrements, elle ne mesure donc que la lecture des mots, pas l'oreille. Un prénom très proche comme « Harvey » le réveille. Rien de cela n'a été mesuré sur un vrai téléphone.
 
 Les phrases propres à la 2.2 (« clique sur le troisième son », « va dans la bibliothèque », « regarde-moi faire », « recommence »… : 20 phrases, 16 voix, 320 essais) donnent le même genre de résultat : nom entendu 90 %, ordre compris 82 %, détails exacts 68 %. Les ratés viennent surtout du nom (« Charlie », « J'arrive ») et de mots rares (« Akimbo », « vingtième » écrit « XXe »).
+
+### Mesures des routines
+
+| Téléphone simulé : une appli s'ouvre en 2 s, une page en 0,6 s | Version 2.2 | Version 2.3 |
+|---|---|---|
+| Spotify, bibliothèque, album, son | 4,7 s | 4,5 s |
+| La même, avec un son loin dans la liste | 8,0 s | 6,6 s, puis 5,9 s les fois suivantes |
+| TikTok, trois vidéos plus loin, Snapchat (gestes montrés) | 16,4 s | 7,3 s |
+| Quatre interrupteurs de la même page | 6,4 s | 3,8 s |
+| Chercher dans Vinted et ouvrir le premier résultat | 6,1 s | 5,3 s |
+| Discord : ouvrir un salon, écrire, envoyer | échec | 4,5 s |
+| Barre de recherche de l'accueil, Spotify, un album | échec | 2,6 s |
+
+Le temps que l'application met à s'ouvrir et à charger est compris : 3,4 s sur 4,5 pour Spotify. Le départ, lui, est mesuré avec 160 phrases de routines dites par 16 voix de synthèse, sur un ordinateur : 1,2 s après la fin de la voix en 2.2, 0,6 s en 2.3. Sans IA ni « Écoute précise », « en bien bien » est reconnu 13 fois sur 16, au lieu d'une. Rien de cela n'a été mesuré sur un vrai téléphone.
 
 ## Lecture des gestes
 
@@ -88,7 +105,8 @@ L'APK est signé avec la clé de débogage de la machine : pour passer à une ve
 | `NaturalVoice.kt`, `Packs.kt` | Voix naturelle, moteurs à télécharger |
 | `Live.kt`, `LiveTalk.kt`, `Persona.kt` | Conversation en direct, caractère |
 | `Eyes.kt`, `Posture.kt` | Caméra, orientation du téléphone |
-| `PhoneControlService.kt`, `PhoneActions.kt`, `Finder.kt` | Actions sur le téléphone, recherche et appui sur les boutons |
+| `PhoneControlService.kt`, `PhoneActions.kt`, `Finder.kt`, `Wanted.kt`, `Paths.kt` | Actions sur le téléphone, recherche et appui sur les boutons |
+| `SearchBars.kt`, `Music.kt` | Barres de recherche, sons et albums |
 | `Watcher.kt` | « Regarde-moi faire » : suit les doigts et note les ordres |
 | `FineEar.kt` | Écoute précise |
 | `Notes.kt`, `Reminders.kt`, `Chat.kt` | Mémoire et routines, rappels, discussion |

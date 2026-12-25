@@ -190,10 +190,20 @@ class Routines(context: Context) {
 
     private fun change(routine: Routine) = save(all.map { if (it.name == routine.name) routine else it })
 
-    /** Refaire une routine ne fait pas oublier comment la petite oreille écrit son nom. */
-    fun add(name: String, orders: String, shown: Boolean = false) {
-        val old = all.firstOrNull { normalize(it.name) == normalize(name) }
-        save(all.filterNot { it === old } + Routine(name.trim(), orders.trim(), shown, old?.heard.orEmpty(), old?.calls.orEmpty()))
+    /** Celles que cette phrase lancerait déjà : le même nom d'abord, puis ceux qui s'entendent pareil. */
+    fun same(name: String): List<Routine> = all.filter { normalize(it.name) == normalize(name) } + all.filter { normalize(it.name) != normalize(name) && Phrasebook.same(it.name, name) }
+
+    /**
+     * Remplace celles que cette phrase lançait, sans oublier comment la petite oreille l'écrit.
+     * [spoken] : ce nom a été dit. L'ancien est alors sans doute le mieux écrit des deux. Renvoie la routine telle qu'elle est gardée.
+     */
+    fun add(name: String, orders: String, shown: Boolean = false, spoken: Boolean = false): Routine {
+        val olds = same(name)
+        val kept = olds.firstOrNull()?.name?.takeIf { spoken } ?: name.trim()
+        val heard = olds.flatMap { it.heard + normalize(it.name) }.toSet() + normalize(name) - normalize(kept)
+        val routine = Routine(kept, orders.trim(), shown, heard.toList().takeLast(MAX).toSet(), olds.flatMap { it.calls }.takeLast(MAX).toSet())
+        save(all - olds.toSet() + routine)
+        return routine
     }
 
     fun remove(routine: Routine) = save(all.filterNot { it.name == routine.name })
@@ -209,7 +219,7 @@ class Routines(context: Context) {
     /** Il a bien dit cette routine, et la petite oreille avait écrit [draft] : la prochaine fois, elle partira aussitôt. */
     fun heard(routine: Routine, draft: Draft) {
         val text = normalize(draft.text)
-        if (text.length < 4 || Phrasebook.find(text) != null || CommandParser.isOrder(text)) return
+        if (text.length < 2 || Phrasebook.find(text) != null || CommandParser.isOrder(text) || !CommandParser.canTrigger(text)) return
         // Une phrase entière sans « Jarvis » doit être assez longue pour ne jamais être dite par hasard.
         if (draft.call && text.count { it == ' ' } < 2 && !WakeWord.maybe(text)) return
         if (!Phrasebook.plausible(if (draft.call) "jarvis ${routine.name}" else routine.name, text)) return

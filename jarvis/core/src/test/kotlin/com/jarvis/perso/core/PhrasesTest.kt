@@ -18,7 +18,8 @@ class PhrasesTest {
     private var clock = 0L
     /** Ce que le téléphone met pour lire une tranche, en millisecondes. */
     private var cost = 100L
-    private var opened = 0
+    /** À quel moment du silence le moteur s'est mis à écouter, ou à réécouter. */
+    private val opened = mutableListOf<Int>()
     /** À quel moment du silence la fin de chaque phrase a été lue. */
     private val closed = mutableListOf<Int>()
 
@@ -28,7 +29,7 @@ class PhrasesTest {
         private val written = mutableListOf<String>()
         private var open = false
         override val text get() = written.joinToString(" ")
-        override fun open() { drop(); open = true; opened++ }
+        override fun open() { drop(); open = true; opened += silence }
         override fun hear(samples: FloatArray): Int { check(open); waiting += samples; if (waiting.size < 40) return 0; read(); return 1 }
         override fun close(): String { check(open); read(); closed += silence; return text.also { drop() } }
         override fun drop() { waiting.clear(); written.clear(); open = false }
@@ -67,7 +68,7 @@ class PhrasesTest {
         quiet(1_000); talk("jarvis ouvre discord"); quiet(2_000)
         assertEquals("jarvis ouvre discord", said.single().text)
         soon(Pause.NORMAL_MS, said.single())
-        assertEquals(listOf(320), closed); assertEquals(1, opened)
+        assertEquals(listOf(320), closed); assertEquals(1, opened.size)
     }
 
     @Test fun `le nom d'une routine part encore plus vite, si c'est vraiment silencieux`() {
@@ -85,8 +86,9 @@ class PhrasesTest {
         assertEquals("jarvis ouvre discord et monte le son", said.single().text)
         assertEquals("tout le son est gardé, avec la demi-seconde d'avant", 15 + 30 + 18 + 40 + 27, said.single().frames)
         // Un mot qui en annonce d'autres : il attend plus longtemps.
-        said.clear(); talk("jarvis monte le son et"); quiet(1_300); talk("ouvre discord"); quiet(2_000)
+        said.clear(); opened.clear(); talk("jarvis monte le son et"); quiet(1_300); talk("ouvre discord"); quiet(2_000)
         assertEquals("jarvis monte le son et ouvre discord", said.single().text)
+        assertEquals("la suite va venir : il se remet à écouter pendant le silence, pas quand la voix reprend", listOf(0, 320), opened)
         // Deux hésitations dans la même phrase.
         said.clear(); talk("jarvis"); quiet(500); talk("ouvre"); quiet(500); talk("la bibliothèque de spotify"); quiet(2_000)
         assertEquals("jarvis ouvre la bibliothèque de spotify", said.single().text)
@@ -96,7 +98,7 @@ class PhrasesTest {
         quiet(1_000); talk("on mange quoi ce soir maman"); quiet(2_000)
         assertEquals("on mange quoi ce soir maman", said.single().text)
         soon(Pause.NORMAL_MS, said.single())
-        assertEquals("sa fin n'est lue qu'une fois la phrase finie", said.map { it.after }, closed); assertEquals(1, opened)
+        assertEquals("sa fin n'est lue qu'une fois la phrase finie", said.map { it.after }, closed); assertEquals(1, opened.size)
     }
 
     @Test fun `un telephone trop lent n'en fait pas plus`() {
@@ -108,6 +110,11 @@ class PhrasesTest {
         cost = 50; said.clear(); closed.clear()
         repeat(4) { talk("jarvis monte le son"); quiet(2_000) }
         assertEquals(320, closed.last())
+        // Assez rapide pour lire la fin d'une phrase, mais pas pour en relire une longue si la voix reprend.
+        cost = 250; repeat(4) { talk("jarvis monte le son"); quiet(2_000) }
+        assertEquals(320, closed.last()); said.clear(); closed.clear()
+        talk("jarvis monte le son puis ouvre discord et ensuite baisse un peu la luminosité puis coupe le son"); quiet(2_000)
+        assertEquals(said.map { it.after }, closed)
     }
 
     @Test fun `on peut tout oublier, et une phrase sans fin est coupee`() {

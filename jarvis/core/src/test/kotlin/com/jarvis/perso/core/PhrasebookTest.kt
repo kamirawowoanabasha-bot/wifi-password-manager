@@ -41,6 +41,8 @@ class PhrasebookTest {
         assertNull(Phrasebook.near("quelle heure est-il"))
         assertFalse(Phrasebook.find("monte le son")?.name == "ouvre Spotifaille")
         assertNull(Phrasebook.find("ouvre Spotify et baisse le son"))
+        Phrasebook.entries = listOf(Phrasebook.Entry("allumez les lampes"))
+        assertNull(Phrasebook.find("allume la lampe")); assertEquals("allumez les lampes", Phrasebook.find("allumer les lampes")?.name)
     }
 
     @Test fun `dans le doute, il propose la plus proche`() {
@@ -52,6 +54,13 @@ class PhrasebookTest {
         assertNull("deux noms se ressemblent : il ne choisit pas seul", Phrasebook.find("mode vidéo"))
         Phrasebook.entries = listOf(Phrasebook.Entry("mode vidéo dix"), Phrasebook.Entry("mode vidéo six"))
         assertNull(Phrasebook.near("mode vidéo"))
+    }
+
+    @Test fun `deux noms qui s'entendent pareil, mais les chiffres comptent`() {
+        assertTrue(Phrasebook.same("en bien", "en bien bien")); assertTrue(Phrasebook.same("Bonnes nuits", "bonne nuit"))
+        assertFalse(Phrasebook.same("série 1", "série 11")); assertFalse(Phrasebook.same("mode vidéo", "mode discret")); assertFalse("trop court pour en être sûr", Phrasebook.same("go", "go go"))
+        Phrasebook.entries = listOf(Phrasebook.Entry("ma longue série 1"))
+        assertNull(Phrasebook.find("ma longue série 2")); assertNull(Phrasebook.near("ma longue série 2")); assertEquals("ma longue série 1", Phrasebook.find("mes longues séries 1")?.name)
     }
 
     @Test fun `ce que l'oreille a deja ecrit suffit`() {
@@ -69,6 +78,8 @@ class PhrasebookTest {
         Phrasebook.entries += Phrasebook.Entry("bonne nuit les enfants")
         assertEquals("une autre commence pareil", Pause.NORMAL_MS, Pause.after("Jarvis, bonne nuit"))
         assertEquals(Pause.NOW_MS, Pause.after("Jarvis, bonne nuit les enfants"))
+        // Son nom s'arrête sur un mot qui, d'habitude, en annonce d'autres.
+        assertEquals(Pause.LONG_MS, Pause.after("Jarvis, je suis là")); Phrasebook.entries += Phrasebook.Entry("je suis là"); assertEquals(Pause.NOW_MS, Pause.after("Jarvis, je suis là"))
     }
 
     @Test fun `une phrase claire n'est pas reecoutee`() {
@@ -81,8 +92,8 @@ class PhrasebookTest {
 
     @Test fun `son nom mal ecrit avant une routine est retenu aussi`() {
         val learner = NameLearner()
-        learner.ignored("Charlie, bonne nuit", 0)
-        assertNull("il a dit autre chose", learner.understood("mode discret", 5_000))
+        learner.ignored("Charlie, au boulot", 0)
+        assertNull("il a dit autre chose", learner.understood("en bien bien", 5_000))
         learner.ignored("Charlie, bonne nuit", 0)
         assertEquals("Charlie", learner.understood("bonne nuit", 5_000))
     }

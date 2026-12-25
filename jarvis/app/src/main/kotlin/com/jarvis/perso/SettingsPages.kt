@@ -49,6 +49,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.jarvis.perso.core.CommandParser
 import com.jarvis.perso.core.EyesMode
 import com.jarvis.perso.core.NameLearner
+import com.jarvis.perso.core.normalize
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.cancel
@@ -387,6 +388,7 @@ fun RoutinesPage(nav: Nav) = Page("Routines et mots à lui", nav.back) {
     Panel {
         Strong("Nouvelle routine")
         OutlinedTextField(name, { name = it.take(60) }, Modifier.fillMaxWidth(), label = { Text("Quand je dis…") }, singleLine = true)
+        remember(name, all) { routines.same(name) }.forEach { old -> Hint("Remplacera « ${old.name} »" + if (normalize(old.name) == normalize(name)) "." else ", qui s'entend pareil.") }
         OutlinedTextField(orders, { orders = it.take(400) }, Modifier.fillMaxWidth(), label = { Text("Jarvis fait…") }, minLines = 2)
         val steps = remember(orders) { if (orders.isBlank()) emptyList() else CommandParser.plan(orders) }
         steps.forEach { Text("${if (it.command != null) "✓" else "?"}  ${it.text}", color = if (it.command != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant) }
