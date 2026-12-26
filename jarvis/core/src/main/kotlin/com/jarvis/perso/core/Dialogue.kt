@@ -63,8 +63,9 @@ object Pause {
             words.last() in HANGING && !(words.last() == "son" && words.getOrNull(words.size - 2) in setOf("le", "du")) -> LONG_MS
             Phrasebook.find(request) != null -> if (Phrasebook.unfinished(request)) NORMAL_MS else NOW_MS
             CommandParser.yesNo(request) != null && words.size <= 3 -> SHORT_MS
-            CommandParser.plan(request).all { it.command != null && complete(it.command) } -> SHORT_MS
-            else -> NORMAL_MS
+            else -> CommandParser.plan(request).let { steps ->
+                if (steps.size == 1 && CommandParser.begins(steps[0])) LONG_MS else if (steps.all { it.command != null && complete(it.command) }) SHORT_MS else NORMAL_MS
+            }
         }
     }
 

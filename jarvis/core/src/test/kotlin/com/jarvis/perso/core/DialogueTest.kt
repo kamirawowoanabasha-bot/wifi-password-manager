@@ -82,6 +82,15 @@ class DialogueTest {
         listOf("Jarvis ouvre Discord et", "Jarvis mets un réveil à", "Jarvis envoie un message à Karim pour dire que", "Jarvis euh", "Jarvis cherche la", "Jarvis éteins la lampe et", "Jarvis appelle son").forEach { assertEquals(it, Pause.LONG_MS, Pause.after(it)) }
     }
 
+    @Test fun `apres une heure il attend la suite de la phrase`() {
+        listOf(
+            "Jarvis à 6h30", "Jarvis à 6 heures 30", "Jarvis à six heures trente", "Jarvis demain matin", "Jarvis demain matin à sept heures", "Jarvis dans dix minutes", "Jarvis quand il sera midi",
+            "Jarvis à 6h30 va sur PlayStore", "Jarvis à six heures trente va sur le Play Store", "Jarvis à 6h30 va sur le Play Store et",
+        ).forEach { assertEquals(it, Pause.LONG_MS, Pause.after(it)) }
+        listOf("Jarvis va sur le Play Store", "Jarvis à 6h30 télécharge Solo Leveling", "Jarvis à 6h30 va sur PlayStore télécharge Solo Leveling Arise").forEach { assertEquals(it, Pause.NORMAL_MS, Pause.after(it)) }
+        listOf("Jarvis à 6h30 coupe le son", "Jarvis mets un réveil à 6h30", "Jarvis réveille-moi demain à 7 heures").forEach { assertEquals(it, Pause.SHORT_MS, Pause.after(it)) }
+    }
+
     @Test fun `le texte est prepare pour la voix`() {
         val cases = mapOf(
             "Il est 19h45." to "Il est 19 heures 45.", "Il est 7 h." to "Il est 7 heures.", "Rappel à 1 h 05" to "Rappel à 1 heure 05",

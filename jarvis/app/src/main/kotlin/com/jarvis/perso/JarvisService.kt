@@ -589,6 +589,12 @@ class JarvisService : LifecycleService() {
         val only = plan.singleOrNull()
         val command = only?.command
         if (command is Command.Show || command != null && command.aboutLast) { execute(command)?.let { say(it) }; return }
+        // « À 6 h 30… », puis plus rien : sans cette question, la suite de sa phrase se ferait tout de suite.
+        if (routine == null && only != null && CommandParser.onlyTime(only)) {
+            val rest = ask("${only.text.replaceFirstChar(Char::uppercase)}, qu'est-ce que je devrai faire ?")
+            if (rest == null || CommandParser.yesNo(rest) == false && CommandParser.plan(rest).any { it.command == null || it.command == Command.Stop }) return say("D'accord, je ne note rien.")
+            return process(if (CommandParser.plan(rest).any { it.command is Command.Later }) rest else "${only.text}, $rest", null)
+        }
         actions.paths.start()
         actions.known = routine != null
         lastAsked = text

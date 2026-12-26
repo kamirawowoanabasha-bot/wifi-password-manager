@@ -321,6 +321,39 @@ class StoreTest {
         reminders.add(old.what, at, old.orders)
     }
 
+    /** Il ne dit que l'heure, et Jarvis demande la suite. */
+    private fun sayTime(time: String): String {
+        send(Intent().setAction(JarvisService.ACTION_TEXT).putExtra(JarvisService.EXTRA_TEXT, time))
+        run(5_000) { JarvisState.phase.value == Phase.LISTENING }
+        return JarvisState.answer.value
+    }
+
+    @Test fun apres_l_heure_seule_il_demande_la_suite() {
+        assertEquals("À 6h30, qu'est-ce que je devrai faire ?", sayTime("à 6h30"))
+        val answer = say("va sur PlayStore télécharge solo leveling arise")
+        assertEquals("C'est noté : ce matin à 6 h 30, je télécharge Solo Leveling:Arise.", answer)
+        assertEquals("va sur PlayStore télécharge solo leveling arise", errand().orders)
+        check(answer)
+    }
+
+    @Test fun il_peut_redire_toute_la_phrase() {
+        sayTime("à 6h30")
+        assertEquals("C'est noté : ce matin à 7 h, je télécharge Solo Leveling:Arise.", say("à 7 heures télécharge solo leveling arise"))
+        check("")
+    }
+
+    @Test fun sans_suite_il_ne_note_rien() {
+        for (rest in listOf("non", "laisse tomber", "stop")) {
+            sayTime("à 6h30")
+            assertEquals(rest, "D'accord, je ne note rien.", say(rest))
+        }
+        sayTime("à 6h30")
+        run(70_000) { JarvisState.phase.value == Phase.WAITING }
+        assertEquals("D'accord, je ne note rien.", JarvisState.answer.value)
+        assertTrue(reminders.all.none { it.orders != null })
+        check("")
+    }
+
     @Test fun note_l_heure_et_verifie_tout_de_suite_l_application() {
         val answer = say(order)
         assertEquals("C'est noté : ce matin à 6 h 30, je télécharge Solo Leveling:Arise.", answer)

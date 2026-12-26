@@ -584,6 +584,16 @@ object CommandParser {
         return listOf(Step(clean, Command.Later(found.at, "${said(lead, last)}, $orders")))
     }
 
+    /** « À 6 h 30 », et plus rien : il manque ce qu'il faudra faire. */
+    fun onlyTime(step: Step): Boolean = step.command == null && Schedule.moment(bare(step.text)) != null
+
+    /** « À 6 h 30… », « demain matin… », « à 6 h 30, va sur le Play Store… » : il reprend son souffle, le plus important reste à dire. */
+    internal fun begins(step: Step): Boolean = when (val command = step.command) {
+        null -> Schedule.alone(bare(step.text))
+        is Command.Later -> isStore(plan(command.orders).last().command)
+        else -> false
+    }
+
     /** Après cet ordre-là, une heure dit quand le faire. Un bouton, une recherche ou un message peuvent en contenir une. */
     private fun timely(command: Command): Boolean = when (command) {
         is Command.OpenApp, is Command.Install, is Command.Volume, is Command.Torch, is Command.MediaControl, is Command.PlayOn, is Command.OpenSettings, is Command.Call, is Command.Gestures, Command.CameraOff,

@@ -15,6 +15,7 @@ internal object Schedule {
     /** « Demain matin à 6 h 30 », « à 6 heures et demie du matin », « quand il sera midi ». */
     internal const val HOUR = "(?:$DAY )?$AT $CLOCK(?: pile| precises?)?(?: (?:du |ce |de l |cet |le )?$PART)?(?: $DAY)?"
     private val WHEN = Regex("^(?:$DELAY|$HOUR)$")
+    private val ONLY_DAY = Regex("^$DAY$")
 
     /** Ce qui n'a pas une seule heure : il ne saurait le faire qu'une fois. */
     private val REPEATED = Regex("\\b(?:tous les|toutes les|chaque|le (?:lundi|mardi|mercredi|jeudi|vendredi|samedi|dimanche))\\b")
@@ -44,6 +45,9 @@ internal object Schedule {
         }
         return null
     }
+
+    /** « À 6 h 30… », « demain matin… » : un moment, et rien d'autre. */
+    fun alone(norm: String): Boolean = ONLY_DAY.matches(norm) || moment(norm) != null
 
     fun repeats(norm: String): Boolean = REPEATED.containsMatchIn(norm)
     fun links(word: String): Boolean = word in LINKS
