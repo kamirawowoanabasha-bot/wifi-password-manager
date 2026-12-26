@@ -186,7 +186,7 @@ class WakeActivity : ComponentActivity() {
         val waited = PhoneControlService.now() - touchedAt
         when {
             due == null -> { if (!watching || next == null) finish() else if (!dim && waited > READ_MS) light(true) }
-            !locked -> start(due)
+            !locked -> start()
             // Sans code, un simple glissement déverrouille : Android le fait pour nous.
             !asked -> { asked = true; resting.value = false; if (!keyguard.isDeviceLocked) keyguard.requestDismissKeyguard(this, null) }
             // Personne n'est venu : le téléphone peut se rendormir. Dès qu'il sera déverrouillé, ce sera fait.
@@ -194,17 +194,17 @@ class WakeActivity : ComponentActivity() {
         }
     }
 
-    private suspend fun start(errand: Reminder) {
+    private suspend fun start() {
         resting.value = false
         light(false)
-        if (tries++ >= 3) {
-            reminders.ring(errand.id)
-            Errands.notify(this, errand, "Je n'ai pas pu démarrer. Ouvre Jarvis, puis redis-le-moi.")
-            return finish()
+        val again = tries++ >= 3
+        for (errand in reminders.due()) {
+            if (again) {
+                reminders.ring(errand.id)
+                Errands.notify(this, errand, "Je n'ai pas pu démarrer. Ouvre Jarvis, puis redis-le-moi.")
+            } else runCatching { JarvisService.errand(this, errand.id) }.onFailure { Log.w("Jarvis", "Démarrage refusé", it) } // Android n'ouvre le micro que si une page de Jarvis est à l'écran : c'est le cas ici.
         }
-        // Android n'ouvre le micro que si une page de Jarvis est à l'écran : c'est le cas ici.
-        runCatching { JarvisService.errand(this, errand.id) }.onFailure { Log.w("Jarvis", "Démarrage refusé", it) }
-        for (i in 0 until 40) { delay(150); if (reminders.all.none { it.id == errand.id }) return finish() }
+        for (i in 0 until 40) { if (reminders.due().isEmpty()) return finish(); delay(150) }
     }
 
     private fun unlock() = keyguard.requestDismissKeyguard(this, null)

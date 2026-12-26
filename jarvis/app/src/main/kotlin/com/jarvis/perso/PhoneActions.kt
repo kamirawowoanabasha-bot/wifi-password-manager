@@ -57,8 +57,8 @@ import android.provider.Settings as AndroidSettings
 
 /** Action impossible, avec l'explication à dire. [aiMayHelp] : l'IA peut tenter autrement. */
 open class NotPossible(message: String, val aiMayHelp: Boolean = false) : Exception(message)
-/** Pas maintenant, mais ça marchera peut-être plus tard. */
-class NotYet(message: String) : NotPossible(message)
+/** Pas maintenant, mais ça marchera peut-être plus tard. [soon] : peut-être même dans une minute. */
+class NotYet(message: String, val soon: Boolean = false) : NotPossible(message)
 
 class PhoneActions(
     private val context: Context,

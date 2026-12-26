@@ -32,6 +32,8 @@ class Store(
 
     /** Il fait ce qui était prévu, et il n'y a peut-être personne pour lui répondre. */
     var alone = false
+    /** Personne n'attend devant l'écran : mieux vaut un peu tard que pas du tout. */
+    private val patience get() = if (alone) 4 else 1
 
     // --- Quelle application ? ---
 
@@ -57,9 +59,17 @@ class Store(
     /** Télécharge [name], et renvoie ce qu'il faut dire. */
     suspend fun install(name: String): String {
         val app = resolve(name)
-        installed(app, name)?.let { return "$it est déjà sur ton téléphone." }
-        connected(app?.title ?: name)
-        return page(app, name) { title, wanted -> press(title, wanted, wait(title, wanted)) }.also { finder.elsewhere() }
+        var tries = 0
+        while (true) {
+            installed(app, name)?.let { return "$it est déjà sur ton téléphone." }
+            connected(app?.title ?: name)
+            try { return page(app, name) { title, wanted -> press(title, wanted, wait(title, wanted)) }.also { finder.elsewhere() } } catch (e: NotYet) {
+                // À l'heure dite, personne n'est là pour le redemander : la box se rallume peut-être, ou le Play Store se met à jour.
+                if (!alone || !e.soon || ++tries >= TRIES) throw e
+                tell("${e.message} Je réessaie dans une minute", true)
+                delay(RETRY_MS)
+            }
+        }
     }
 
     /**
@@ -81,12 +91,14 @@ class Store(
         }.also { finder.elsewhere() }
     }
 
-    /** Au réveil du téléphone, le Wi-Fi met parfois quelques secondes à revenir. */
+    /** Au réveil du téléphone, le Wi-Fi met parfois quelques secondes à revenir. Et si la box s'éteint la nuit, elle ne se rallume peut-être qu'à cette heure-là. */
     private suspend fun connected(title: String) {
         val network = context.getSystemService(ConnectivityManager::class.java)
         val start = now()
+        var said = false
         while (network.getNetworkCapabilities(network.activeNetwork)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) != true) {
             if (now() - start > if (alone) NETWORK_MS else 3_000) throw NotYet("Je n'ai pas Internet : je ne peux pas télécharger $title pour l'instant.")
+            if (!said && now() - start > 3_000) { said = true; tell("J'attends Internet pour télécharger $title", true) }
             delay(500)
         }
     }
@@ -117,7 +129,7 @@ class Store(
         open("market://search?q=${Uri.encode(name)}&c=apps")
         val wanted = Wanted(name, exact = true)
         var near = emptyList<Pair<Element, Double>>()
-        val screen = finder.watch("les résultats du Play Store", SEARCH_MS, reactMs = REACT_MS, emptyMs = 12_000, trust = false) { screen, calm ->
+        val screen = finder.watch("les résultats du Play Store", SEARCH_MS * patience, reactMs = REACT_MS, emptyMs = EMPTY_MS * patience, trust = false) { screen, calm ->
             if (screen.packageName != PLAY) return@watch null
             // Tout en haut, la barre de recherche montre ce qu'il vient d'écrire.
             near = screen.elements.filter { !it.field && !bar(it, screen) && it.box.bottom * 100 <= screen.height * 97 }
@@ -125,7 +137,7 @@ class Store(
             if (near.isEmpty() && calm >= SETTLED_MS) Market.read(lines(ordered(screen)), pressed = false)?.takeIf { it.page in TROUBLE }?.let { refuse(it, name) }
             screen.takeIf { (near.firstOrNull()?.second ?: 0.0) >= CLOSE || calm >= 2_500 }
         }
-        val (row, score) = near.firstOrNull() ?: throw if (screen == null) NotYet("Le Play Store ne répond pas.") else NotPossible("Je ne trouve pas « $name » sur le Play Store. Écris-moi son nom exact dans la discussion.")
+        val (row, score) = near.firstOrNull() ?: throw if (screen == null) NotYet("Le Play Store ne répond pas.", soon = true) else NotPossible("Je ne trouve pas « $name » sur le Play Store. Écris-moi son nom exact dans la discussion.")
         val title = titleOf(row)
         val same = normalize(title) == normalize(name) || normalize(title.split(HEAD).first()) == normalize(name)
         if (!(score >= CLOSE && (alone || same)) && !confirm("J'ai trouvé « $title ». C'est bien ça ?")) throw NotPossible("D'accord, je ne télécharge rien. Écris-moi son nom exact dans la discussion.")
@@ -151,7 +163,7 @@ class Store(
             finder.moving(from)
             val sent = if (way == 0) service().click(row) else service().touch(row.box)
             val start = now()
-            while (sent && now() - start < ENTER_MS) {
+            while (sent && now() - start < ENTER_MS * patience) {
                 delay(LOOK_MS)
                 val screen = service().screen()
                 // Une autre page, qui parle bien de la même application. Sur celle des résultats, ce qu'il a cherché reste écrit en haut.
@@ -210,7 +222,7 @@ class Store(
         var helped = 0
         var named = false
         var there = false
-        return finder.watch("la page de $title", PAGE_MS, reactMs = REACT_MS, emptyMs = 12_000, trust = false) { screen, calm ->
+        return finder.watch("la page de $title", PAGE_MS * patience, reactMs = REACT_MS, emptyMs = EMPTY_MS * patience, trust = false) { screen, calm ->
             if (screen.packageName != PLAY) return@watch null
             var view = told(screen, wanted, pressed = false)
             named = named || view.named
@@ -219,7 +231,8 @@ class Store(
             if (view.sight == null && calm >= 2_500 && reads < 3) { reads++; view = drawn(wanted, pressed = false, view.named) }
             val page = view.sight?.page
             view.takeIf { page != null && (page in TROUBLE || view.named) && (page == Page.READY || calm >= SETTLED_MS) }
-        } ?: throw if (named) NotYet("Je suis sur la page de $title, mais je ne vois pas de bouton « Installer ».") else if (there) Gone("Je ne reconnais pas la page de $title dans le Play Store.") else NotYet("La page de $title ne s'ouvre pas dans le Play Store.")
+        } ?: throw if (named) NotYet("Je suis sur la page de $title, mais je ne vois pas de bouton « Installer ».", soon = true)
+        else if (there) Gone("Je ne reconnais pas la page de $title dans le Play Store.") else NotYet("La page de $title ne s'ouvre pas dans le Play Store.", soon = true)
     }
 
     /** Appuie sur « Installer », répond « Ignorer » à ce qui n'est pas nécessaire, et vérifie que le téléchargement a bien commencé. */
@@ -261,7 +274,7 @@ class Store(
                 null -> Unit
                 else -> if (presses == 0 || time - still >= SETTLED_MS) refuse(sight, title)
             }
-            if (now() - pressedAt > STARTING_MS) throw NotPossible("J'ai appuyé sur « Installer », mais je ne vois pas $title se télécharger. La page est ouverte : appuie dessus toi-même.")
+            if (now() - pressedAt > STARTING_MS * patience) throw NotPossible("J'ai appuyé sur « Installer », mais je ne vois pas $title se télécharger. La page est ouverte : appuie dessus toi-même.")
             delay(LOOK_MS)
             val screen = service().screen()
             if (screen.signature != mark) { mark = screen.signature; still = now() }
@@ -275,7 +288,7 @@ class Store(
         Page.PAID -> throw NotPossible("$title est payant, ${sight.detail} : je n'achète rien à ta place.")
         Page.SOON -> throw NotYet("$title n'est pas encore sorti : on peut seulement s'y inscrire.")
         Page.REFUSED -> throw Gone("Le Play Store ne me laisse pas télécharger $title. Il dit : « ${sight.detail} »")
-        Page.OFFLINE -> throw NotYet("Le Play Store n'a pas Internet : je ne peux pas télécharger $title pour l'instant.")
+        Page.OFFLINE -> throw NotYet("Le Play Store n'a pas Internet : je ne peux pas télécharger $title pour l'instant.", soon = true)
         Page.ACCOUNT -> throw NotYet("Le Play Store demande que tu te connectes à ton compte Google.")
         Page.FULL -> throw NotPossible("Il n'y a plus assez de place sur ton téléphone pour $title. Libère de l'espace, puis redis-le-moi.")
         Page.SECRET -> throw NotPossible("Le Play Store te demande de confirmer toi-même pour $title. La page est ouverte.")
@@ -304,7 +317,11 @@ class Store(
         private const val PAGE_MS = 30_000L
         private const val SEARCH_MS = 30_000L
         private const val STARTING_MS = 20_000L
-        private const val NETWORK_MS = 20_000L
+        /** Un écran qui reste vide. */
+        private const val EMPTY_MS = 12_000L
+        private const val NETWORK_MS = 15 * 60_000L
+        private const val RETRY_MS = 60_000L
+        private const val TRIES = 5
         /** Un titre assez proche pour être celui que l'on cherche, et un autre qui mérite qu'on pose la question. */
         private const val CLOSE = 0.88
         private const val NEAR = 0.66

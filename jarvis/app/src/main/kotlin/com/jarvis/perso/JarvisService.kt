@@ -55,6 +55,8 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import java.time.Instant
@@ -209,7 +211,7 @@ class JarvisService : LifecycleService() {
         super.onStartCommand(intent, flags, startId)
         val action = intent?.action
         val text = intent?.getStringExtra(EXTRA_TEXT).orEmpty()
-        if (action == ACTION_STOP) { settings.wasRunning = false; shutDown(); return START_NOT_STICKY }
+        if (action == ACTION_STOP) { settings.wasRunning = false; leaveErrand(); shutDown(); return START_NOT_STICKY }
         if (!JarvisState.running.value) {
             if (!goForeground()) { shutDown(); return START_NOT_STICKY }
             JarvisState.running.value = true
@@ -531,11 +533,12 @@ class JarvisService : LifecycleService() {
     }
 
     /** Appui sur la bulle, « stop », ou ✋ : plus rien ne se passe. */
-    private fun stopEverything() { cancelWork(); bubble(null); idle() }
+    private fun stopEverything() { leaveErrand(); cancelWork(); bubble(null); idle() }
 
     /** [audio] : la demande telle qu'elle a été dite, pour qu'une IA puisse la réécouter. [typed] : elle a été écrite. [draft] : ce que la petite oreille en avait d'abord écrit. */
     private fun handle(text: String, audio: FloatArray? = null, typed: Boolean = false, draft: Draft? = null, due: Reminder? = null) {
         if (judge(text, called = true)) return
+        leaveErrand()
         cancelWork()
         written = typed
         errand = due
@@ -572,7 +575,7 @@ class JarvisService : LifecycleService() {
                 if (!told) Errands.notify(this@JarvisService, due, "C'est fait.")
                 errand = null
                 // Il était éteint : il ne se rallumait que pour ça.
-                if (visiting) { settings.wasRunning = false; shutDown(); return@launch }
+                if (visiting && queued == 0) { settings.wasRunning = false; shutDown(); return@launch }
             }
             JarvisState.doing.value = ""
             if (!armed.open) { followUp(); idle() }
@@ -882,7 +885,7 @@ class JarvisService : LifecycleService() {
         val titles = apps.map { app ->
             try { if (unlocked()) actions.store.rehearse(app) else actions.store.identify(app) } catch (e: NotYet) {
                 // Internet est peut-être coupé la nuit, et c'est justement pour ça qu'il attend le matin.
-                doubt = " Je n'ai pas pu le vérifier d'avance : ${e.message?.replaceFirstChar(Char::lowercase)}"
+                doubt = " Je n'ai pas pu le vérifier d'avance : ${e.message.orEmpty().substringBefore(" : ").trimEnd('.').replaceFirstChar(Char::lowercase)}."
                 actions.store.identify(app)
             }
         }
@@ -909,18 +912,30 @@ class JarvisService : LifecycleService() {
     /** L'utilisateur l'avait éteint : il ne s'est rallumé que pour faire ce qui était prévu. */
     private var visiting = false
 
+    /** Un ordre prévu à la fois : le premier attend peut-être Internet, et ceux d'après attendent leur tour. */
+    private val turn = Mutex()
+    private var queued = 0
+
     /** L'heure est venue. S'il est occupé, il finit d'abord. */
     private fun errand(id: Int) {
         val due = Reminders(this).ring(id) ?: return
+        queued++
         ui {
-            withTimeoutOrNull(30_000) { JarvisState.phase.first { it == Phase.WAITING || it == Phase.LOADING } }
-            if (!JarvisState.running.value) return@ui
-            if (talk.active) { talk.leave(); withTimeoutOrNull(8_000) { while (talk.active) delay(100) } }
-            val orders = due.orders.orEmpty()
-            // Un téléchargement se fait sans un mot : à cette heure-là, on dort peut-être. La notification le dira.
-            handle(orders, typed = CommandParser.plan(orders).any { it.command is Command.Install }, due = due)
+            turn.withLock {
+                queued--
+                withTimeoutOrNull(30_000) { JarvisState.phase.first { it == Phase.WAITING || it == Phase.LOADING } }
+                if (!JarvisState.running.value) return@withLock
+                if (talk.active) { talk.leave(); withTimeoutOrNull(8_000) { while (talk.active) delay(100) } }
+                val orders = due.orders.orEmpty()
+                // Un téléchargement se fait sans un mot : à cette heure-là, on dort peut-être. La notification le dira.
+                handle(orders, typed = CommandParser.plan(orders).any { it.command is Command.Install }, due = due)
+                job?.join()
+            }
         }
     }
+
+    /** Il demande autre chose, ou dit stop : sans ce mot, il croirait que ce qui était prévu est fait. */
+    private fun leaveErrand() { if (job?.isActive == true) errand?.let { Errands.notify(this, it, "Je me suis arrêté avant la fin. Redis-le-moi si tu le veux encore.") } }
 
     private fun remind(what: String) = ui {
         withTimeoutOrNull(30_000) { JarvisState.phase.first { it == Phase.WAITING } }
@@ -928,7 +943,7 @@ class JarvisService : LifecycleService() {
         chime(Chime.Kind.REMIND)
         delay(1_100)
         val text = if (what.isBlank()) "C'est l'heure de ton rappel." else "Rappel : $what."
-        if (talk.active) talk.aside { speak(text) } else { cancelWork(); job = lifecycleScope.launch { say(text); idle() } }
+        if (talk.active) talk.aside { speak(text) } else if (errand != null) speak(text) else { cancelWork(); job = lifecycleScope.launch { say(text); idle() } }
     }
 
     /**

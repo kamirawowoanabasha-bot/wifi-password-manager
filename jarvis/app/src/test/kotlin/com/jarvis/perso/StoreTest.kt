@@ -395,6 +395,133 @@ class StoreTest {
         assertTrue("Il était allumé, il le reste", JarvisState.running.value)
     }
 
+    // --- À l'heure dite, personne n'est là pour recommencer ---
+
+    @Test fun la_box_ne_se_rallume_qu_apres_l_heure() {
+        say(order); phone.goHome()
+        val id = errand().id
+        val before = phone.page.name
+        network(false)
+        ring()
+        run(6 * 60_000)
+        check("")
+        assertTrue("Il dit pourquoi il attend", "J'attends Internet" in JarvisState.doing.value)
+        assertEquals("Rien ne s'ouvre pendant ce temps", before, phone.page.name)
+        network(true)
+        run(30_000) { store.downloads.isNotEmpty() }
+        run(4_000)
+        check("", "com.netmarble.sololv")
+        assertEquals("C'est parti, Solo Leveling:Arise se télécharge.", notice(200 + id))
+    }
+
+    @Test fun sans_internet_il_finit_par_le_dire() {
+        say(order); phone.goHome()
+        val id = errand().id
+        network(false)
+        ring()
+        run(20 * 60_000) { JarvisState.phase.value == Phase.WAITING && reminders.all.isEmpty() && notice(200 + id) != null }
+        assertEquals("Je n'ai pas Internet : je ne peux pas télécharger Solo Leveling:Arise pour l'instant.", notice(200 + id))
+        check("")
+    }
+
+    @Test fun le_magasin_n_a_internet_que_deux_minutes_plus_tard() {
+        say(order); phone.goHome()
+        val id = errand().id
+        store.online = false
+        ring()
+        run(100_000)
+        check("")
+        store.online = true
+        run(120_000) { store.downloads.isNotEmpty() }
+        run(4_000)
+        check("", "com.netmarble.sololv")
+        assertEquals("C'est parti, Solo Leveling:Arise se télécharge.", notice(200 + id))
+    }
+
+    @Test fun un_telephone_tres_lent_au_reveil() {
+        say(order); phone.goHome()
+        store.slowness = 70_000
+        ring()
+        run(180_000) { store.downloads.isNotEmpty() }
+        check("", "com.netmarble.sololv")
+    }
+
+    @Test fun un_compte_deconnecte_se_dit_tout_de_suite() {
+        say(order); phone.goHome()
+        val id = errand().id
+        store.signedOut = true
+        ring()
+        run(20_000) { "compte Google" in notice(200 + id).orEmpty() }
+        assertTrue(notice(200 + id).orEmpty(), "compte Google" in notice(200 + id).orEmpty())
+        check("")
+    }
+
+    @Test fun deux_ordres_a_la_meme_heure_se_font_l_un_apres_l_autre() {
+        say(order)
+        say("à 6h30 télécharge le potager de mamie"); phone.goHome()
+        val ids = reminders.all.map { it.id }
+        network(false)
+        for (id in ids) ReminderReceiver().onReceive(app, Intent(ReminderReceiver.RING).putExtra(ReminderReceiver.ID, id))
+        run(90_000)
+        check("")
+        network(true)
+        run(90_000) { store.downloads.size == 2 }
+        run(4_000)
+        check("", "com.netmarble.sololv", "fr.exemple.potager")
+        for (id in ids) assertTrue("${notice(200 + id)}", notice(200 + id)!!.startsWith("C'est parti"))
+    }
+
+    @Test fun verrouille_les_deux_ordres_se_font_aussi() {
+        say(order)
+        say("à 6h30 télécharge le potager de mamie"); phone.goHome()
+        for (old in reminders.all) { reminders.remove(old); reminders.add(old.what, System.currentTimeMillis() - 1_000, old.orders) }
+        wake = Robolectric.buildActivity(WakeActivity::class.java, WakeActivity.intent(app, watch = false)).setup()
+        run(90_000) { store.downloads.size == 2 }
+        check("", "com.netmarble.sololv", "fr.exemple.potager")
+        assertTrue(wake!!.get().isFinishing)
+    }
+
+    @Test fun eteint_il_ne_se_rendort_qu_apres_le_dernier() {
+        say(order)
+        say("à 6h30 télécharge le potager de mamie"); phone.goHome()
+        for (old in reminders.all) { reminders.remove(old); reminders.add(old.what, System.currentTimeMillis() - 1_000, old.orders) }
+        send(Intent().setAction(JarvisService.ACTION_STOP))
+        run(500)
+        assertFalse(JarvisState.running.value)
+        wake = Robolectric.buildActivity(WakeActivity::class.java, WakeActivity.intent(app, watch = false)).setup()
+        run(120_000) { store.downloads.size == 2 && !JarvisState.running.value }
+        check("", "com.netmarble.sololv", "fr.exemple.potager")
+        assertFalse("Il se rendort", JarvisState.running.value)
+    }
+
+    @Test fun un_autre_ordre_pendant_qu_il_attend() {
+        say(order); phone.goHome()
+        val id = errand().id
+        network(false)
+        ring()
+        run(10_000)
+        say("monte le son")
+        assertTrue(notice(200 + id)!!, notice(200 + id)!!.startsWith("Je me suis arrêté avant la fin."))
+        network(true)
+        run(30_000)
+        check("")
+    }
+
+    @Test fun un_rappel_ne_l_arrete_pas() {
+        say(order); phone.goHome()
+        val id = errand().id
+        network(false)
+        ring()
+        run(10_000)
+        send(Intent().setAction(JarvisService.ACTION_REMIND).putExtra(JarvisService.EXTRA_TEXT, "sortir le chien"))
+        run(60_000)
+        network(true)
+        run(30_000) { store.downloads.isNotEmpty() }
+        run(4_000)
+        check("", "com.netmarble.sololv")
+        assertEquals("C'est parti, Solo Leveling:Arise se télécharge.", notice(200 + id))
+    }
+
     @Test fun un_telephone_verrouille_attend_qu_on_le_deverrouille() {
         say(order); phone.goHome(); hasten()
         val id = errand().id
@@ -473,7 +600,7 @@ class StoreTest {
     @Test fun internet_coupe_la_nuit_il_le_note_quand_meme() {
         network(false)
         val answer = say(order)
-        assertTrue(answer, answer.startsWith("C'est noté") && "pas pu le vérifier" in answer)
+        assertEquals("C'est noté : ce matin à 6 h 30, je télécharge Solo Leveling:Arise. Je n'ai pas pu le vérifier d'avance : je n'ai pas Internet.", answer)
         assertEquals("Télécharger Solo Leveling:Arise", errand().what)
     }
 
