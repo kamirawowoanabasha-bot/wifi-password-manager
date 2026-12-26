@@ -5,9 +5,6 @@ object Hearing {
     /** Chaque ordre de la phrase est compris. */
     const val CLEAR = 2.0
 
-    /** De combien décaler les relectures, en secondes, de la plus utile à la moins utile (mesuré sur dix voix). */
-    private val SHIFTS = listOf(0.8f, 0.32f)
-
     /**
      * À quel point une phrase veut dire quelque chose pour Jarvis, de 0 à [CLEAR].
      * [called] : on lui parle déjà, son nom n'est plus nécessaire. [ai] : une IA répondra aux questions.
@@ -37,17 +34,23 @@ object Hearing {
         else -> false
     }
 
-    /** Relit une phrase, au plus [tries] fois, tant qu'elle n'est pas claire. [again] la relit avec un décalage. */
-    fun clearest(first: String, tries: Int, clarity: (String) -> Double, again: (Float) -> String): String {
-        if (WakeWord.find(first)?.isBlank() == true) return first // « Jarvis » tout seul : la demande suit.
-        var best = first
-        var score = clarity(first)
-        for (shift in SHIFTS.take(tries)) {
+    /**
+     * Garde la plus claire de ces écoutes ; la première, si elles se valent. Tant qu'aucune n'est claire, [again] relit la phrase, au plus [tries] fois.
+     * Si rien n'est clair, l'ordre qui sonne pareil l'emporte : voir [Nearest].
+     * [more] : quelque chose suit « Jarvis », même si rien n'en est écrit.
+     */
+    fun clearest(heard: List<String>, tries: Int, clarity: (String) -> Double, more: Boolean = false, again: (Int) -> String): String {
+        val all = heard.toMutableList()
+        var best = heard.maxBy(clarity)
+        if (!more && WakeWord.find(best)?.isBlank() == true) return best // « Jarvis » tout seul : la demande suit.
+        var score = clarity(best)
+        for (time in 0 until tries) {
             if (score >= CLEAR) break
-            val other = again(shift)
+            val other = again(time).also { all += it }
             val value = clarity(other)
             if (value > score) { best = other; score = value }
         }
-        return best
+        if (score >= CLEAR) return best
+        return all.filter { clarity(it) > 0 }.mapNotNull(Nearest::mend).maxByOrNull { it.second }?.first?.takeIf { clarity(it) >= CLEAR } ?: best
     }
 }

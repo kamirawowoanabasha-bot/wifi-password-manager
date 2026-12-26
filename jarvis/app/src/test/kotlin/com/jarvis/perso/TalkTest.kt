@@ -99,19 +99,26 @@ class TalkTest {
 
     @Test fun `une phrase mal comprise est relue, mais seulement si elle est pour lui`() {
         var reads = 0
-        fun again(vararg texts: String): (Float) -> String = { texts[reads++] }
-        assertEquals("on regarde la télé ce soir", jarvis.clearest("on regarde la télé ce soir", again())); assertEquals(0, reads)
-        assertEquals("jarvis quelle heure est-il", jarvis.clearest("jarvis keller est-il", again("jarvis quelle heure est-il"))); assertEquals(1, reads)
+        fun again(vararg texts: String): (Int) -> String = { texts[reads++] }
+        assertEquals("on regarde la télé ce soir", jarvis.clearest(listOf("on regarde la télé ce soir"), again = again())); assertEquals(0, reads)
+        assertEquals("jarvis quelle heure est-il", jarvis.clearest(listOf("jarvis keller est-il"), again = again("jarvis quelle heure est-il"))); assertEquals(1, reads)
         // Un ordre clair suit un mot sans rapport : c'était peut-être son nom.
-        reads = 0; assertEquals("jarvis baisse la luminosité", jarvis.clearest("aujourd'hui baisse la luminosité", again("jarvis baisse la luminosité"))); assertEquals(1, reads)
-        reads = 0; assertEquals("jarvis blabla", jarvis.clearest("jarvis blabla", again("jarvis blablabla", "blabla"))); assertEquals(2, reads)
+        reads = 0; assertEquals("jarvis baisse la luminosité", jarvis.clearest(listOf("aujourd'hui baisse la luminosité"), again = again("jarvis baisse la luminosité"))); assertEquals(1, reads)
+        reads = 0; assertEquals("jarvis blabla", jarvis.clearest(listOf("jarvis blabla"), again = again("jarvis blablabla", "blabla", "jarvis bla"))); assertEquals(3, reads)
+        // Aucune lecture n'est claire, mais l'une d'elles sonne comme un ordre de tous les jours.
+        reads = 0; assertEquals("Jarvis, coupe le son", jarvis.clearest(listOf("jarvis goutte le champ"), again = again("jarvis tout champ", "jarvis toute le son", "blabla"))); assertEquals(3, reads)
+        reads = 0; assertEquals("on regarde toute le son", jarvis.clearest(listOf("on regarde toute le son"), again = again())); assertEquals(0, reads)
+        // Son nom a été reconnu à l'oreille : l'ordre est relu, même si le début ne ressemble à rien ou si rien n'a été écrit.
+        reads = 0; assertEquals("Jarvis, monte le son", jarvis.clearest(listOf("charlevest on tolérance"), true, again("", "Jarvis, monte le son"))); assertEquals(2, reads)
+        reads = 0; assertEquals("Jarvis, monte le son", jarvis.clearest(listOf("Jarvis"), true, again("Jarvis, monte le son"))); assertEquals(1, reads)
+        reads = 0; assertEquals("jarvis", jarvis.clearest(listOf("jarvis"), again = again())); assertEquals(0, reads)
         // Après « Jarvis » tout seul, son nom n'est plus attendu.
         jarvis.onPhrase("jarvis", FloatArray(0)); settle(100)
-        reads = 0; assertEquals("volume à fond", jarvis.clearest("volumes affons", again("volume à fond"))); assertEquals(1, reads)
+        reads = 0; assertEquals("volume à fond", jarvis.clearest(listOf("volumes affons"), again = again("volume à fond"))); assertEquals(1, reads)
         // Avec une IA, une question lui suffit telle quelle, et une phrase obscure n'est relue qu'une fois : elle recevra l'enregistrement.
         key("AIza-test")
-        reads = 0; jarvis.clearest("jarvis c'est quoi la capitale du japon", again()); assertEquals(0, reads)
-        reads = 0; jarvis.clearest("jarvis blabla", again("jarvis blablabla")); assertEquals(1, reads)
+        reads = 0; jarvis.clearest(listOf("jarvis c'est quoi la capitale du japon"), again = again()); assertEquals(0, reads)
+        reads = 0; jarvis.clearest(listOf("jarvis blabla"), again = again("jarvis blablabla")); assertEquals(1, reads)
     }
 
     @Test fun `quand il faut repeter, il retient comment son nom avait ete entendu`() {

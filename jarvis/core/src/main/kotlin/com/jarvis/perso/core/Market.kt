@@ -119,6 +119,8 @@ object Market {
         "Dragon Ball Legends|com.bandainamcoent.dblegends_ww", "ONE PIECE Bounty Rush|com.bandainamcoent.opbrww", "Stumble Guys|com.kitkagames.fallbuddies", "Crunchyroll|com.crunchyroll.crunchyroid", "Disney+|com.disney.disneyplus|disney plus", "Temu|com.einnovation.temu", "SHEIN|com.zzkko", "X|com.twitter.android|twitter",
     ).map { line -> line.split('|').let { App(it[0], it[1]) to listOf(it[0]) + it.drop(2) } }
 
+    internal val names: List<String> get() = KNOWN.map { it.first.title.substringBefore(':') }
+
     /** L'application connue dont le nom ressemble le plus à [heard], à l'oreille, et à quel point, de 0 à 1. */
     fun known(heard: String): Pair<App, Double>? = KNOWN.map { (app, names) -> app to names.maxOf { likeness(heard, it) } }.maxByOrNull { it.second }?.takeIf { it.second >= MAYBE }
 

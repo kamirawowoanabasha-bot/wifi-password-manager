@@ -7,15 +7,20 @@ package com.jarvis.perso.core
 internal object Slips {
     private const val START = "(?<!\\p{L})"
     private const val END = "(?!\\p{L})"
+    private const val HOUR = "\\d{1,2}|une|deux|trois|quatre|cinq|six|sept|huit|neuf|dix|onze|douze|treize|quatorze|quinze|seize|dix-sept|dix-huit|dix-neuf|vingt"
+    private const val MINUTES = "\\d{2}|cinq|dix|quinze|vingt|trente|quarante|cinquante"
     private const val WAKE_UP = "r[ée]v[èéê]l\\p{L}*"
 
     private val FIXES = listOf(
         // Le « s » de « Jarvis » glisse sur le mot suivant : « Jarvi s'ouvre YouTube », « Jarvi se retourne à l'accueil ».
         "^s(?:['’] ?|e )(?=\\p{L})" to "",
+        "^(?:is|ice|ys),? (?=\\p{L})" to "",
         "^(?:[tlz]['’] ?|[aà] )(?=(?:appelle|allume|active|ouvre|éteins?|envoie|augmente|emmène)$END)" to "",
         // « Mets pause » est presque toujours écrit de travers.
         "^(?:m['’] ?(?:é?pau?s\\p{L}*|épouse|impose|oppose)|m[eé]s? (?:pauses?|poses?|poussettes?)|mépause)$" to "mets pause",
         "$START$WAKE_UP[ -]moi$END" to "réveille-moi",
+        // « Six heures quinze » : « six vers quinze ».
+        "$START($HOUR) (?:vers|vert|verre|air|or|leurs?) (?=(?:$MINUTES)$END)" to "$1 heures ",
         "$START(une?|le|mon) $WAKE_UP" to "$1 réveil",
         "^mess?un$END" to "mets un",
         "^(?:disai[st]|disent|dises?|dire|dis et|dites) (?=(?:à|au) )" to "dis ",
@@ -30,9 +35,10 @@ internal object Slips {
         "^face (?=à la (?:chanson|musique|vidéo|piste))" to "passe ",
         "^v[ée]rr?ou(?:le|lle|)s? (?=le |l['’]|mon )" to "verrouille ",
         // « Scrolle » n'est pas un mot français pour elle.
-        "^(?:crotte|roll|scool|strolle?|crolle?|crawl|trolls?|frôles?|folle|colle)$" to "scrolle",
+        "^(?:crotte|roll|scool|scoll?e?|spoils?|spoile|strolle?|crolle?|crawl|trolls?|frôles?|folle|colle)$" to "scrolle",
         "$START(éteint?s?|allume) la (?:langue|rampe|lance|lente|lampes)$END" to "$1 la lampe",
         "^comm?e(?:nt)? (?:il )?me reste$END" to "combien il me reste",
+        "^(?:samuel|manuel|s['’]?ann?ule?|anul)$" to "annule",
         "$START(monte|baisse|coupe|augmente|mets?) (?:et )?(?:leçons?|(?:le|ce|au|du) (?:son|sang|sens|cent|centre|signe|songe))$END" to "$1 le son",
         "$START(descends?|remonte|monte) la (?:tâche|pâte|pêche|plage|cage|paix|patte|place)$END" to "$1 la page",
         "$START(?:l['’]écueil|la cueill\\p{L}*)" to "l'accueil",
@@ -67,7 +73,9 @@ internal object Slips {
     private val ALWAYS = listOf(
         "(?:$START(?:de |sur )?(?:whatsappa|watsappa|ouate ?sapa|où happe à|ou happe à|au[ -]dessap{1,2}a|au tsap{1,2}a))$END" to "WhatsApp à",
         // « Spotifaille » s'écrit « Spotifel », « Sportefeuille », « Stotifil »… « Portefeuille » et « sportif » restent ce qu'ils sont.
-        "$START(?!spotify$END)(?:s[pt]or?t[eio]?[- ]?f{1,2}(?:[iy]e?s?|il{0,2}e?s?|el{0,2}e?s?|euille?s?|aille?s?|er|a)|spot effets?)$END" to "Spotify",
+        "$START(?!spotify$END)(?:s[pt]or?t[eio]?[- ]?f{1,2}(?:[iy]e?s?|il{0,2}e?s?|el{0,2}e?s?|euille?s?|aille?s?|i?er|a)|spot effets?)$END" to "Spotify",
+        // « Ouvre Spotify à sept heures » : « ouvre spotifier la sept heures ».
+        "$START(?:la|as|ah|de la) (?=(?:$HOUR) heures?$END)" to "à ",
         "$START(?:ou|où) r[eéo]s?potif\\p{L}*" to "ouvre Spotify",
         // « Ma playlistackimbo » : le nom se colle au mot.
         "${START}playlist(?!e?s?$END)(?=\\p{L})" to "playlist ",
@@ -81,7 +89,7 @@ internal object Slips {
         "^clics? sur " to "clique sur ",
         // « Six heures » s'écrit parfois « 6x heures ».
         "$START(\\d{1,2})x (?=heures?$END)" to "$1 ",
-        "$START((?:ouvre|mets?|affiche) $SONG) (?:en ?gr[aei]n\\p{L}*|(?:d['’]|n['’]|nom |en |dans )?(?:un )?grand|d['’]encre)$NEXT" to "$1 en grand",
+        "$START((?:ouvre|mets?|affiche) $SONG) (?:en ?gr[aei]n\\p{L}*|enfants?|(?:d['’]|n['’]|nom |en |dans )?(?:un )?grand|d['’]encre)$NEXT" to "$1 en grand",
     ).map { (heard, said) -> Regex(heard, RegexOption.IGNORE_CASE) to said }
 
     /** La phrase, sans ce que l'oreille écrit toujours de travers. */

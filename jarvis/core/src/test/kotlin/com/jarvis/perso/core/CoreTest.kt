@@ -275,10 +275,10 @@ class CoreTest {
         assertEquals(listOf(OpenApp("Crohme"), WebSearch("la météo de demain")), CommandParser.plan("ouvre Crohme et cherche la météo de demain").map { it.command })
 
     @Test fun `une phrase mal comprise est relue`() {
-        val tried = mutableListOf<Float>()
+        val tried = mutableListOf<Int>()
         fun listen(first: String, vararg next: String, tries: Int = 2, called: Boolean = false): String {
             tried.clear()
-            return Hearing.clearest(first, tries, { Hearing.clarity(it, called) }) { shift -> tried += shift; next[tried.size - 1] }
+            return Hearing.clearest(listOf(first), tries, { Hearing.clarity(it, called) }) { time -> tried += time; next[tried.size - 1] }
         }
         assertEquals("Jarvis, quelle heure est-il", listen("Jarvis Keller est-il", "Jarvis, quelle heure est-il")); assertEquals(1, tried.size)
         assertEquals("Jarvis ouvre Discord", listen("Jarvis ouvre Discord")); assertEquals(0, tried.size)
@@ -287,6 +287,9 @@ class CoreTest {
         assertEquals("rien de mieux : on garde la première", "Jarvis blablabla", listen("Jarvis blablabla", "Jarvis blabla", "Jarvis"))
         assertEquals("quelle heure est-il", listen("Keller est-il", "quelle heure est-il", called = true))
         assertEquals("J'arrive baisse le son", listen("J'arrive baisse le son", "J'arrive baisse le son", tries = 1)); assertEquals(1, tried.size)
+        // Deux oreilles : la plus claire, et la première si elles se valent.
+        fun both(vararg heard: String) = Hearing.clearest(heard.toList(), 0, { Hearing.clarity(it) }) { error("relecture") }
+        assertEquals("Jarvis, ouvre Spotify", both("Jarvis, ouvre Spotify", "Jarvis ouvre spotif")); assertEquals("Jarvis monte le son", both("Jarvis blabla", "Jarvis monte le son"))
     }
 
     @Test fun `retient la facon dont cet utilisateur dit « Jarvis »`() {

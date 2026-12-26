@@ -6,9 +6,13 @@ import android.os.SystemClock
 import android.util.Log
 import com.jarvis.perso.core.Echo
 import com.jarvis.perso.core.Gain
+import com.jarvis.perso.core.NameEar
 import com.jarvis.perso.core.Pause
+import com.jarvis.perso.core.Phrase
 import com.jarvis.perso.core.Phrases
 import com.jarvis.perso.core.Scribe
+import com.jarvis.perso.core.Script
+import com.jarvis.perso.core.SoundImage
 import com.jarvis.perso.core.WakeWord
 import com.jarvis.perso.core.toFloats
 import com.k2fsa.sherpa.onnx.FeatureConfig
@@ -28,7 +32,8 @@ const val SAMPLE_RATE = 16_000
  * Un détecteur de voix très léger tourne en continu ; la transcription ne démarre que si quelqu'un parle.
  */
 class Transcriber(
-    assets: AssetManager?, dir: String = "models", onPartial: (String) -> Unit, onPhrase: (String, FloatArray) -> Unit, pauseAfter: (String) -> Int = Pause::after, mine: (String) -> Boolean = { false },
+    assets: AssetManager?, dir: String = "models", onPartial: (String) -> Unit, onPhrase: (Phrase) -> Unit, pauseAfter: (String) -> Int = Pause::after, mine: (String) -> Boolean = { false },
+    name: (FloatArray) -> NameEar.Heard? = { null },
 ) {
     private val vad = Vad(
         assets,
@@ -54,19 +59,19 @@ class Transcriber(
     )
     private val scribe = object : Scribe {
         private var stream: OnlineStream? = null
-        override var text = ""
+        override var script = Script.EMPTY
             private set
 
         override fun open() { drop(); stream = recognizer.createStream("") }
         override fun hear(samples: FloatArray): Int {
             val s = stream ?: return 0
             s.acceptWaveform(samples, SAMPLE_RATE)
-            return decode(s).also { if (it > 0) text = recognizer.getResult(s).text.trim() }
+            return decode(s).also { if (it > 0) script = script(s) }
         }
-        override fun close(): String { val s = stream ?: return ""; stream = null; text = ""; return close(s) }
-        override fun drop() { stream?.release(); stream = null; text = "" }
+        override fun close(): Script { val s = stream ?: return Script.EMPTY; stream = null; script = Script.EMPTY; return close(s) }
+        override fun drop() { stream?.release(); stream = null; script = Script.EMPTY }
     }
-    private val phrases = Phrases(scribe, ::hears, onPartial, onPhrase, pauseAfter, mine)
+    private val phrases = Phrases(scribe, ::hears, onPartial, onPhrase, pauseAfter, mine, name)
 
     /** Une phrase est en cours. */
     val busy: Boolean get() = phrases.busy
@@ -81,8 +86,8 @@ class Transcriber(
         return vad.isSpeechDetected()
     }
 
-    /** [samples] : exactement [WINDOW] échantillons entre -1 et 1. */
-    fun accept(samples: FloatArray) = phrases.accept(samples)
+    /** [samples] : exactement [WINDOW] échantillons entre -1 et 1, amplifiés [gain] fois. */
+    fun accept(samples: FloatArray, gain: Float = 1f) = phrases.accept(samples, gain)
 
     /** Oublie ce qui est en cours, par exemple la propre voix de Jarvis. */
     fun reset() {
@@ -91,11 +96,8 @@ class Transcriber(
         vad.clear()
     }
 
-    /**
-     * Relit une phrase entière. Le moteur avance par tranches de 1,3 s : en les décalant de [shift] secondes,
-     * un mot coupé en deux la première fois tombe au milieu d'une tranche et devient souvent clair.
-     */
-    fun again(audio: FloatArray, shift: Float): String {
+    /** Relit un son entier, après [shift] secondes de silence. */
+    fun again(audio: FloatArray, shift: Float): Script {
         val s = recognizer.createStream("")
         s.acceptWaveform(FloatArray((SAMPLE_RATE * shift).toInt()), SAMPLE_RATE)
         s.acceptWaveform(audio, SAMPLE_RATE)
@@ -103,12 +105,14 @@ class Transcriber(
     }
 
     /** Ajoute assez de silence pour que la dernière tranche soit lue elle aussi, avec le dernier mot. */
-    private fun close(s: OnlineStream): String {
+    private fun close(s: OnlineStream): Script {
         s.acceptWaveform(FloatArray(SAMPLE_RATE * 3 / 2), SAMPLE_RATE)
         s.inputFinished()
         decode(s)
-        return recognizer.getResult(s).text.trim().also { s.release() }
+        return script(s).also { s.release() }
     }
+
+    private fun script(s: OnlineStream): Script = recognizer.getResult(s).let { Script.of(it.text.trim(), it.tokens, it.timestamps) }
 
     private fun decode(s: OnlineStream): Int { var slices = 0; while (recognizer.isReady(s)) { recognizer.decode(s); slices++ }; return slices }
 
@@ -133,8 +137,8 @@ class Ears(
     /** Vrai si cette phrase est pour Jarvis : elle vaut une deuxième écoute, sauf si [sure] le dit. */
     private val matters: (String) -> Boolean,
     private val sure: (String) -> Boolean,
-    /** Sans l'écoute précise : choisit entre cette phrase et ses relectures, chacune décalée de quelques dixièmes de seconde. */
-    private val clearest: (String, (Float) -> String) -> String,
+    /** Choisit entre ces écoutes d'une même phrase et ses relectures. Vrai si son nom a été reconnu à l'oreille, même sans certitude. */
+    private val clearest: (List<String>, Boolean, (Int) -> String) -> String,
     private val onError: (String) -> Unit,
 ) {
     @Volatile private var running = false
@@ -184,11 +188,13 @@ class Ears(
         onPartial(text)
     }
 
-    private fun phrase(text: String, audio: FloatArray, again: (Float) -> String) {
+    private fun phrase(heard: Phrase, read: (FloatArray, Float) -> Script) {
+        val text = heard.text
         val own = spoken
         if (own != null) { interrupt(text, own); return }
-        val better = if ((matters(text) || WakeWord.perhaps(text)) && !sure(text)) fine?.transcribe(audio) else null
-        onPhrase(if (better != null) bestOf(text, better) else clearest(text, again), audio, text)
+        val better = if ((matters(text) || WakeWord.perhaps(text)) && !sure(text) && !heard.alone) fine?.transcribe(heard.sound())?.let { if (heard.sure) heard.named(it) else it } else null
+        val best = clearest(if (better.isNullOrEmpty()) listOf(text) else listOf(bestOf(text, better), text), heard.order > 0 && !heard.alone) { heard.again(it, read) }
+        if (best.isNotEmpty()) onPhrase(best, heard.audio, text)
     }
 
     /** Dès cet instant la phrase est pour Jarvis : la suite arrive normalement dans [onPhrase]. */
@@ -202,11 +208,16 @@ class Ears(
     private fun loop() {
         Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
         var transcriber: Transcriber? = null
+        var names: LiteNet? = null
         var mic: Mic? = null
         try {
+            // Sans lui, il reste ce que la petite oreille écrit.
+            names = runCatching { LiteNet(assets, "jarvis.tflite", NameEar.FRAMES * SoundImage.BANDS, listOf(NameEar.PLACES)) }.onFailure { Log.e("Jarvis", "Son nom ne sera reconnu qu'à l'écrit", it) }.getOrNull()
             val listener = Transcriber(
-                assets, onPartial = { if (!muted) partial(it) }, onPhrase = { text, audio -> if (!muted) phrase(text, audio) { shift -> transcriber?.again(audio, shift).orEmpty() } },
+                assets, onPartial = { if (!muted) partial(it) },
+                onPhrase = { heard -> if (!muted) phrase(heard) { sound, shift -> transcriber?.again(sound, shift) ?: Script.EMPTY } },
                 mine = { !muted && spoken == null && matters(it) },
+                name = names?.let { net -> NameEar { image, scores -> net.run(image, scores) }::find } ?: { null },
             )
             transcriber = listener
             // Chaque réglage du micro a son propre niveau : la voix de Jarvis ne doit pas assourdir l'écoute qui suit.
@@ -260,7 +271,7 @@ class Ears(
                 }
                 spoken?.let { last = it }
                 JarvisState.hear(gain.level)
-                listener.accept(samples)
+                listener.accept(samples, if (far) gain.gain else 1f)
             }
         } catch (e: Throwable) {
             Log.e("Jarvis", "Écoute interrompue", e)
@@ -269,6 +280,7 @@ class Ears(
             running = false
             mic?.release()
             transcriber?.release()
+            names?.close()
             attach(null)
         }
     }

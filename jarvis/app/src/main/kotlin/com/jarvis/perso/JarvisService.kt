@@ -29,6 +29,7 @@ import com.jarvis.perso.core.Gesture
 import com.jarvis.perso.core.Hearing
 import com.jarvis.perso.core.Moment
 import com.jarvis.perso.core.NameLearner
+import com.jarvis.perso.core.Phrase
 import com.jarvis.perso.core.Phrasebook
 import com.jarvis.perso.core.Questions
 import com.jarvis.perso.core.Recipes
@@ -278,15 +279,18 @@ class JarvisService : LifecycleService() {
 
     // --- Écoute ---
 
-    /** Une phrase adressée à Jarvis mais mal comprise est relue autrement, et la version la plus claire est gardée. */
-    @VisibleForTesting internal fun clearest(text: String, again: (Float) -> String): String {
+    /**
+     * [heard] : ce que chaque oreille a compris d'une même phrase, la meilleure oreille d'abord. Si elle est pour Jarvis, la version la plus claire est gardée, et une phrase mal comprise est relue autrement.
+     * [named] : son nom a été reconnu à l'oreille, même sans certitude.
+     */
+    @VisibleForTesting internal fun clearest(heard: List<String>, named: Boolean = false, again: (Int) -> String): String {
         val called = armed.open
         val answer = question != null
-        if (reply != null && WakeWord.find(text) == null) return text
-        if (!answer && !called && WakeWord.find(text) == null && !WakeWord.maybe(text) && !WakeWord.perhaps(text)) return text
+        if (reply != null && heard.all { WakeWord.find(it) == null }) return heard.first()
+        if (!answer && !called && !named && heard.none { WakeWord.find(it) != null || WakeWord.maybe(it) || WakeWord.perhaps(it) }) return heard.first()
         val ai = settings.hasApiKey
-        // Avec une IA, une seule relecture : elle reçoit de toute façon l'enregistrement.
-        return Hearing.clearest(text, if (ai) 1 else 2, { if (answer && CommandParser.yesNo(it) != null) Hearing.CLEAR else Hearing.clarity(it, called, ai) }, again)
+        // Avec une IA, une seule relecture : elle reçoit de toute façon l'enregistrement. Sans elle, chacune compte : de loin, un ordre sur douze ne se comprend qu'à la deuxième ou à la troisième.
+        return Hearing.clearest(heard, if (ai) 1 else Phrase.READINGS, { if (answer && CommandParser.yesNo(it) != null) Hearing.CLEAR else Hearing.clarity(it, called, ai) }, named, again)
     }
 
     @VisibleForTesting internal fun onPartial(text: String) {

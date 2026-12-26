@@ -948,7 +948,7 @@ object CommandParser {
         has(s, "(?:monte|augmente|hausse)(?: (?:un peu))?(?: le)? (?:volumet?|son)(?: un peu)?|(?:mets )?plus forte?|(?:mets )?(?:le |la )(?:son|volume|musique) (?:un peu )?plus (?:fort|haut)e?") -> Command.Volume(delta = 2)
         has(s, "(?:baisse|diminue|reduis)(?: (?:un peu))?(?: le)? (?:volumet?|son)(?: un peu)?|(?:mets )?moins forte?|(?:mets )?(?:le |la )(?:son|volume|musique) (?:un peu )?(?:moins (?:fort|haut)e?|plus bas(?:se)?)") -> Command.Volume(delta = -2)
         has(s, "(?:coupe|enleve|desactive)(?: le)? (?:volume|son)|(?:mets(?: toi)?|passe)(?: le telephone| mon telephone)? en (?:silencieux|muet|mode silencieux)|(?:active |mets )?(?:le )?(?:mo[nd]+es? )?silencieux") -> Command.Volume(percent = 0)
-        has(s, "(?:mets )?(?:le )?(?:volume|son) (?:a fond|au maximum|au max)") -> Command.Volume(percent = 100)
+        has(s, "(?:(?:mets|monte|augmente|hausse) )?(?:le )?(?:volume|son) (?:a fond|au maximum|au max)") -> Command.Volume(percent = 100)
         has(s, "(?:mets |met )?(?:en )?pause|(?:mets |met )?(?:la musique |la video |le son )?en $PAUSE|(?:arrete|coupe|stoppe)(?: la)? (?:musique|video|chanson|lecture)") -> Command.MediaControl(Media.PAUSE)
         has(s, "(?:reprends|relance|continue|remets|lance|mets|joue)(?: la| de la)? (?:musique|lecture|video|chanson)|lecture|play|reprends") -> Command.MediaControl(Media.PLAY)
         has(s, "(?:passe )?(?:a )?(?:la |le )?(?:chanson|musique|piste|morceau|titre|son)s? suivante?s?|next") -> Command.MediaControl(Media.NEXT)

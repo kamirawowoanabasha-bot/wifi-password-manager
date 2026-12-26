@@ -35,6 +35,7 @@ import com.jarvis.perso.core.Match
 import com.jarvis.perso.core.Media
 import com.jarvis.perso.core.Moment
 import com.jarvis.perso.core.NameMatcher
+import com.jarvis.perso.core.Nearest
 import com.jarvis.perso.core.Numbers
 import com.jarvis.perso.core.Recipes
 import com.jarvis.perso.core.Safety
@@ -272,11 +273,11 @@ class PhoneActions(
         return pm.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), PackageManager.ResolveInfoFlags.of(0)).map {
             val info = it.activityInfo
             App(labels.getOrPut("$language|${info.packageName}/${info.name}|${info.applicationInfo?.sourceDir}") { it.loadLabel(pm).toString() }, info.packageName)
-        }
+        }.also { list -> Nearest.apps = list.map(App::label) }
     }
 
     /** Lit d'avance le nom des applications, et prépare la compréhension : la première demande n'aura pas à attendre. */
-    fun warmUp() { runCatching { apps(); CommandParser.plan("une phrase que personne ne dit") } }
+    fun warmUp() { runCatching { apps(); CommandParser.plan("une phrase que personne ne dit"); Nearest.warmUp() } }
 
     /** « Mon profil sur TikTok » : ce qu'on y veut, et l'application, si elle est installée. */
     private fun within(name: String): Pair<String, App>? {

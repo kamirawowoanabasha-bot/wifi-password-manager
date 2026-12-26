@@ -75,7 +75,7 @@ object WakeWord {
     private fun ordered(name: String, rest: String) = !(regex("^(?:j (?:ai|avais)|on|tu|il|elle)\\b").containsMatchIn(name) && regex(PARTICIPLE).matches(rest.lowercase().substringBefore(' '))) && firm(rest)
 
     /** Un ordre sans ambiguïté : « lance la partie sans moi » n'ouvre aucune application. */
-    private fun firm(text: String): Boolean = Phrasebook.find(text) != null || when (val command = CommandParser.plan(text).first().command) {
+    internal fun firm(text: String): Boolean = Phrasebook.find(text) != null || when (val command = CommandParser.plan(text).first().command) {
         // « Regarde-moi faire », « c'est pas ça » et « le troisième son » se disent aussi à quelqu'un d'autre.
         null, is Command.Show, is Command.AskAi, Command.Keep -> false
         is Command.Pick -> CommandParser.startsWithVerb(text)

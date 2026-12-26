@@ -15,12 +15,16 @@ class Gain {
     var level = 0f
         private set
 
+    /** Par combien la dernière tranche a été multipliée. */
+    var gain = 1f
+        private set
+
     /** [learn] : faux pendant que le téléphone fait lui-même du bruit, pour ne pas se boucher les oreilles juste avant qu'on lui parle. */
     fun apply(samples: ShortArray, learn: Boolean = true): FloatArray {
         val loudest = samples.maxOfOrNull { abs(it.toInt()) } ?: 0
         if (learn) peak = maxOf(loudest / 32768f, peak * RELEASE)
-        val gain = (TARGET / peak).coerceIn(1f, TOP) / 32768f
-        return FloatArray(samples.size) { (samples[it] * gain).coerceIn(-1f, 1f) }.also { level = loudness(it) }
+        gain = (TARGET / peak).coerceIn(1f, TOP)
+        return FloatArray(samples.size) { (samples[it] * gain / 32768f).coerceIn(-1f, 1f) }.also { level = loudness(it) }
     }
 
     private companion object {
