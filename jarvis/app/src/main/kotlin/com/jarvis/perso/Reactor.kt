@@ -34,6 +34,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.jarvis.perso.JarvisState.Phase
+import kotlinx.coroutines.delay
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
@@ -42,7 +43,9 @@ import kotlin.math.sin
 import kotlin.math.sqrt
 
 /** Allure de l'orbe selon ce que fait Jarvis : taille, vitesse de la sphère, lumière, vitesse des anneaux. */
-internal class Look(val size: Float, val spin: Float, val light: Float, val rings: Float)
+internal class Look(val size: Float, val spin: Float, val light: Float, val rings: Float) { val slow get() = spin < 0.2f }
+
+private const val RESTING_MS = 22L
 
 internal fun look(phase: Phase) = when (phase) {
     Phase.OFF -> Look(0.82f, 0.05f, 0.32f, 0.04f)
@@ -63,10 +66,14 @@ fun Reactor(phase: Phase, label: String, modifier: Modifier = Modifier, onClick:
     val frame = remember { mutableLongStateOf(0L) }
     LaunchedEffect(calm) {
         var last = 0L
-        while (true) withInfiniteAnimationFrameNanos { now ->
-            val moved = sphere.step(if (last == 0L) 0f else ((now - last) / 1e9f).coerceAtMost(0.05f), target, JarvisState.level.value, calm)
-            last = now
-            if (moved) frame.longValue = now
+        while (true) {
+            withInfiniteAnimationFrameNanos { now ->
+                val moved = sphere.step(if (last == 0L) 0f else ((now - last) / 1e9f).coerceAtMost(0.05f), target, JarvisState.level.value, calm)
+                last = now
+                if (moved) frame.longValue = now
+            }
+            // Au repos, la sphère tourne lentement : une trentaine d'images par seconde suffisent, trois fois moins que ce que l'écran demande.
+            if (target.slow && JarvisState.level.value < 0.01f) delay(RESTING_MS)
         }
     }
     Box(

@@ -22,6 +22,8 @@ class Hand(val points: FloatArray, private val left: Boolean) {
     val size: Double = maxOf(distance(9, 0), (distance(5, 0) + distance(17, 0) + distance(5, 17)) / 2.6)
     internal val centerX = (x(0) + x(5) + x(17)) / 3
     internal val centerY = (y(0) + y(5) + y(17)) / 3
+    internal val middleX = (0 until POINTS).sumOf { x(it) } / POINTS
+    internal val middleY = (0 until POINTS).sumOf { y(it) } / POINTS
 
     /** De +1 (paume face à la caméra) à -1 (dos de la main). Reste juste si l'image est en miroir. */
     val palm: Double = run {
@@ -34,11 +36,8 @@ class Hand(val points: FloatArray, private val left: Boolean) {
         return sqrt(dx * dx + dy * dy + dz * dz)
     }
 
-    /** Vrai si la main déborde de la partie analysée : le modèle devine alors des points qu'il ne voit pas. */
-    fun cutBy(view: View): Boolean = (0 until POINTS).count {
-        val left = (x(it) - view.left) / view.width; val top = (y(it) - view.top) / view.height
-        left < -EDGE || left > 1 + EDGE || top < -EDGE || top > 1 + EDGE
-    } > 1
+    /** Nombre de points en dehors de l'image : le réseau les devine sans les voir. */
+    fun outside(width: Int, height: Int): Int = (0 until POINTS).count { x(it) < -EDGE * width || x(it) > (1 + EDGE) * width || y(it) < -EDGE * height || y(it) > (1 + EDGE) * height }
 
     /** La même main, une fois l'image tournée de [quarters] quarts de tour dans le sens des aiguilles d'une montre. */
     fun turned(quarters: Int): Hand {
@@ -52,19 +51,6 @@ class Hand(val points: FloatArray, private val left: Boolean) {
     companion object {
         const val POINTS = 21
         private const val EDGE = 0.01
-    }
-}
-
-/** Partie de l'image envoyée au modèle, en pixels de l'image entière. */
-data class View(val left: Int, val top: Int, val width: Int, val height: Int) {
-    companion object {
-        fun whole(width: Int, height: Int) = View(0, 0, width, height)
-
-        /** Un carré au centre, deux fois plus petit que la longueur de l'image : une main lointaine y paraît deux fois plus grande. */
-        fun center(width: Int, height: Int): View {
-            val side = minOf(maxOf(width, height) / 2, width, height)
-            return View((width - side) / 2, (height - side) / 2, side, side)
-        }
     }
 }
 
@@ -105,7 +91,7 @@ class HandReader(weights: ByteArray = resource()) {
 
     internal companion object {
         const val MEASURES = 45
-        private const val HIDDEN = 32
+        private const val HIDDEN = 48
         private val CLASSES = Gesture.entries.size + 1
         private const val NETS = 4
 

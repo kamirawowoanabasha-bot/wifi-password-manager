@@ -1,7 +1,6 @@
 package com.jarvis.perso
 
 import android.accessibilityservice.AccessibilityService
-import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Canvas
@@ -26,12 +25,13 @@ import android.view.View
 import android.view.ViewConfiguration
 import android.view.WindowInsets
 import android.view.WindowManager
-import android.view.animation.LinearInterpolator
 import android.widget.LinearLayout
 import android.widget.TextView
 import com.jarvis.perso.core.Box
 import kotlinx.coroutines.delay
 import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.exp
 import kotlin.math.hypot
 import kotlin.math.sin
 
@@ -344,9 +344,11 @@ internal class Pane(context: Context, private val accent: Int, private val finge
     }
 }
 
-/** Une vue qui bouge tant qu'elle est à l'écran, au rythme de la voix. */
-private abstract class LivelyView(context: Context) : View(context) {
-    private var loop: ValueAnimator? = null
+/**
+ * Une vue qui bouge tant qu'elle est à l'écran, au rythme de la voix, une image toutes les [everyMs]. Le mouvement est lent : redessiner aussi souvent
+ * que l'écran le permet ne se verrait pas, mais ralentirait l'application derrière et ferait chauffer le téléphone.
+ */
+private abstract class LivelyView(context: Context, private val everyMs: Long) : View(context) {
     private val still = Settings(context).calm
 
     /** De 0 à 1, en boucle. */
@@ -355,19 +357,23 @@ private abstract class LivelyView(context: Context) : View(context) {
     protected var level = 0f
         private set
 
-    override fun onAttachedToWindow() {
-        super.onAttachedToWindow()
-        loop = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = 2_600; repeatCount = ValueAnimator.INFINITE; interpolator = LinearInterpolator()
-            addUpdateListener { if (!still) beat = it.animatedFraction; level += (JarvisState.level.value - level) * 0.25f; invalidate() }
-            start()
+    private val step = object : Runnable {
+        override fun run() {
+            val gap = JarvisState.level.value - level
+            level += gap * (1 - exp(-everyMs / EASE_MS))
+            if (!still) beat = SystemClock.uptimeMillis() % LOOP_MS / LOOP_MS.toFloat()
+            if (!still || abs(gap) > 0.01f) invalidate()
+            postDelayed(this, everyMs)
         }
     }
 
-    override fun onDetachedFromWindow() { loop?.cancel(); loop = null; super.onDetachedFromWindow() }
+    override fun onAttachedToWindow() { super.onAttachedToWindow(); step.run() }
+    override fun onDetachedFromWindow() { removeCallbacks(step); super.onDetachedFromWindow() }
+
+    private companion object { const val LOOP_MS = 2_600L; const val EASE_MS = 40f }
 }
 
-private class MiniOrb(context: Context, private val accent: Int) : LivelyView(context) {
+private class MiniOrb(context: Context, private val accent: Int) : LivelyView(context, everyMs = 33) {
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
     private val line = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; color = accent; strokeCap = Paint.Cap.ROUND }
 
@@ -387,7 +393,7 @@ private class MiniOrb(context: Context, private val accent: Int) : LivelyView(co
 }
 
 /** Lueur discrète tout autour de l'écran, plus forte quand on parle. */
-private class GlowView(context: Context, private val accent: Int) : LivelyView(context) {
+private class GlowView(context: Context, private val accent: Int) : LivelyView(context, everyMs = 50) {
     private class Side(val left: Float, val top: Float, val right: Float, val bottom: Float, val paint: Paint)
     private var sides = emptyList<Side>()
 

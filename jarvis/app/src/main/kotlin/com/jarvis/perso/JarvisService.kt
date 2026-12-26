@@ -14,7 +14,6 @@ import android.net.ConnectivityManager
 import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
-import android.view.KeyEvent
 import androidx.annotation.VisibleForTesting
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
@@ -23,7 +22,6 @@ import androidx.lifecycle.lifecycleScope
 import com.jarvis.perso.JarvisState.Phase
 import com.jarvis.perso.core.Command
 import com.jarvis.perso.core.CommandParser
-import com.jarvis.perso.core.Direction
 import com.jarvis.perso.core.Echo
 import com.jarvis.perso.core.EyesMode
 import com.jarvis.perso.core.Facts
@@ -1163,16 +1161,12 @@ class JarvisService : LifecycleService() {
             slideVolume(gesture, nudge = true)
             return
         }
-        ui {
-            try {
-                bubble("${gesture.sign} ${act(gesture)}", 900)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Log.w("Jarvis", "Geste sans effet : $gesture", e)
-                // À voix haute : sans l'accès Accessibilité, la bulle ne peut pas s'afficher.
-                tell((e as? NotPossible)?.message ?: "Ce geste n'a pas marché.")
-            }
+        try {
+            bubble("${gesture.sign} ${actions.hand(gesture)}", 900)
+        } catch (e: Exception) {
+            Log.w("Jarvis", "Geste sans effet : $gesture", e)
+            // À voix haute : sans l'accès Accessibilité, la bulle ne peut pas s'afficher.
+            tell((e as? NotPossible)?.message ?: "Ce geste n'a pas marché.")
         }
     }
 
@@ -1194,14 +1188,6 @@ class JarvisService : LifecycleService() {
                 volumeGesture = null
             }
         }
-    }
-
-    private suspend fun act(gesture: Gesture): String = when (gesture) {
-        Gesture.POINT_UP -> { actions.run(Command.Swipe(Direction.UP)); "Suivant" }
-        Gesture.OPEN_PALM -> { actions.mediaKey(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE); "Pause / lecture" }
-        Gesture.FIST -> { actions.run(Command.Back); "Retour" }
-        Gesture.LOVE -> { actions.run(Command.Home); "Accueil" }
-        Gesture.THUMB_UP, Gesture.THUMB_DOWN, Gesture.VICTORY -> "" // Traités dans onGesture.
     }
 
     /** ✌️ vu pendant que la caméra guettait. */

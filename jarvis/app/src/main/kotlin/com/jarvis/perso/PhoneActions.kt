@@ -28,6 +28,7 @@ import com.jarvis.perso.core.Command
 import com.jarvis.perso.core.CommandParser
 import com.jarvis.perso.core.Detours
 import com.jarvis.perso.core.Direction
+import com.jarvis.perso.core.Gesture
 import com.jarvis.perso.core.Labels
 import com.jarvis.perso.core.Listing
 import com.jarvis.perso.core.Match
@@ -739,6 +740,22 @@ class PhoneActions(
         }
         mediaKey(key)
         return ""
+    }
+
+    /**
+     * Un geste de la main agit tout de suite. Une commande lit d'abord l'écran, pour savoir ensuite s'il a changé : le doigt levé
+     * attendrait pour rien, et le geste suivant avec lui. Renvoie ce que Jarvis a fait.
+     */
+    fun hand(gesture: Gesture): String {
+        val what = when (gesture) {
+            Gesture.POINT_UP -> { done(control.swipe(Direction.UP), "Je n'arrive pas à glisser ici."); "Suivant" }
+            Gesture.OPEN_PALM -> { mediaKey(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE); return "Pause / lecture" }
+            Gesture.FIST -> { global(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK); "Retour" }
+            Gesture.LOVE -> { global(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_HOME); "Accueil" }
+            Gesture.THUMB_UP, Gesture.THUMB_DOWN, Gesture.VICTORY -> return "" // Le volume glisse, et ✌️ parle à Jarvis : le service s'en occupe.
+        }
+        finder.elsewhere()
+        return what
     }
 
     fun mediaKey(key: Int) {

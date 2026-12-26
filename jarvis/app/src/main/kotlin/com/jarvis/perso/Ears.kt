@@ -46,7 +46,8 @@ class Transcriber(
             featConfig = FeatureConfig(sampleRate = SAMPLE_RATE, featureDim = 80, dither = 0f),
             modelConfig = OnlineModelConfig(
                 transducer = OnlineTransducerModelConfig(encoder = "$dir/encoder.onnx", decoder = "$dir/decoder.onnx", joiner = "$dir/joiner.onnx"),
-                tokens = "$dir/tokens.txt", numThreads = 2, provider = "cpu",
+                // Un seul cœur : à deux, ils passent leur temps à s'attendre. Même texte, aussi vite, et deux fois moins de calcul.
+                tokens = "$dir/tokens.txt", numThreads = 1, provider = "cpu",
             ),
             enableEndpoint = false, decodingMethod = "greedy_search",
         ),
