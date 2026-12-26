@@ -235,13 +235,16 @@ private fun WakePage(what: String, time: String, now: LocalTime, locked: Boolean
             Text("%d:%02d".format(now.hour, now.minute), fontFamily = TitleFont, fontSize = 64.sp, color = MaterialTheme.colorScheme.primary)
             Text(what, fontFamily = TitleFont, fontSize = 24.sp, textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onBackground)
             if (watching) {
-                Hint("Je m'en occupe $time. Laisse-moi branché, sur cette page, et ne verrouille pas le téléphone.")
+                Say("Je m'en occupe $time. Laisse-moi branché, sur cette page, et ne verrouille pas le téléphone.")
                 if (!dim) SideButton("Ne plus rester éveillé", onClick = onQuit)
             } else if (locked) {
-                Hint("Prévu $time. Déverrouille ton téléphone, je m'occupe du reste.")
+                Say("Prévu $time. Déverrouille ton téléphone, je m'occupe du reste.")
                 MainButton("Déverrouiller", onClick = onUnlock)
                 SideButton("Pas maintenant", onClick = onQuit)
-            } else Hint("C'est l'heure, je m'en occupe.")
+            } else Say("C'est l'heure, je m'en occupe.")
         }
     }
 }
+
+@Composable
+private fun Say(text: String) = Text(text, fontSize = 15.sp, lineHeight = 22.sp, textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant)
