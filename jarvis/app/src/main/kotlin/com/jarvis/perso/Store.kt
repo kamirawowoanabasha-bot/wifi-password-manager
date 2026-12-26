@@ -140,7 +140,7 @@ class Store(
     /** Le nom de l'application : ce que le Play Store écrit d'abord sur une ligne, avant son éditeur, sa note… */
     private fun titleOf(element: Element): String {
         fun first(node: Node): String? = (node.info.text?.takeIf { it.isNotBlank() } ?: node.info.contentDescription?.takeIf { it.isNotBlank() })?.toString() ?: node.inside.filter { it.visible }.firstNotNullOfOrNull(::first)
-        return (first(element.piece) ?: element.label).trim().lineSequence().first().substringBefore(" · ").trim().take(80)
+        return (first(element.piece) ?: element.label).trim().replace(KIND, "").lineSequence().first().substringBefore(" · ").trim().take(80)
     }
 
     /** Appuie sur [row], et attend sa page. */
@@ -289,6 +289,8 @@ class Store(
         /** Ce que dit le Play Store quand il n'a pas de page à montrer. */
         private val TROUBLE = setOf(Page.OFFLINE, Page.ACCOUNT, Page.REFUSED)
         /** « Discord - Discute et joue », « Shazam : trouve la musique » : le nom, puis ce que l'éditeur ajoute. */
+        /** « Application : Discord », pour ceux qui écoutent leur écran. */
+        private val KIND = Regex("^(?:application|appli|app|jeu|game) ?: ", RegexOption.IGNORE_CASE)
         private val HEAD = Regex("\\s[-–—|]\\s|\\s?[:,(]\\s?|\\s?®")
         private const val LOOK_MS = 250L
         private const val SETTLED_MS = 1_200L

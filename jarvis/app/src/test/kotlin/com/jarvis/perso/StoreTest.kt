@@ -106,6 +106,20 @@ class StoreTest {
         assertEquals(answer, downloads.toList(), store.downloads)
     }
 
+    // --- Son nom sur le Play Store ---
+
+    @Test fun reconnait_le_titre_que_l_editeur_a_ecrit() {
+        val titles = mapOf(
+            "Solo Leveling:Arise" to listOf("Solo Leveling:Arise", "Solo Leveling: ARISE", "Solo Leveling:Arise – 2e anniversaire", "Solo Leveling:Arise (Noël)"),
+            "TikTok" to listOf("TikTok", "TikTok: Vidéos, Lives & Musique", "TikTok - Videos, Shop & LIVE"), "Discord" to listOf("Discord", "Discord - Talk, Play, Hang Out", "Discord – Discutez, jouez, traînez"),
+            "leboncoin" to listOf("leboncoin, petites annonces"), "Waze" to listOf("Waze Navigation et Trafic", "Waze GPS et Info trafic en live"), "WhatsApp" to listOf("WhatsApp Messenger"), "Vinted" to listOf("Vinted: vêtements d'occasion", "Vinted : mode et maison"),
+            "Uber Eats" to listOf("Uber Eats : livraison de repas"), "CapCut" to listOf("CapCut - Video Editor", "CapCut : montage vidéo"), "Shazam" to listOf("Shazam: Trouver des musiques"), "Duolingo" to listOf("Duolingo - Leçons de langues"),
+        )
+        for ((name, shown) in titles) for (title in shown) assertTrue("« $title » pour « $name » : ${Wanted(name, exact = true).note(title)}", Wanted(name, exact = true).note(title) >= 0.88)
+        val others = mapOf("Solo Leveling:Arise" to listOf("Solo Leveling Wallpapers", "Solo Max Level", "Solo Knight", "Leveling Solo RPG"), "Discord" to listOf("Discover", "Dis Cord Bots"), "WhatsApp" to listOf("Chat pour toi"), "Uber Eats" to listOf("Uber - Demander un trajet"))
+        for ((name, shown) in others) for (title in shown) assertTrue("« $title » n'est pas « $name » : ${Wanted(name, exact = true).note(title)}", Wanted(name, exact = true).note(title) < 0.88)
+    }
+
     // --- Tout de suite ---
 
     @Test fun telecharge_un_jeu_connu_sans_toucher_aux_autres() {
