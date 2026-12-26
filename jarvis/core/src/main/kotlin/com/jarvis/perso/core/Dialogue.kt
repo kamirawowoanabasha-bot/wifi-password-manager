@@ -69,12 +69,14 @@ object Pause {
     }
 
     /** Un ordre qui se termine par du texte libre peut toujours continuer. */
-    private fun complete(command: Command) = when (command) {
+    private fun complete(command: Command): Boolean = when (command) {
         is Command.SendMessage, is Command.TypeText, is Command.WebSearch, is Command.SearchHere, is Command.SearchBar, Command.Enter, is Command.PlayOn, is Command.Navigate, is Command.Call, is Command.Click,
         is Command.Teach, is Command.Routine, is Command.Remember, is Command.Forget, is Command.Remind, is Command.Look, is Command.OpenApp, is Command.Pick, is Command.Show,
         // « Rentre dans le son… Bottega », « mets les paroles… de Bottega ».
         is Command.OpenPlayer, is Command.Lyrics, is Command.ScrollTo -> false
         is Command.AskAi -> command.question == null
+        is Command.Install -> false
+        is Command.Later -> CommandParser.plan(command.orders).all { it.command != null && complete(it.command) }
         else -> true
     }
 }

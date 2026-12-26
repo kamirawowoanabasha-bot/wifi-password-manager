@@ -70,6 +70,9 @@ class FakePhone(private val app: Application) {
     val apps = mutableMapOf<String, () -> Unit>()
     /** Ce que fait le téléphone quand on lui demande une action, sans dire à quelle application. */
     val intents = mutableMapOf<String, () -> Unit>()
+    /** La dernière demande d'ouverture. */
+    var asked: Intent? = null
+        private set
     /** La touche Retour. */
     var back: () -> Unit = {}
     /** Une petite fenêtre par-dessus l'application : une question, un menu. */
@@ -145,6 +148,7 @@ class FakePhone(private val app: Application) {
             shadowOf(control as AccessibilityService).globalActionsPerformed.let { list -> val recent = list.drop(actions); actions = list.size; if (AccessibilityService.GLOBAL_ACTION_BACK in recent) back(); if (AccessibilityService.GLOBAL_ACTION_HOME in recent) if (homing == 0L) goHome() else later(homing, ::goHome) }
             generateSequence { shadowOf(app).nextStartedActivity }.forEach { intent ->
                 fresh = intent.flags and Intent.FLAG_ACTIVITY_CLEAR_TASK != 0
+                asked = intent
                 (apps[intent.`package` ?: intent.component?.packageName] ?: intents[intent.action])?.invoke()
                 fresh = false
             }

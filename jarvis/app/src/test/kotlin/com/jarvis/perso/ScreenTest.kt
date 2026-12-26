@@ -166,6 +166,35 @@ class ScreenTest {
         Pack.VOICE.state.value = PackStore.Status.Absent
     }
 
+    @Test fun `ce que Jarvis fera tout seul`() {
+        installed()
+        val reminders = Reminders(app).apply { clear(); reminders(this).forEach(::remove) }
+        val errand = reminders.add("Télécharger Solo Leveling:Arise", System.currentTimeMillis() + 3 * 3_600_000L, "va sur PlayStore télécharge solo leveling arise")
+        open {
+            tab("Réglages"); tap("Rappels")
+            rule.onNodeWithText("Télécharger Solo Leveling:Arise").assertExists()
+            rule.onNodeWithText("Rester éveillé jusque-là").assertExists()
+            shot("60-prevu")
+        }
+        fun wake(watch: Boolean, block: () -> Unit) = ActivityScenario.launch<WakeActivity>(WakeActivity.intent(app, watch)).use { block() }
+        wake(watch = true) {
+            rule.onNodeWithText("Télécharger Solo Leveling:Arise").assertExists()
+            rule.onNodeWithText("Ne plus rester éveillé").assertExists()
+            shot("61-page-noire")
+        }
+        // C'est l'heure, et le téléphone est verrouillé par un code.
+        reminders.remove(errand)
+        reminders.add("Télécharger Solo Leveling:Arise", System.currentTimeMillis() - 1_000, "télécharge solo leveling arise")
+        shadowOf(app.getSystemService(android.app.KeyguardManager::class.java)).apply { setKeyguardLocked(true); setIsDeviceLocked(true); setIsDeviceSecure(true) }
+        wake(watch = false) {
+            rule.onNodeWithText("Déverrouiller").assertExists()
+            shot("62-c-est-l-heure")
+        }
+        shadowOf(app.getSystemService(android.app.KeyguardManager::class.java)).apply { setKeyguardLocked(false); setIsDeviceLocked(false); setIsDeviceSecure(false) }
+        reminders(reminders).forEach(reminders::remove)
+    }
+    private fun reminders(from: Reminders) = from.all.toList()
+
     @Test fun `apprendre ma voix`() {
         installed()
         settings.heardNames = setOf("J’arrive", "Leur vie")

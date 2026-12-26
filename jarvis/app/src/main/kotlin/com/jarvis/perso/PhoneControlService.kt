@@ -2,6 +2,10 @@ package com.jarvis.perso
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.Bitmap
 import android.graphics.Path
 import android.graphics.PointF
@@ -15,6 +19,7 @@ import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction
 import android.view.accessibility.AccessibilityWindowInfo
+import androidx.core.content.ContextCompat
 import com.jarvis.perso.core.Box
 import com.jarvis.perso.core.Direction
 import com.jarvis.perso.core.Listing
@@ -314,12 +319,20 @@ class PhoneControlService : AccessibilityService() {
         val settings = Settings(this)
         settings.hadControl = true
         if (settings.wasRunning && !JarvisState.running.value) Notifications.offerRestart(this)
+        if (!watching) { watching = true; ContextCompat.registerReceiver(this, unlock, IntentFilter(Intent.ACTION_USER_PRESENT), ContextCompat.RECEIVER_NOT_EXPORTED) }
     }
+
+    /** Le téléphone vient d'être déverrouillé : ce qui était prévu et n'attendait que ça peut se faire. */
+    private val unlock = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) { if (Reminders(context).due().isNotEmpty()) Errands.wake(this@PhoneControlService) }
+    }
+    private var watching = false
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) = Unit
     override fun onInterrupt() = Unit
 
     override fun onDestroy() {
+        if (watching) { watching = false; unregisterReceiver(unlock) }
         overlay.release()
         if (instance === this) instance = null
         JarvisState.controlEnabled.value = false
@@ -584,6 +597,8 @@ class PhoneControlService : AccessibilityService() {
     fun showBubble(text: String, action: String = "✕", onTap: () -> Unit) = overlay.show(text, action, onTap)
     fun hideBubble() = overlay.hide()
     fun glow(on: Boolean) = overlay.glow(on)
+    /** Empêche l'écran de s'éteindre pendant qu'il travaille : ses appuis ne comptent pas comme ceux d'un doigt. */
+    fun awake(on: Boolean) = overlay.awake(on)
 
     /** La vitre qui voit les doigts à la place de l'application, ou null pour l'enlever. */
     fun pane(fingers: Fingers?) { through = THROUGH_MS; overlay.pane(fingers) }

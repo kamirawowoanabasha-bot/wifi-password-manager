@@ -79,6 +79,8 @@ internal object Slips {
         "(^|[,.;:] ?|$START(?:et|puis|ensuite|tu) )d[ée]fi\\p{L}{0,2} (?=jusqu)" to "$1défile ",
         "$START(barre (?:tout )?)en bass?es?$END" to "$1en bas",
         "^clics? sur " to "clique sur ",
+        // « Six heures » s'écrit parfois « 6x heures ».
+        "$START(\\d{1,2})x (?=heures?$END)" to "$1 ",
         "$START((?:ouvre|mets?|affiche) $SONG) (?:en ?gr[aei]n\\p{L}*|(?:d['’]|n['’]|nom |en |dans )?(?:un )?grand|d['’]encre)$NEXT" to "$1 en grand",
     ).map { (heard, said) -> Regex(heard, RegexOption.IGNORE_CASE) to said }
 

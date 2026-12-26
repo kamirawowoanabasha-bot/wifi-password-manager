@@ -20,6 +20,12 @@ sealed interface Command {
     data class Remind(val what: String, val at: Moment?) : Command
     data object ReadReminders : Command
     data object CancelReminders : Command
+    /** « À 6 h 30, [orders] » : à faire tout seul, le moment venu. */
+    data class Later(val at: Moment, val orders: String) : Command
+    /** « Annule ce que tu dois faire à 6 h 30 ». [at] est nul pour tout ce qui est prévu. */
+    data class CancelLater(val at: Moment? = null) : Command
+    /** « Télécharge [app] » : depuis le Play Store, si elle est gratuite. */
+    data class Install(val app: String) : Command
     data class MediaControl(val action: Media) : Command
     /** [service] est vide si l'utilisateur ne l'a pas dit : « mets le son Bottega ». */
     data class PlayOn(val query: String, val service: String) : Command
@@ -106,7 +112,7 @@ sealed interface Command {
 
 /** Rien à voir avec l'écran : inutile d'attendre avant, ou après. */
 val Command.standsAlone: Boolean get() = when (this) {
-    is Command.Volume, is Command.Torch, is Command.Alarm, is Command.Timer, is Command.Remind, Command.ReadReminders, Command.CancelReminders, Command.Time, Command.Date, Command.Battery,
+    is Command.Volume, is Command.Torch, is Command.Alarm, is Command.Timer, is Command.Remind, Command.ReadReminders, Command.CancelReminders, is Command.Later, is Command.CancelLater, Command.Time, Command.Date, Command.Battery,
     is Command.Remember, Command.Recall, is Command.Forget, Command.Keep, is Command.Teach, is Command.Routine, is Command.Gestures, Command.CameraOff, Command.Greeting, Command.Help, Command.Stop, Command.Sleep -> true
     else -> false
 }
@@ -115,7 +121,7 @@ val Command.standsAlone: Boolean get() = when (this) {
 val Command.needsCalm: Boolean get() = !standsAlone && !waits && this !is Command.SearchHere && this != Command.Enter
 
 /** Cherche lui-même ce qu'il lui faut à l'écran, aussi longtemps que nécessaire. */
-val Command.waits: Boolean get() = this is Command.Click || this is Command.Pick || this is Command.OpenApp || this is Command.OpenPlayer || this is Command.Lyrics || this is Command.ScrollTo || this is Command.SearchBar || this is Command.TypeText
+val Command.waits: Boolean get() = this is Command.Install || this is Command.Click || this is Command.Pick || this is Command.OpenApp || this is Command.OpenPlayer || this is Command.Lyrics || this is Command.ScrollTo || this is Command.SearchBar || this is Command.TypeText
 
 /** Agit sur ce qui est affiché : sans la bonne page, il ferait n'importe quoi. */
 val Command.dependsOnScreen: Boolean get() = when (this) {
@@ -138,7 +144,7 @@ val Command.leads: Boolean get() = when (this) {
     is Command.OpenApp -> !inside
     is Command.SearchHere -> phone
     is Command.SearchBar -> phone
-    is Command.OpenSettings, is Command.PlayOn, is Command.WebSearch, is Command.Navigate, Command.Home -> true
+    is Command.OpenSettings, is Command.PlayOn, is Command.WebSearch, is Command.Navigate, is Command.Install, Command.Home -> true
     else -> false
 }
 
@@ -148,7 +154,7 @@ val Command.aboutLast: Boolean get() = this == Command.Keep || this is Command.A
 /** Peut faire partie de ce qu'on montre à Jarvis : agit sur le téléphone, et voudra dire la même chose la prochaine fois. */
 val Command.repeats: Boolean get() = when (this) {
     is Command.Teach, is Command.Routine, is Command.Show, is Command.Remember, Command.Recall, is Command.Forget, Command.Keep, is Command.AskAi, is Command.Remind, Command.ReadReminders, Command.CancelReminders,
-    is Command.Gestures, Command.CameraOff, is Command.Look, Command.Time, Command.Date, Command.Battery, Command.ReadNotifications, Command.ReadScreen, Command.AnswerCall, Command.HangUp,
+    is Command.Later, is Command.CancelLater, is Command.Install, is Command.Gestures, Command.CameraOff, is Command.Look, Command.Time, Command.Date, Command.Battery, Command.ReadNotifications, Command.ReadScreen, Command.AnswerCall, Command.HangUp,
     Command.Stop, Command.Again, Command.Sleep, Command.Help, Command.Greeting -> false
     else -> true
 }

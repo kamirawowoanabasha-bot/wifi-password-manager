@@ -51,6 +51,8 @@ class AgentHands(
     private val trail: Trail = Trail(),
     /** Fait une routine que l'utilisateur vient de dire, et renvoie ce qu'elle répond. Null si ce n'en est pas une. */
     private val routine: suspend (String) -> String? = { null },
+    /** Note ce qu'il faudra faire plus tard, et renvoie ce qu'il faut en dire. */
+    private val later: suspend (Command.Later) -> String = { throw NotPossible("Je ne peux rien prévoir pour l'instant.") },
 ) : Hands {
     private var seen: Screen? = null
 
@@ -245,7 +247,10 @@ class AgentHands(
             when (command) {
                 is Command.TypeText, is Command.SearchHere, is Command.SearchBar -> return ToolResult("Utilise tap ou type_text.", isError = true)
                 is Command.Teach, is Command.Gestures, Command.CameraOff, is Command.Look, Command.Stop, Command.Sleep, Command.Again,
-                is Command.Remember, Command.Recall, is Command.Forget, Command.Keep, is Command.AskAi, is Command.Routine, is Command.Show, Command.CancelReminders -> return ToolResult("Ordre réservé à l'utilisateur.", isError = true)
+                is Command.Remember, Command.Recall, is Command.Forget, Command.Keep, is Command.AskAi, is Command.Routine, is Command.Show, Command.CancelReminders, is Command.CancelLater -> return ToolResult("Ordre réservé à l'utilisateur.", isError = true)
+                // « À 6 h 30, télécharge… » : il s'en souviendra, et le fera tout seul.
+                is Command.Later -> { trail.once = true; return ToolResult(later(command)) }
+                is Command.Install -> { trail.once = true; if (!confirm("Je télécharge ${command.app} ?")) return REFUSED }
                 is Command.Call -> if (!confirm("J'appelle ${command.contact} ?")) return REFUSED
                 Command.ReadScreen -> return look()
                 Command.Enter -> { if (!enter()) return REFUSED; continue }

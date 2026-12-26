@@ -29,6 +29,7 @@ import com.jarvis.perso.core.EyesMode
 import com.jarvis.perso.core.Facts
 import com.jarvis.perso.core.Gesture
 import com.jarvis.perso.core.Hearing
+import com.jarvis.perso.core.Moment
 import com.jarvis.perso.core.NameLearner
 import com.jarvis.perso.core.Phrasebook
 import com.jarvis.perso.core.Questions
@@ -51,11 +52,14 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
+import java.time.Instant
 import java.time.LocalDate
+import java.time.ZoneId
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -210,6 +214,7 @@ class JarvisService : LifecycleService() {
             if (!goForeground()) { shutDown(); return START_NOT_STICKY }
             JarvisState.running.value = true
             JarvisState.phase.value = Phase.LOADING
+            visiting = action == ACTION_ERRAND && !settings.wasRunning
             settings.wasRunning = true
             if (micEnabled) { ears.start(); plugEngines(); lifecycleScope.launch(Dispatchers.Default) { actions.warmUp() } }
             guard()
@@ -230,6 +235,7 @@ class JarvisService : LifecycleService() {
             ACTION_GESTURES -> ui { tell(changeEyes(if (JarvisState.eyes.value == EyesMode.ON) EyesMode.OFF else EyesMode.ON)) }
             ACTION_GUARD -> if (settings.guardGesture) { cameraRefused = false; guard() } else if (JarvisState.eyes.value == EyesMode.GUARD) ui { setEyes(EyesMode.OFF) }
             ACTION_REMIND -> remind(text)
+            ACTION_ERRAND -> errand(intent.getIntExtra(EXTRA_ID, -1))
             ACTION_LESSON -> teach()
             ACTION_LESSON_OVER -> endLesson()
             ACTION_SAMPLE -> { cancelWork(); job = lifecycleScope.launch { JarvisState.phase.value = Phase.SPEAKING; speak(text); idle() } }
@@ -497,7 +503,7 @@ class JarvisService : LifecycleService() {
         return ToolResult(answers.joinToString(" ").ifEmpty { "Fait." })
     }
 
-    private fun hands(trail: Trail = Trail()) = AgentHands(actions, ::confirm, ::photo, ::progress, trail, ::routineFromAi)
+    private fun hands(trail: Trail = Trail()) = AgentHands(actions, ::confirm, ::photo, ::progress, trail, ::routineFromAi, ::schedule)
 
     /** Montre ce qu'il fait dans les applications, étape par étape. [keep] : le garde dans la discussion. */
     private fun progress(step: String, keep: Boolean = true) {
@@ -520,6 +526,7 @@ class JarvisService : LifecycleService() {
         job?.cancel()
         job = null
         written = false
+        errand = null
         JarvisState.doing.value = ""
     }
 
@@ -527,10 +534,14 @@ class JarvisService : LifecycleService() {
     private fun stopEverything() { cancelWork(); bubble(null); idle() }
 
     /** [audio] : la demande telle qu'elle a été dite, pour qu'une IA puisse la réécouter. [typed] : elle a été écrite. [draft] : ce que la petite oreille en avait d'abord écrit. */
-    private fun handle(text: String, audio: FloatArray? = null, typed: Boolean = false, draft: Draft? = null) {
+    private fun handle(text: String, audio: FloatArray? = null, typed: Boolean = false, draft: Draft? = null, due: Reminder? = null) {
         if (judge(text, called = true)) return
         cancelWork()
         written = typed
+        errand = due
+        told = false
+        actions.store.alone = due != null
+        if (due == null) visiting = false
         this.draft = draft
         // Une routine s'affiche sous le nom qu'il lui a donné, même mal entendu : il voit ce qui a été compris.
         val shown = if (typed) text else routines.find(text)?.name ?: text
@@ -541,6 +552,7 @@ class JarvisService : LifecycleService() {
         duck()
         bubble("⏳ $shown")
         job = lifecycleScope.launch {
+            if (due != null) PhoneControlService.instance?.awake(true)
             try {
                 process(text, audio)
             } catch (e: CancellationException) {
@@ -553,6 +565,14 @@ class JarvisService : LifecycleService() {
             } catch (e: Exception) {
                 Log.e("Jarvis", "Échec de « $text »", e)
                 say("Désolé, ça n'a pas marché.")
+            } finally {
+                if (due != null) PhoneControlService.instance?.awake(false)
+            }
+            if (due != null) {
+                if (!told) Errands.notify(this@JarvisService, due, "C'est fait.")
+                errand = null
+                // Il était éteint : il ne se rallumait que pour ça.
+                if (visiting) { settings.wasRunning = false; shutDown(); return@launch }
             }
             JarvisState.doing.value = ""
             if (!armed.open) { followUp(); idle() }
@@ -630,6 +650,7 @@ class JarvisService : LifecycleService() {
         is Command.AskAi -> askAi(command.question)
         is Command.Routine -> learn(command)
         is Command.Show -> show(command.name)
+        is Command.Later -> schedule(command)
         Command.Again -> null
         is Command.Call -> if (careful && !confirm("J'appelle ${command.contact} ?")) "D'accord, je n'appelle pas." else actions.run(command, patient, careful)
         else -> actions.run(command, patient, careful)
@@ -835,6 +856,66 @@ class JarvisService : LifecycleService() {
         return "D'accord. Quand tu diras « $name », je ferai : ${routine.orders}."
     }
 
+    // --- À une heure donnée ---
+
+    /** « À 6 h 30, va sur le Play Store et télécharge… » : vérifie tout de suite que ce sera possible, le note, et renvoie ce qu'il faut dire. */
+    private suspend fun schedule(command: Command.Later): String {
+        val reminders = Reminders(this)
+        // Vérifier prend quelques secondes : « dans dix minutes » compte à partir de maintenant.
+        var at = reminders.timeOf(command.at)
+        val plan = CommandParser.plan(command.orders)
+        plan.firstOrNull { it.command == null }?.let { if (!settings.hasApiKey) return "Je ne sais pas faire « ${it.text} ». Redis-moi l'heure, puis des ordres que je connais." }
+        if (PhoneControlService.instance == null) throw NotPossible(KeepAlive.controlProblem(this))
+        // « À 6 h 30 », dit dans la journée : ce soir, ou demain matin ? Se tromper de moment, ici, c'est ne pas le faire.
+        val hour = Instant.ofEpochMilli(at).atZone(ZoneId.systemDefault())
+        if ((command.at as? Moment.At)?.let { it.day == 0 && hour.hour == it.hour + 12 } == true && !confirm("Tu veux dire ${reminders.spell(at)} ?")) at = hour.plusHours(12).toInstant().toEpochMilli()
+        val time = if (command.at is Moment.In) reminders.describe(at) else reminders.spell(at)
+        val apps = plan.mapNotNull { (it.command as? Command.Install)?.app }
+        val here = MainActivity.visible
+        var doubt = ""
+        val titles = apps.map { app ->
+            try { if (unlocked()) actions.store.rehearse(app) else actions.store.identify(app) } catch (e: NotYet) {
+                // Internet est peut-être coupé la nuit, et c'est justement pour ça qu'il attend le matin.
+                doubt = " Je n'ai pas pu le vérifier d'avance : ${e.message?.replaceFirstChar(Char::lowercase)}"
+                actions.store.identify(app)
+            }
+        }
+        // La question et le résultat se lisent mieux là où il a écrit sa demande.
+        if (here && !MainActivity.visible) (PhoneControlService.instance ?: this).startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        val only = plan.size == apps.size
+        val what = if (only) "Télécharger ${titles.joinToString(" et ")}" else command.orders.trim().replaceFirstChar(Char::uppercase)
+        reminders.add(what, at, command.orders)
+        val noted = (if (only) "C'est noté : $time, je télécharge ${titles.joinToString(" et ")}." else "C'est noté. ${time.replaceFirstChar(Char::uppercase)}, je ferai : ${command.orders.trim()}.") + doubt
+        val locks = getSystemService(KeyguardManager::class.java).isDeviceSecure && plan.any { step -> step.command?.let(PhoneActions::allowedWhenLocked) != true }
+        if (!locks) return noted
+        // Jarvis ne tape jamais le code du téléphone : soit il reste éveillé, soit l'utilisateur déverrouille.
+        val ring = "Ton téléphone a un code : $time, je sonnerai. Déverrouille-le, et je ferai le reste."
+        if (at - System.currentTimeMillis() > AWAKE_MS || !unlocked()) return "$noted $ring"
+        if (!confirm("$noted Mais ton téléphone se verrouille, et je ne peux pas taper ton code. Tu veux que je reste éveillé jusque-là, sur une page noire ?")) return "D'accord. $ring"
+        (PhoneControlService.instance ?: this).startActivity(WakeActivity.intent(this, watch = true))
+        val plugged = getSystemService(android.os.BatteryManager::class.java).isCharging
+        return "D'accord, je reste éveillé. ${if (plugged) "Laisse-moi branché" else "Branche-moi"}, et ne verrouille pas le téléphone."
+    }
+
+    /** Ce qui était prévu, et que Jarvis est en train de faire. */
+    private var errand: Reminder? = null
+    private var told = false
+    /** L'utilisateur l'avait éteint : il ne s'est rallumé que pour faire ce qui était prévu. */
+    private var visiting = false
+
+    /** L'heure est venue. S'il est occupé, il finit d'abord. */
+    private fun errand(id: Int) {
+        val due = Reminders(this).ring(id) ?: return
+        ui {
+            withTimeoutOrNull(30_000) { JarvisState.phase.first { it == Phase.WAITING || it == Phase.LOADING } }
+            if (!JarvisState.running.value) return@ui
+            if (talk.active) { talk.leave(); withTimeoutOrNull(8_000) { while (talk.active) delay(100) } }
+            val orders = due.orders.orEmpty()
+            // Un téléchargement se fait sans un mot : à cette heure-là, on dort peut-être. La notification le dira.
+            handle(orders, typed = CommandParser.plan(orders).any { it.command is Command.Install }, due = due)
+        }
+    }
+
     private fun remind(what: String) = ui {
         withTimeoutOrNull(30_000) { JarvisState.phase.first { it == Phase.WAITING } }
         if (!JarvisState.running.value) return@ui
@@ -994,7 +1075,7 @@ class JarvisService : LifecycleService() {
     private suspend fun setEyes(mode: EyesMode): Boolean {
         var result = mode
         try {
-            val open = mode == EyesMode.ON || mode == EyesMode.GUARD && getSystemService(PowerManager::class.java).isInteractive
+            val open = mode == EyesMode.ON || mode == EyesMode.GUARD && getSystemService(PowerManager::class.java).isInteractive && !WakeActivity.resting.value
             if (open) eyes.watchGestures() else eyes.stopGestures()
             eyes.guard = mode == EyesMode.GUARD
         } catch (e: CancellationException) { throw e } catch (e: Exception) {
@@ -1128,6 +1209,7 @@ class JarvisService : LifecycleService() {
         JarvisState.answer.value = text
         JarvisState.phase.value = Phase.SPEAKING
         Chat.add(Chat.Who.JARVIS, text)
+        errand?.let { told = true; Errands.notify(this, it, text) }
         bubble("💬 $text")
         speak(text)
         // Si Jarvis pose une question, on peut lui répondre directement.
@@ -1228,6 +1310,7 @@ class JarvisService : LifecycleService() {
                 .distinctUntilChanged().collect { busy -> PhoneControlService.instance?.glow(busy && settings.glow); drawBubble() }
         }
         lifecycleScope.launch { MainActivity.front.collect { if (showing != null) drawBubble() } }
+        lifecycleScope.launch { WakeActivity.resting.drop(1).collect { if (JarvisState.eyes.value == EyesMode.GUARD) setEyes(EyesMode.GUARD) } }
         lifecycleScope.launch {
             combine(JarvisState.live, JarvisState.phase, JarvisState.heard, JarvisState.answer, JarvisState.doing) { live, phase, heard, answer, doing ->
                 when {
@@ -1280,6 +1363,9 @@ class JarvisService : LifecycleService() {
         const val ACTION_YES = "yes"
         const val ACTION_NO = "no"
         const val ACTION_REMIND = "remind"
+        /** L'heure de faire ce qui était prévu. */
+        const val ACTION_ERRAND = "errand"
+        private const val EXTRA_ID = "id"
         /** « Regarde-moi faire », avec la phrase qui le refera ; puis la fin de la leçon, retenue ou oubliée. */
         const val ACTION_SHOW = "show"
         const val ACTION_SHOWN = "shown"
@@ -1303,6 +1389,8 @@ class JarvisService : LifecycleService() {
         private val DONE = Regex("(?:voila )?(?:c est (?:fait|bon)|fait|voila)(?: voila)?")
         private const val OUTDATED = "Les gestes retenus la dernière fois ne marchent plus : "
         private const val FOLLOW_MS = 6_000L
+        /** Au-delà, il ne propose pas de garder l'écran allumé. */
+        private const val AWAKE_MS = 14 * 3_600_000L
         private const val MISSED_MS = 180_000L
         /** Personne ne lit plus : l'entraînement s'arrête, pour que Jarvis réponde de nouveau. */
         private const val READER_MS = 60_000L
@@ -1314,6 +1402,12 @@ class JarvisService : LifecycleService() {
         fun send(context: Context, action: String? = null, text: String? = null) {
             val intent = Intent(context, JarvisService::class.java).setAction(action).putExtra(EXTRA_TEXT, text)
             if (JarvisState.running.value) context.startService(intent) else if (action != ACTION_STOP) ContextCompat.startForegroundService(context, intent)
+        }
+
+        /** Fait maintenant ce qui était prévu sous ce numéro. */
+        fun errand(context: Context, id: Int) {
+            val intent = Intent(context, JarvisService::class.java).setAction(ACTION_ERRAND).putExtra(EXTRA_ID, id)
+            if (JarvisState.running.value) context.startService(intent) else ContextCompat.startForegroundService(context, intent)
         }
     }
 }

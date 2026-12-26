@@ -6,6 +6,8 @@ import android.graphics.Rect
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import androidx.test.core.app.ApplicationProvider
+import com.jarvis.perso.core.Command
+import com.jarvis.perso.core.Moment
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.After
@@ -102,6 +104,20 @@ class SafetyTest {
         assertTrue("deux boutons pareils : il ne choisit pas au hasard", "Plusieurs éléments" in steps("tap" to "Supprimer la photo").text)
         show("fr.boursorama.android", node("fr.boursorama.android", "Virement", clickable = true))
         assertTrue(steps("tap" to "Virement").isError); assertFalse(clicked("Virement"))
+    }
+
+    @Test fun `l'IA ne telecharge rien sans accord, mais peut noter ce qui est pour plus tard`() {
+        assertTrue(run("phone_command", "command" to "télécharge Discord").isError)
+        assertEquals(listOf("Je télécharge Discord ?"), questions)
+        val noted = mutableListOf<Command.Later>()
+        val hands = AgentHands(PhoneActions(app) { false }, { questions += it; accept }, { ByteArray(0) }, later = { noted += it; "C'est noté." })
+        fun order(text: String) = runBlocking { hands.run("phone_command", JSONObject().put("command", text)) }
+        val answer = order("à 6 heures 30, télécharge Discord")
+        assertFalse(answer.isError)
+        assertEquals("C'est noté.", answer.text)
+        assertEquals(listOf(Command.Later(Moment.At(6, 30), "télécharge Discord")), noted)
+        assertTrue("Ce qui est prévu, seul l'utilisateur l'annule", order("annule ce que tu dois faire").isError)
+        assertEquals(1, noted.size)
     }
 
     @Test fun `un appel decide par l'IA demande toujours l'accord`() {

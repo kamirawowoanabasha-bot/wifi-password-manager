@@ -32,6 +32,7 @@ import com.jarvis.perso.core.Labels
 import com.jarvis.perso.core.Listing
 import com.jarvis.perso.core.Match
 import com.jarvis.perso.core.Media
+import com.jarvis.perso.core.Moment
 import com.jarvis.perso.core.NameMatcher
 import com.jarvis.perso.core.Numbers
 import com.jarvis.perso.core.Recipes
@@ -44,7 +45,9 @@ import com.jarvis.perso.core.VolumeFader
 import com.jarvis.perso.core.leads
 import com.jarvis.perso.core.normalize
 import com.jarvis.perso.core.standsAlone
+import java.time.Instant
 import java.time.LocalDateTime
+import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
@@ -53,7 +56,9 @@ import kotlinx.coroutines.delay
 import android.provider.Settings as AndroidSettings
 
 /** Action impossible, avec l'explication à dire. [aiMayHelp] : l'IA peut tenter autrement. */
-class NotPossible(message: String, val aiMayHelp: Boolean = false) : Exception(message)
+open class NotPossible(message: String, val aiMayHelp: Boolean = false) : Exception(message)
+/** Pas maintenant, mais ça marchera peut-être plus tard. */
+class NotYet(message: String) : NotPossible(message)
 
 class PhoneActions(
     private val context: Context,
@@ -76,6 +81,7 @@ class PhoneActions(
     private val finder = Finder({ control }, tell, confirm, paths, ::restart)
     private val music by lazy { Music(finder, bars, paths, tell, confirm) { query, field -> ask(query, field) } }
     private val player = Player({ control }, finder, tell)
+    val store = Store(context, { control }, finder, tell, confirm, owned = { name -> listApps().firstOrNull { normalize(it.label) == normalize(name) }?.label }) { launch(it) }
     private val bars = SearchBars({ control }, finder, settings, ::isHome) { runCatching { launch(Intent(SearchManager.INTENT_ACTION_GLOBAL_SEARCH)) }.isSuccess }
     /** L'ordre précédent a ouvert une recherche : ce qu'on y écrit remplace l'ancienne. */
     private var searching = false
@@ -126,8 +132,10 @@ class PhoneActions(
             is Command.Teach -> teach(command)
             is Command.TypeText -> write(command.text, patient, whole = command.whole || fresh)
             is Command.Remind -> remind(command)
-            Command.ReadReminders -> reminders.all.let { list -> if (list.isEmpty()) "Tu n'as aucun rappel." else "Tu as ${list.size} rappel${if (list.size > 1) "s" else ""}. " + list.take(5).joinToString(" ") { "${it.what.ifEmpty { "Sans titre" }.replaceFirstChar(Char::uppercase)}, ${reminders.describe(it)}." } }
+            Command.ReadReminders -> planned()
             Command.CancelReminders -> cancelReminders()
+            is Command.CancelLater -> cancelLater(command.at)
+            is Command.Install -> store.install(command.app)
             Command.Time -> LocalDateTime.now().let { "Il est ${it.hour} heure${if (it.hour > 1) "s" else ""}${if (it.minute == 0) "" else " ${it.minute}"}." }
             Command.Date -> "Nous sommes le ${LocalDateTime.now().format(DateTimeFormatter.ofPattern("EEEE d MMMM yyyy", Locale.FRANCE))}."
             Command.Battery -> battery()
@@ -146,7 +154,7 @@ class PhoneActions(
             Command.Help -> "Tu peux me dire par exemple : ouvre YouTube, appelle Maman, envoie un message WhatsApp à Karim, mets un réveil à sept heures, " +
                 "rappelle-moi dans dix minutes de sortir le plat, monte le volume, lis mes notifications, ou plusieurs choses d'affilée : ouvre TikTok, scrolle trois fois et ouvre Snapchat. Tu peux aussi me dire : retiens que, puis ce que je dois savoir. Tout est dans l'application, page Aide."
             is Command.Gestures, Command.CameraOff, is Command.Look, Command.Stop, Command.Sleep, Command.Again,
-            is Command.Remember, Command.Recall, is Command.Forget, Command.Keep, is Command.AskAi, is Command.Routine, is Command.Show -> error("Géré par JarvisService")
+            is Command.Remember, Command.Recall, is Command.Forget, Command.Keep, is Command.AskAi, is Command.Routine, is Command.Show, is Command.Later -> error("Géré par JarvisService")
         }
     }
 
@@ -681,8 +689,27 @@ class PhoneActions(
         return "D'accord, je te le rappelle ${reminders.describe(reminders.add(command.what, at))}."
     }
 
+    /** « Qu'est-ce que tu dois faire ? » : ce qui est prévu, puis les rappels. */
+    private fun planned(): String {
+        val (orders, notes) = reminders.all.partition { it.orders != null }
+        val first = orders.take(5).joinToString(" ") { "${reminders.describe(it).replaceFirstChar(Char::uppercase)}, je dois ${it.what.replaceFirstChar(Char::lowercase)}." }
+        val then = if (notes.isEmpty()) "" else "Tu as ${notes.size} rappel${if (notes.size > 1) "s" else ""}. " + notes.take(5).joinToString(" ") { "${it.what.ifEmpty { "Sans titre" }.replaceFirstChar(Char::uppercase)}, ${reminders.describe(it)}." }
+        return listOf(first, then).filter { it.isNotEmpty() }.joinToString(" ").ifEmpty { "Je n'ai rien de prévu, et tu n'as aucun rappel." }
+    }
+
+    private suspend fun cancelLater(moment: Moment?): String {
+        val all = reminders.all.filter { it.orders != null }
+        if (all.isEmpty()) return "Je n'avais rien de prévu."
+        // « À 6 h 30 » : celui de cette heure-là, quel que soit le jour.
+        val wanted = (moment as? Moment.At)?.let { at -> all.filter { reminder -> Instant.ofEpochMilli(reminder.at).atZone(ZoneId.systemDefault()).let { it.minute == at.minute && it.hour % 12 == at.hour % 12 } } } ?: all
+        if (wanted.isEmpty()) return "Je n'ai rien de prévu à cette heure-là. " + planned()
+        if (wanted.size > 1 && !confirm("J'annule les ${wanted.size} choses prévues ?")) return "D'accord, je les garde."
+        wanted.forEach(reminders::remove)
+        return "C'est annulé : ${wanted.joinToString(", ") { it.what.replaceFirstChar(Char::lowercase) }}."
+    }
+
     private suspend fun cancelReminders(): String {
-        val list = reminders.all
+        val list = reminders.all.filter { it.orders == null }
         if (list.isEmpty()) return "Tu n'as aucun rappel."
         if (list.size > 1 && !confirm("J'annule tes ${list.size} rappels ?")) return "D'accord, je les garde."
         reminders.clear()
@@ -845,7 +872,7 @@ class PhoneActions(
 
         /** Téléphone verrouillé : rien qui montre ou envoie des informations personnelles. */
         fun allowedWhenLocked(command: Command): Boolean = when (command) {
-            is Command.Torch, is Command.Volume, is Command.MediaControl, is Command.Alarm, is Command.Timer, is Command.Remind,
+            is Command.Torch, is Command.Volume, is Command.MediaControl, is Command.Alarm, is Command.Timer, is Command.Remind, is Command.Later, is Command.CancelLater,
             Command.Time, Command.Date, Command.Battery, Command.Help, Command.Greeting, Command.Stop, Command.Sleep,
             Command.AnswerCall, Command.HangUp, Command.Lock -> true
             else -> false

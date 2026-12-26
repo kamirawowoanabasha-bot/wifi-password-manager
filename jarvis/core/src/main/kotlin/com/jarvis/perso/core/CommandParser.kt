@@ -10,7 +10,7 @@ object CommandParser {
     /** Verbes en « -er » qui peuvent commencer un ordre, même au milieu d'une phrase. */
     private val STARTERS = words(
         "lance envoie appelle clique appuie cherche recherche allume active desactive baisse monte remonte augmente diminue regarde scrolle passe retourne ferme coupe joue montre affiche " +
-            "verrouille raccroche decroche arrete swipe quitte ecoute supprime ajoute valide rentre",
+            "verrouille raccroche decroche arrete swipe quitte ecoute supprime ajoute valide rentre telecharge installe",
     )
     /** Ceux-ci ne coupent pas une phrase en deux. */
     private val OTHER_VERBS = words(
@@ -33,7 +33,7 @@ object CommandParser {
         "lit" to "lis", "lisez" to "lis", "ecrivez" to "ecris", "vas" to "va", "allez" to "va", "fait" to "fais", "faites" to "fais", "prend" to "prends", "prenez" to "prends",
         "eteint" to "eteins", "etait" to "eteins", "etais" to "eteins", "etend" to "eteins", "etends" to "eteins", "eteignez" to "eteins", "reprend" to "reprends", "reprenez" to "reprends",
         "descend" to "descends", "descendez" to "descends", "repond" to "reponds", "repondez" to "reponds", "revient" to "reviens", "revenez" to "reviens",
-        "raccrochait" to "raccroche", "decrochait" to "decroche",
+        "raccrochait" to "raccroche", "decrochait" to "decroche", "ailles" to "va", "aille" to "va", "mettes" to "mets",
     ) + SCROLL_FORMS.associateWith { "scrolle" }
     private val OTHER_FORMS: Map<String, String> = (soundsLike(OTHER_VERBS) + OTHER_VERBS.map { it + "r" to it }).toMap() + mapOf(
         "rappelez" to "rappelle", "rappeler" to "rappelle", "remet" to "remets", "remettez" to "remets", "remettre" to "remets", "retient" to "retiens", "retenez" to "retiens", "retenir" to "retiens",
@@ -47,7 +47,8 @@ object CommandParser {
     private val VERBS = INFINITIVES.values.toSet() + STARTER_FORMS.keys - setOf("mais", "fait") + SHY + setOf("defile", "emmene", "navigue", "agrandis")
 
     /** Verbes assez clairs pour commencer un nouvel ordre sans « et » ni pause : « ouvre Discord scrolle ». */
-    private val BARE = VERBS - SHY - setOf("fais", "faites", "montes", "joues", "coupes", "rentres", "rentrent") - listOf("ajoute", "supprime", "regarde", "passe").flatMap { verb -> listOf("", "s", "nt", "z").map { verb + it } }.toSet()
+    private val BARE = VERBS - SHY - setOf("fais", "faites", "montes", "joues", "coupes", "rentres", "rentrent") - listOf("ajoute", "supprime", "regarde", "passe").flatMap { verb -> listOf("", "s", "nt", "z").map { verb + it } }.toSet() -
+        setOf("telecharges", "installes", "ailles", "aille", "mettes")
     /** Ce qui met fin, sans pause, au texte écrit dans une barre de recherche : « écris Spotify entre et choisis… ». */
     private val AFTER_TEXT = setOf("entre", "entree", "entres", "rentres", "choisis", "choisit", "selectionne", "selectionnes", "touche")
     private val LINKS = setOf("et", "puis", "ensuite", "apres")
@@ -88,6 +89,9 @@ object CommandParser {
     /** « Rentre dedans », « ouvre-le », « clique dessus » : c'est l'ordre d'avant qui dit de quoi il s'agit. */
     private val IT = Command.Click("")
 
+    /** « Télécharge-la », « installe l'application » : celle que l'on vient de chercher, ou celle qui est à l'écran. */
+    private val INSTALL_IT = Command.Install("")
+
     private fun bar(said: String) = Command.SearchBar(phone = HOME_BAR.containsMatchIn(said))
 
     /** « Va sur la barre de recherche », « clique sur la loupe », ou juste « la barre de recherche ». */
@@ -98,7 +102,7 @@ object CommandParser {
     /** Ce qui désigne une recherche dans l'application ouverte, ou celle du téléphone. */
     internal fun isSearch(command: Command?): Boolean = command is Command.SearchBar || command is Command.Click && rule("(?:$BAR|$SEARCH|search)$WHERE").matches(normalize(command.label))
 
-    fun parse(text: String): Command? = understand(text)?.takeIf { it != GO_IN && it != IT }
+    fun parse(text: String): Command? = (if (TIMED.containsMatchIn(normalize(text))) plan(text).singleOrNull()?.command as? Command.Later else null) ?: understand(text)?.takeIf { it != GO_IN && it != IT && it != INSTALL_IT }
 
     private fun understand(text: String): Command? = quoted(text) ?: read(text) ?: Slips.fix(text)?.let(::read)
 
@@ -161,6 +165,7 @@ object CommandParser {
         routine(s, ::group)?.let { return it }
         memory(s, ::group)?.let { return it }
         reminder(s, u, start)?.let { return it }
+        install(s, ::group)?.let { return it }
 
         // « Ma playlist qui s'appelle Akimbo » : ma playlist Akimbo.
         NAMED.find(s)?.let { said -> return read(u.originalOf(start until start + said.groups[1]!!.range.last + 1) + " " + u.originalOf(start + said.range.last + 1 until end)) }
@@ -208,6 +213,7 @@ object CommandParser {
         if (words.isEmpty()) return listOf(Step(clean, null))
         // « Quand je dis… » se comprend en entier ou pas du tout : la suite n'est pas à faire maintenant.
         if (regex(TEACHING).containsMatchIn(words.joinToString(" ") { it.norm }.replace(POLITE, ""))) return listOf(step(clean))
+        later(clean, words)?.let { return it }
         val cuts = cuts(clean, words)
         val best = arrayOfNulls<List<Step>>(words.size)
 
@@ -243,6 +249,8 @@ object CommandParser {
                         cut.kind == Kind.SAME -> goesOn(head.command, cut, tail.first(), inside = words[cut.next].norm == "dans")
                         // Un bouton peut porter n'importe quel nom, mais pas « Bottega rentre dans le son », ni « Spotify clique sur bibliothèque ».
                         head.command is Command.Click && (next is Command.OpenPlayer || next is Command.Lyrics || words[cut.next].norm in PRESSES && words.getOrNull(cut.next + 1)?.norm == "sur" && next != null) -> true
+                        // « Mes titres téléchargés », « le fichier téléchargé hier » : sans pause ni « et », seul le magasin d'applications mène à un téléchargement.
+                        next is Command.Install && cut.kind == Kind.BARE -> isStore(head.command)
                         // « Écris Spotify, rentre dedans choisis l'album… »
                         cut.kind == Kind.TEXT -> head.command in ENTERED && next != null
                         // « Mets les paroles, dès que tu vois …, clique dessus » : voir [inContext].
@@ -422,6 +430,16 @@ object CommandParser {
             val last = result.lastOrNull()?.command
             val app = ((last as? Command.OpenApp)?.name ?: (last as? Command.Click)?.label?.takeIf { regex("(?:$APPS)").matches(normalize(it)) })?.let(::normalize)
             val command = step.command
+            // « Va sur le Play Store, cherche Solo Leveling et installe-le ». Le nom suffit : il sait y aller tout seul.
+            if (command is Command.Install) {
+                val name = command.app.ifEmpty { (last as? Command.Click)?.label ?: sought().orEmpty() }
+                if (name.isEmpty()) { result += step.copy(command = Command.Click(INSTALL_BUTTON)); continue }
+                val store = result.indexOfLast { isStore(it.command) }
+                if (store >= 0 && result.drop(store + 1).all { it.command is Command.SearchBar || it.command is Command.SearchHere || it.command is Command.TypeText || it.command == Command.Enter || it.command is Command.Click || it.command is Command.WebSearch })
+                    while (result.size > store) result.removeLast()
+                result += Step(if (command.app.isEmpty()) "télécharge $name" else step.text, Command.Install(name))
+                continue
+            }
             if (command == GO_IN || command == IT) {
                 val sought = sought()
                 when {
@@ -511,6 +529,85 @@ object CommandParser {
         val pick = step.command as? Command.Pick ?: return listOf(step)
         if (pick.path.isEmpty()) return listOf(step)
         return pick.path.map { Step(describe(it), it) } + if (pick.rank == 0) emptyList() else listOf(Step("clique sur le ${Ranks.describe(pick.rank, pick.thing)}", pick.copy(path = emptyList())))
+    }
+
+    // --- À une heure donnée ---
+
+    /** De quoi une heure peut être faite : inutile de la chercher ailleurs. */
+    private val TIMED = Regex("\\d|\\b(?:heures?|midi|minuit|minutes?|secondes?|quarts?|demi)\\b")
+    /** Ce que l'on demande déjà à une heure précise, avec ses propres règles. */
+    private val RINGS = Regex("^(?:(?:reveille|rappelle|rappel|rappelles|previens|avertis) moi|(?:fais|fait) moi penser|n oublie pas|(?:mets|met|programme|active|regle|cree|ajoute|lance|demarre)(?: moi)? (?:un |une |le |la |mon |1 )?(?:reveil|alarme|rappel|minuteur|minuterie|timer|chrono|compte a rebours)|reveil|alarme|minuteur|minuterie|timer)\\b")
+    private val WISH = Regex("^(?:(?:je (?:veux|voudrais)|j aimerais|il faut|il faudrait) qu)$")
+
+    /**
+     * « À 6 h 30, va sur le Play Store et télécharge… », « ouvre Spotify demain à 7 heures », « ouvre Spotify et à 7 heures monte le son ».
+     * Null si la phrase ne donne pas d'heure, ou si cette heure fait partie d'autre chose : un message, un réveil, une recherche.
+     */
+    private fun later(clean: String, words: List<Word>): List<Step>? {
+        val all = words.joinToString(" ") { it.norm }
+        if (!TIMED.containsMatchIn(all) || Schedule.repeats(all)) return null
+        val found = Schedule.find(words.map(Word::norm)) ?: return null
+        fun said(from: Int, to: Int) = if (from >= to) "" else clean.substring(words[from].from, words[to - 1].to)
+        fun norm(from: Int, to: Int) = words.subList(minOf(from, to), to).joinToString(" ") { it.norm }
+        val lead = POLITE.find("$all ")?.value?.trim()?.split(' ')?.count { it.isNotEmpty() } ?: 0
+        var end = words.size
+        while (end > found.to && regex("(?:s il te plait|s il vous plait|stp|merci|jarvis|exactement)").matches(norm(maxOf(found.to, end - if (norm(0, end).endsWith(" plait")) 4 else 1), end))) end -= if (words[end - 1].norm == "plait") 4 else 1
+        val before = norm(minOf(lead, found.from), found.from)
+        if (found.to == end) {
+            // « Ouvre Spotify à 7 heures ». Dans un message ou une recherche, l'heure fait partie du texte.
+            if (before.isEmpty() || RINGS.containsMatchIn(before)) return null
+            val orders = said(minOf(lead, found.from), found.from)
+            val steps = plan(orders)
+            return if (steps.all { it.command != null } && timely(steps.last().command!!)) listOf(Step(clean, Command.Later(found.at, orders))) else null
+        }
+        var next = found.to
+        while (next < end && Schedule.links(words[next].norm)) next++
+        if (next >= end) return null
+        val orders = said(next, words.size)
+        if (before.isEmpty() || WISH.matches(before)) {
+            // « À 8 heures, rappelle-moi d'appeler le médecin » : comme « rappelle-moi… à 8 heures ».
+            if (RINGS.containsMatchIn(bare(orders))) return if (understand(clean) != null) null else plan("$orders ${said(found.from, found.to)}")
+            val steps = plan(orders)
+            val verb = bare(orders).removePrefix("tu ").substringBefore(' ')
+            // Une question sur cette heure-là, « à 18 heures il fera quel temps », n'est pas un ordre.
+            return if (steps.all { it.command != null && it.command !is Command.Later } || steps.none { it.command is Command.Later } && verb in VERBS && !looksLikeQuestion(orders)) listOf(Step(clean, Command.Later(found.at, orders))) else null
+        }
+        // L'heure est au milieu. « Rappelle-moi à 8 heures d'appeler… » a ses propres règles.
+        var last = found.from
+        while (last > 0 && Schedule.links(words[last - 1].norm)) last--
+        if (last <= lead || RINGS.containsMatchIn(before) || RINGS.containsMatchIn(bare(orders))) return null
+        val now = plan(said(lead, last))
+        val then = plan(orders)
+        if (now.any { it.command == null || it.command is Command.Later } || !timely(now.last().command!!) || then.any { it.command == null || it.command is Command.Later }) return null
+        // « Ouvre Spotify et à 7 heures monte le son » : la première partie tout de suite. « Va sur le Play Store à 6 h 30 et télécharge… » : tout à 6 h 30.
+        if (last < found.from) return now + Step(said(found.from, words.size), Command.Later(found.at, orders))
+        return listOf(Step(clean, Command.Later(found.at, "${said(lead, last)}, $orders")))
+    }
+
+    /** Après cet ordre-là, une heure dit quand le faire. Un bouton, une recherche ou un message peuvent en contenir une. */
+    private fun timely(command: Command): Boolean = when (command) {
+        is Command.OpenApp, is Command.Install, is Command.Volume, is Command.Torch, is Command.MediaControl, is Command.PlayOn, is Command.OpenSettings, is Command.Call, is Command.Gestures, Command.CameraOff,
+        Command.Home, Command.Lock, Command.TakePhoto, Command.Screenshot, Command.Sleep, Command.ReadNotifications -> true
+        else -> false
+    }
+
+    // --- Le magasin d'applications ---
+
+    /** Comme on le dit, et comme la petite oreille l'écrit. */
+    private const val STORE = "(?:google |android )?(?:play|plaie?s?|plait|ple|plus|place|pl|plaire|plein|plage) ?(?:stores?|stor|store?y|storm|stone|score|sport|sort)|google play|(?:le )?store"
+    /** Ce qui se télécharge ailleurs que dans le magasin d'applications. */
+    private val NOT_APPS = Regex("^(?:(?:la|le|les|l|ma|mon|mes|cette|ce|cet|ces|une|un|des|sa|son|ses|ta|ton|tes|toutes?|tous|tout) )*(?:videos?|photos?|images?|fichiers?|documents?|pdf|pieces?|playlists?|albums?|chansons?|sons?|musiques?|titres?|morceaux?|podcasts?|episodes?|films?|series?|saisons?|mises? a jour|maj|themes?|polices?|fonds?|sonneries?|pages?|livres?|cours|factures?|reponses?|paroles?|cartes?|langues?|voix|donnees|ca|cela|tout|truc)(?: .*)?$")
+    private const val INSTALL_BUTTON = "Installer"
+    internal fun isStore(command: Command?): Boolean = ((command as? Command.OpenApp)?.name ?: (command as? Command.Click)?.label ?: (command as? Command.Navigate)?.destination)?.let { rule(STORE).matches(normalize(it)) } == true
+
+    /** « Télécharge Solo Leveling », « installe l'appli Discord depuis le Play Store ». */
+    private fun install(s: String, group: (MatchResult, Int) -> String): Command? {
+        if (!regex("^(?:telecharge|installe)\\b").containsMatchIn(s)) return null
+        if (has(s, "(?:telecharge|installe)(?: moi)?(?: (?:le|la|l|les|ca|cela|(?:cette |le |la |l |ce )?(?:appli(?:cation)?|app|jeu)))?")) return INSTALL_IT
+        val said = rule("(?:telecharge|installe)(?: moi)? (?:(?:l |une |cette )?(?:application|appli|app) |(?:le |un |ce )?jeu )?(?:(?:qui s |s )?(?:appelle|nommee?|appelee?) )?(.+?)(?: (?:sur|dans|depuis|via|avec|a partir) (?:le |l |du |de )?(?:$STORE))?(?: (?:sur|dans) (?:mon |le |ce )?(?:tel|telephone|portable|samsung))?").find(s) ?: return null
+        val name = group(said, 1).trim(',', ':', ' ', '.')
+        if (name.isBlank() || NOT_APPS.matches(normalize(name))) return null
+        return Command.Install(name)
     }
 
     private fun describe(command: Command): String = when (command) {
@@ -798,12 +895,18 @@ object CommandParser {
     private fun reminder(s: String, u: Utterance, offset: Int): Command? {
         if (has(s, "(?:lis|dis|donne|montre|affiche)?(?: moi)? ?(?:quels sont |j ai quoi comme |c est quoi )?(?:mes |les )rappels|j ai (?:des |quels |quoi comme )?rappels?")) return Command.ReadReminders
         if (has(s, "(?:annule|supprime|efface|enleve|oublie)(?: moi)? (?:tous )?(?:mes |les |le |mon |ce )(?:derniers? )?rappels?")) return Command.CancelReminders
+        if (has(s, "(?:qu est ce que |qu |que |quoi que )?tu (?:dois|as|vas)(?: encore)? (?:a )?(?:faire|prevu|de prevu)(?: (?:pour moi|plus tard|tout a l heure|aujourd hui|demain(?: matin| soir)?|ce soir|ce matin|cette nuit))*|(?:qu est ce qui|quoi) (?:est|c est) prevu|qu est ce que tu as (?:de |a )?(?:prevu|faire)(?: .{0,20})?|(?:lis|dis|donne|montre|affiche)(?: moi)? ce (?:que tu (?:dois|as a) faire|qui est prevu)|que dois tu faire(?: .{0,20})?")) return Command.ReadReminders
+        regex("^(?:annule|supprime|efface|enleve|oublie|arrete|ne fais (?:pas|plus))(?: moi)? (?:tout )?(?:ce que tu (?:dois|as a|devais|avais a|vas) faire|ce que (?:je t ai|j ai) (?:demande|programme|prevu)|ce qui est (?:prevu|programme)|(?:l |la |le |les |mes |mon |ma |ton |tes )?(?:actions?|ordres?|telechargements?|taches?|programmes?|programmation|demandes?)(?: (?:prevue?s?|programmee?s?))?)(?: (?:de |pour )?(.+))?$").find(s)?.let { said ->
+            val time = said.groupValues[1]
+            if (time.isEmpty()) return Command.CancelLater()
+            (Schedule.moment(time) ?: Schedule.moment("a $time") ?: Schedule.moment(time.replaceFirst(regex("^(demain|ce matin|ce soir) "), "$1 a ")))?.let { return Command.CancelLater(it) }
+        }
         val ask = "(?:rappelle moi|rappel moi|rappelles moi|(?:fais|fait) moi penser|previens moi|(?:mets|met|cree|ajoute)(?: moi)? (?:un|1) rappel)"
         if (!regex("^$ask\\b").containsMatchIn(s)) return null
         val digits = Numbers.toDigits(s)
         val unit = "(?:secondes?|minutes?|heures?|h|min)"
-        val delay = "dans (?:(?:une |1 )?demi heure|(?:un |1 |3 )?quarts? d heure|\\d+ $unit(?: (?:et )?(?:\\d+(?: $unit)?|demie?|quart))?)"
-        val hour = "(?:(?:ce soir|cet apres midi|ce midi|(?:apres )?demain(?: matin| soir| midi| apres midi)?) )?(?:a|vers) (?:\\d{1,2} ?(?:heures?|h)(?: (?:et )?(?:\\d{1,2}|demie?|quart)| moins (?:le quart|\\d+))?|midi|minuit)(?: (?:du soir|du matin|ce soir|(?:apres )?demain(?: matin| soir)?))?"
+        val delay = "dans (?:(?:une |1 )?demi heure|(?:un |1 |3 )?quarts? d heure|\\d+ ?$unit(?: ?(?:et )?(?:\\d+(?: $unit)?|demi(?:es?)?|quart))?)"
+        val hour = "(?:(?:ce soir|cet apres midi|ce midi|(?:apres )?demain(?: matin| soir| midi| apres midi)?) )?(?:a|vers) (?:\\d{1,2} ?(?:heures?|h)(?: ?(?:et )?(?:\\d{1,2}|demi(?:es?)?|quart)| moins (?:le quart|\\d+))?|midi|minuit)(?: (?:du soir|du matin|ce soir|(?:apres )?demain(?: matin| soir)?))?"
         val time = "($delay|$hour)"
         val link = "(?:de |d |que |qu |a |pour )"
         val found = regex("^$ask $time(?: $link?(.+))?$").find(digits)?.let { it.groupValues[1] to it.groupValues[2] }
@@ -913,8 +1016,8 @@ object CommandParser {
         val minutes = regex("(\\d+) ?(?:minutes?|minut|min|mn)\\b").find(s)?.groupValues?.get(1)?.toInt() ?: 0
         val seconds = regex("(\\d+) ?(?:secondes?|sec)\\b").find(s)?.groupValues?.get(1)?.toInt() ?: 0
         val half = when {
-            regex("heures? et demie?").containsMatchIn(s) -> 1800
-            regex("minutes? et demie?").containsMatchIn(s) -> 30
+            regex("heures? et demi(?:es?)?").containsMatchIn(s) -> 1800
+            regex("minutes? et demi(?:es?)?").containsMatchIn(s) -> 30
             regex("heures? et quart").containsMatchIn(s) -> 900
             regex("(?:une |1 )?demi heure").containsMatchIn(s) -> return 1800
             regex("(?:3|trois) quarts? d heure").containsMatchIn(s) -> return 2700
@@ -924,7 +1027,7 @@ object CommandParser {
         return (hours * 3600 + minutes * 60 + seconds + half).takeIf { it > 0 }
     }
 
-    private fun clock(s: String): Command.Alarm? {
+    internal fun clock(s: String): Command.Alarm? {
         var hour: Int
         var minute = 0
         val m = regex("(\\d{1,2}) ?(?:heures?|h)(?: ?(\\d{1,2}))?\\b").find(s)
@@ -943,7 +1046,7 @@ object CommandParser {
                 hour = (hour + 23) % 24; minute = 60 - less
             }
             regex("et quart").containsMatchIn(s) -> minute = 15
-            regex("et demie?").containsMatchIn(s) -> minute = 30
+            regex("et demi(?:es?)?").containsMatchIn(s) -> minute = 30
         }
         return if (hour in 0..23 && minute in 0..59) Command.Alarm(hour, minute) else null
     }

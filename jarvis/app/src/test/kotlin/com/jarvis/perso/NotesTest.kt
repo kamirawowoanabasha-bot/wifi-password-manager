@@ -82,6 +82,11 @@ class NotesTest {
         assertEquals(LocalDateTime.of(2026, 12, 25, 8, 0), at(Moment.At(8, 0, 1)))
         assertEquals("demain à 8 h", Reminders.describe(LocalDateTime.of(2026, 12, 25, 8, 0), thursday))
         assertEquals("à 15 h 05", Reminders.describe(thursday.plusMinutes(5), thursday))
+        assertEquals("ce soir à 18 h 30", Reminders.spell(LocalDateTime.of(2026, 12, 24, 18, 30), thursday))
+        assertEquals("cette nuit à 2 h", Reminders.spell(LocalDateTime.of(2026, 12, 25, 2, 0), thursday))
+        assertEquals("demain matin à 6 h 30", Reminders.spell(LocalDateTime.of(2026, 12, 25, 6, 30), thursday))
+        assertEquals("demain après-midi à 14 h", Reminders.spell(LocalDateTime.of(2026, 12, 25, 14, 0), thursday))
+        assertEquals("samedi 26 décembre à 6 h 30", Reminders.spell(LocalDateTime.of(2026, 12, 26, 6, 30), thursday))
         assertEquals("lundi 28 décembre à 9 h 30", Reminders.describe(LocalDateTime.of(2026, 12, 28, 9, 30), thursday))
     }
 

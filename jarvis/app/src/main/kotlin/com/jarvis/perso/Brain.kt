@@ -205,7 +205,7 @@ class Brain(private val apiKey: () -> String?, private val endpoint: String = "h
         }
 
         val TOOLS: JSONArray = JSONArray()
-            .put(tool("phone_command", "Exécute un ordre simple en français, comme si l'utilisateur l'avait dit. Exemples : « appelle Maman », « envoie un message WhatsApp à Karim pour dire que j'arrive », « mets un réveil à 7 heures 30 », « mets un minuteur de 10 minutes », « allume la lampe », « volume à 40 », « emmène-moi à la gare de Lyon », « lis mes notifications », « clique sur le troisième son de ma playlist Akimbo sur Spotify », « rentre dans le son », « mets les paroles ».", Triple("command", "string", "L'ordre en français")))
+            .put(tool("phone_command", "Exécute un ordre simple en français, comme si l'utilisateur l'avait dit. Exemples : « appelle Maman », « envoie un message WhatsApp à Karim pour dire que j'arrive », « mets un réveil à 7 heures 30 », « mets un minuteur de 10 minutes », « à 18 heures, coupe le son » (il le fera tout seul à ce moment-là), « télécharge Discord » (sur le Play Store), « allume la lampe », « volume à 40 », « emmène-moi à la gare de Lyon », « lis mes notifications », « clique sur le troisième son de ma playlist Akimbo sur Spotify », « rentre dans le son », « mets les paroles ».", Triple("command", "string", "L'ordre en français")))
             .put(tool("open_app", "Ouvre une application installée et renvoie son écran.", Triple("name", "string", "Nom de l'application")))
             .put(tool("observe_screen", "Renvoie la liste numérotée des éléments visibles à l'écran."))
             .put(tool("view_screenshot", "Renvoie une image de l'écran. À utiliser quand la liste d'éléments ne suffit pas à comprendre."))

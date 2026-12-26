@@ -223,7 +223,20 @@ class Overlay(private val service: AccessibilityService) {
     /** Où est la bulle, si elle est affichée. */
     fun place(): Box? = bubble?.let { view -> IntArray(2).also(view::getLocationOnScreen).let { (x, y) -> Box(x, y, x + view.width, y + view.height) } }
 
-    fun release() { pane(null); hide(); glow(false) }
+    private var lamp: View? = null
+
+    /** Tant qu'il est là, ce point invisible garde l'écran allumé. */
+    fun awake(on: Boolean) {
+        if (on == (lamp != null)) return
+        lamp?.let { runCatching { windows.removeView(it) } }
+        lamp = null
+        if (!on) return
+        val view = View(service)
+        val params = params(1, 1, touchable = false).apply { gravity = Gravity.TOP or Gravity.START; flags = flags or WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON }
+        if (runCatching { windows.addView(view, params) }.isSuccess) lamp = view
+    }
+
+    fun release() { pane(null); hide(); glow(false); awake(false) }
 
     private companion object { const val ALONE_MS = 4_000L; const val LAST_CHANCE_MS = 1_000L }
 }

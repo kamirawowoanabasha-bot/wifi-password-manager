@@ -426,11 +426,19 @@ fun RemindersPage(nav: Nav) = Page("Rappels", nav.back) {
     val reminders = remember { Reminders(context) }
     val all by Reminders.flow.collectAsStateWithLifecycle()
     Hint("Dis « Jarvis, rappelle-moi dans 20 minutes de sortir le plat » ou « rappelle-moi demain à 8 heures d'appeler le médecin ». Ça sonne même si Jarvis est éteint.")
+    Hint("Il peut aussi agir tout seul à l'heure que tu veux : « Jarvis, à 6 h 30, télécharge Discord », ou « à 20 heures, ouvre Netflix ».")
+    val (orders, notes) = all.orEmpty().sortedBy { it.at }.partition { it.orders != null }
+    if (orders.isNotEmpty()) Panel {
+        Strong("Ce que Jarvis fera tout seul")
+        orders.forEach { order -> Item(order.what, reminders.describe(order).replaceFirstChar(Char::uppercase), R.drawable.ic_bolt, onDelete = { reminders.remove(order) }) }
+        Hint("Si ton téléphone se verrouille avec un code, il faudra le déverrouiller à cette heure-là, ou garder Jarvis éveillé : branche ton téléphone, puis touche ce bouton.")
+        SideButton("Rester éveillé jusque-là") { context.startActivity(WakeActivity.intent(context, watch = true)) }
+    }
     Panel {
-        all.orEmpty().sortedBy { it.at }.forEach { reminder ->
+        notes.forEach { reminder ->
             Item(reminder.what.replaceFirstChar(Char::uppercase).ifEmpty { "Rappel" }, reminders.describe(reminder).replaceFirstChar(Char::uppercase), R.drawable.ic_bell, onDelete = { reminders.remove(reminder) })
         }
-        if (all.isNullOrEmpty()) Hint("Aucun rappel pour l'instant.")
+        if (notes.isEmpty()) Hint("Aucun rappel pour l'instant.")
     }
 }
 
