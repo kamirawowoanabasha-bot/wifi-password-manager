@@ -44,6 +44,8 @@ class FakeStore(private val phone: FakePhone) {
     var advert = false
     /** L'autorisation d'un parent est nécessaire. */
     var parent = false
+    /** Ce qui annonce les autres applications, plus bas sur la page. */
+    var heading = "Sponsorisé · Suggestions pour vous"
     /** Les noms que la page des résultats montre. */
     var results: (String) -> List<App> = { query -> apps.filter { app -> query.lowercase().split(" ").any { it.length > 3 && it in app.title.lowercase() } } }
 
@@ -122,7 +124,7 @@ class FakeStore(private val phone: FakePhone) {
                 Key("Jouer", half(true), kind = "android.widget.TextView", clickable = false).only { state == "attente" || state == "cours" },
                 text("En attente…", 610).only { state == "attente" }, text("12 % de 1,24 Go", 610).only { state == "cours" },
                 button("Désinstaller", half(false)) { wrong += "Désinstaller" }.only { state == "fini" }, button("Jouer", half(true)) { wrong += "Jouer" }.only { state == "fini" },
-                text("Sponsorisé · Suggestions pour vous", 1200), text("Royaume des Bonbons", 1300, 260), button("Installer", Rect(760, 1290, 1040, 1390)) { wrong += "Royaume des Bonbons" },
+                text(heading, 1200), text("Royaume des Bonbons", 1300, 260), button("Installer", Rect(760, 1290, 1040, 1390)) { wrong += "Royaume des Bonbons" },
                 text("Guerre des Clans 9", 1500, 260), button("Installer", Rect(760, 1490, 1040, 1590)) { wrong += "Guerre des Clans 9" },
                 text("Connexion Wi-Fi ou données mobiles recommandée", 1750), text("Achats intégrés : 0,99 € à 99,99 € par élément", 1830),
             ),

@@ -41,6 +41,8 @@ class LaterTest {
         "éteins la lampe dans une demi-heure" to later(Moment.In(1800), "éteins la lampe"),
         "ce soir à 20h ouvre Netflix" to later(Moment.At(20, 0, sure = true), "ouvre Netflix"),
         "à midi ouvre TikTok" to later(Moment.At(12, 0, sure = true), "ouvre TikTok"),
+        "à 20 heures ouvre Netflix" to later(Moment.At(20, 0, sure = true), "ouvre Netflix"),
+        "à minuit coupe le son" to later(Moment.At(0, 0, sure = true), "coupe le son"),
         "ouvre Spotify et à 7h monte le son" to listOf(OpenApp("Spotify"), Later(Moment.At(7, 0), "monte le son")),
     )
 
@@ -138,6 +140,8 @@ class LaterTest {
     @Test fun `ses questions, sans jamais toucher au paiement`() {
         check(Page.ASIDE, 1, "Terminer la configuration de votre compte", "*Continuer", pressed = true)
         check(Page.ASIDE, 3, "Ajouter un mode de paiement", "*Ajouter une carte de crédit ou de débit", "*Continuer", "*Ignorer", pressed = true)
+        val form = listOf(Line("Terminer la configuration de votre compte", false), Line("Numéro de téléphone", false, field = true), Line("Continuer", true))
+        assertNull("Une page où il faut écrire n'est pas pour lui", Market.read(form, pressed = true))
         assertNull("Sans « Ignorer », il ne touche à rien", page("Ajouter un mode de paiement", "*Ajouter une carte de crédit ou de débit", "*Continuer", pressed = true, asks = true))
         check(Page.WIFI, 2, "Télécharger via les données mobiles ?", "*Télécharger maintenant", "*Attendre le Wi-Fi", pressed = true)
         check(Page.WIFI, 3, "Télécharger via les données mobiles ?", "*Télécharger maintenant", "=Attendre le Wi-Fi", "*OK", pressed = true)

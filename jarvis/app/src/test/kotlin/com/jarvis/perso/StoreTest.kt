@@ -159,6 +159,11 @@ class StoreTest {
         check(answer)
     }
 
+    @Test fun une_seule_lettre_de_difference_se_confirme_aussi() {
+        check(say("télécharge le potager de mami"), "fr.exemple.potager")
+        assertEquals(listOf("J'ai trouvé « Le Potager de Mamie ». C'est bien ça ?"), questions)
+    }
+
     @Test fun rien_ne_ressemble_a_ce_nom() {
         store.results = { store.apps.filter { "Voyage" in it.title } }
         val answer = say("télécharge zibouli bouzila")
@@ -184,11 +189,27 @@ class StoreTest {
         check(answer)
     }
 
+    @Test fun le_bouton_d_une_autre_application_plus_bas_n_est_pas_le_sien() {
+        store.heading = "Nos coups de cœur du moment"
+        val answer = say("télécharge vieux jeu")
+        assertTrue(answer, "pas compatible" in answer)
+        check(answer)
+    }
+
     @Test fun sa_page_a_change_d_adresse() {
         store.apps.removeAll { it.id == "com.discord" }
         store.apps += FakeStore.App("Discord - Discute et joue", "com.discord.nouveau")
         check(say("télécharge discord"), "com.discord.nouveau")
         assertEquals(emptyList<String>(), questions)
+    }
+
+    @Test fun une_autre_application_a_pris_sa_place() {
+        store.apps.removeAll { it.id == "com.netmarble.sololv" }
+        store.apps += FakeStore.App("Royaume des Bonbons", "com.netmarble.sololv")
+        store.results = { store.apps.filter { app -> app.id == "com.netmarble.sololv" } }
+        val answer = say("télécharge solo leveling")
+        check(answer)
+        assertTrue(answer, "Je ne trouve pas" in answer)
     }
 
     @Test fun deja_sur_le_telephone() {
