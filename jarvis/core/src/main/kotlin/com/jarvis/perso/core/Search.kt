@@ -234,11 +234,13 @@ private class Grain(private val wide: Int, private val high: Int) {
         out.fill(0f)
         if (past == null) return
         val a = now.points; val b = past.points
-        gap(a, b, slide(now.across, past.across), slide(now.along, past.along))
+        val dx = slide(now.across, past.across); val dy = slide(now.along, past.along)
+        gap(a, b, dx, dy)
         val drift = middle { moved[it] } // La lumière a changé partout : ce n'est pas un mouvement.
         for (i in moved.indices) moved[i] = abs(moved[i] - drift)
         val noise = maxOf(2.5f, 3.5f * middle { moved[it] })
-        for (y in 0 until high) for (x in 0 until wide) {
+        val lines = known(high, dy); val points = known(wide, dx)
+        for (y in lines) for (x in points) {
             val i = y * wide + x; val here = a[i]
             if (moved[i] <= noise) continue // Presque tous les points, quand presque rien ne bouge.
             val across = maxOf(if (x > 0) abs(here - a[i - 1]) else 0f, if (x < wide - 1) abs(a[i + 1] - here) else 0f)
@@ -273,6 +275,9 @@ private class Grain(private val wide: Int, private val high: Int) {
         val left = gaps[best - 1]; val middle = gaps[best]; val right = gaps[best + 1]
         return best - FAR + ((left - right) / (2 * maxOf(maxOf(left, right) - middle, 1e-6f))).coerceIn(-0.5f, 0.5f)
     }
+
+    /** Les points qui étaient déjà dans l'image d'avant. Ce qui entre par le bord quand le téléphone bouge n'a pas bougé : on ne le voyait pas. */
+    private fun known(length: Int, slid: Float) = maxOf(0, ceil(-slid).toInt())..minOf(length - 1, floor(length - 1 - slid).toInt())
 
     /** Ce qui a changé d'une image à l'autre, une fois l'ancienne remise en face : chaque point y est un mélange de quatre. En dehors de l'image, le bord est répété. */
     private fun gap(now: FloatArray, past: FloatArray, dx: Float, dy: Float) {

@@ -58,21 +58,36 @@ Le temps que l'application met à s'ouvrir et à charger est compris : 3,4 s sur
 
 ## Lecture des gestes
 
-[MediaPipe](https://ai.google.dev/edge/mediapipe/solutions/vision/gesture_recognizer) trouve les 21 points de chaque main. Son lecteur de gestes d'origine est trop strict : main un peu penchée, poing ou téléphone tourné, il ne reconnaît presque rien. Jarvis a donc le sien :
+Un réseau ne voit bien une main que si elle est assez grande dans l'image qu'on lui montre. Jusqu'à la 2.5, Jarvis réduisait toute l'image : une main au fond ou sur le côté n'y faisait plus que quelques points. Il cherche maintenant la main là où elle peut être, dans l'image en pleine taille, puis la suit. Les deux réseaux de [MediaPipe](https://ai.google.dev/edge/mediapipe/solutions/vision/hand_landmarker) (`hand_landmarker.task`, Apache 2.0) sont lancés directement avec LiteRT : l'un trouve une paume, l'autre place les 21 points d'une main.
 
-- `Hands.kt` : 45 mesures (doigts tendus ou pliés, orientation, paume ou dos), puis la moyenne de quatre petits réseaux de neurones (`gestes.bin`, 29 Ko).
-- `Gestures.kt` : choix de la bonne main, puis déclenchement quand le geste est tenu, main immobile et entière dans l'image.
-- `Eyes.kt` et `Posture.kt` : image toujours droite même quand le téléphone est tourné, grain de la pénombre atténué, zoom au centre tant qu'aucune main n'est vue.
+- `Picture.kt` : l'image telle qu'elle sort de la caméra (1280 × 960). Elle n'est ni tournée, ni réduite, ni convertie : seuls les points demandés sont calculés.
+- `Search.kt` : où chercher ? Ce qui vient de bouger attire le regard (mais pas le décor qui glisse quand le téléphone bouge dans la main), ce qui vient d'être regardé attend son tour, du plus grand carré (toute l'image, pour une main proche) au plus petit (une main à deux mètres ou au bord). Quand rien ne bouge, un regard par seconde suffit.
+- `HandWatcher.kt`, `Palms.kt` : une main connue est relue là où elle était, avec un seul petit calcul par image. Le réseau dit aussi s'il est certain de voir une main : devant un visage pris pour un poing il hésite, et le geste ne compte pas.
+- `Hands.kt` : 45 mesures (doigts tendus ou pliés, orientation, paume ou dos), puis la moyenne de quatre petits réseaux de neurones (`gestes.bin`, 43 Ko). Le lecteur de gestes d'origine de MediaPipe est trop strict : main un peu penchée, poing ou téléphone tourné, il ne reconnaît presque rien.
+- `Gestures.kt` : quand un geste part. Chaque image où on le voit le « charge », et une image floue ne remet pas tout à zéro. ☝️ part presque aussitôt, se refait sans attendre, ou se garde levé : les pages défilent toutes seules.
+- `Eyes.kt`, `LiteHandNets.kt`, `Posture.kt` : la caméra, les deux réseaux, et une image toujours droite même quand le téléphone est tourné. La caméra ralentit à 15 images par seconde quand elle ne fait que guetter ✌️, ou si le téléphone chauffe.
 
-| Essais sur ordinateur | Lecteur d'origine | Jarvis |
+| Les mêmes petits films, sur ordinateur | 2.5 | 2.6 |
 |---|---|---|
-| Gestes qui partent, de 50 cm à 2 m (144 petits films) | 42 % | 88 % |
-| Gestes qui partent dans la pénombre (81 petits films) | 40 % | 79 % |
-| Déclenchements par erreur (35 min de vidéos de gens qui se servent de leurs mains) | 18 | 4 |
+| Main à gauche (19 films) | 37 % | 79 % |
+| Main au milieu (37) | 43 % | 62 % |
+| Main à droite (18) | 22 % | 72 % |
+| Main à moitié sortie de l'image (37) | 0 % | 35 % |
+| Main entière, geste tenu 1,2 s (26) | 62 % | 88 % |
+| Main entière, geste tenu 0,5 s (28) | 7 % | 46 % |
+| Pénombre (48) | 35 % | 40 % |
+| Trois ☝️ de suite (35) : défilements obtenus | 0,1 sur 3 | 2,8 sur 3 |
+| Attente avant que le geste parte | 0,7 s | 0,4 s (☝️ : 0,2 s) |
+| Calcul par seconde de caméra, quand rien ne bouge | 145 à 272 ms | 32 à 36 ms |
+| Calcul par seconde de caméra, quand quelqu'un bouge | 297 à 376 ms | 186 à 290 ms |
 
-Les films sont simulés à partir de photos que les réseaux testés n'avaient pas vues. Les erreurs ont été comptées à l'œil, sans les cas discutables (4 et 3), et les derniers réglages choisis sur ces mêmes vidéos : le chiffre est donc un peu optimiste. ☝️, 👎 et 🤟 avaient peu d'exemples. Rien de cela n'a été mesuré sur un vrai téléphone.
+Les films sont simulés : une main tirée d'une photo que les réseaux testés n'avaient pas vue, posée dans un décor chargé, petite, qui tremble, parfois floue. Ils sont difficiles exprès : ils servent à comparer deux versions, pas à prédire ce qui se passe chez soi. Le calcul est compté sur un cœur d'ordinateur, bien plus rapide que celui d'un téléphone : seul le rapport entre les deux colonnes compte.
 
-Les réseaux ont été appris sur les points de mains tirés de photos [Open Images](https://storage.googleapis.com/openimages/web/index.html) (CC BY 2.0), de l'exemple pierre-papier-ciseaux de MediaPipe et de vidéos Kinetics-600, étiquetés à la main. Aucune photo ni vidéo n'est dans ce dépôt ; `mains.txt`, qui sert aux tests, ne contient que des coordonnées de points.
+En 72 minutes de vidéos de gens qui se servent de leurs mains (langue des signes, jeux, brossage de dents…), 95 gestes sont partis, le plus souvent devant une main qui avait vraiment cette forme. Comptées à l'œil, 12 sont des erreurs (une bouche prise pour un poing, une main qui tient un téléphone à l'oreille) et une dizaine se discutent.
+
+Toute la chaîne (caméra, réseaux, geste, action) a été essayée sur un téléphone virtuel Android 16, mais rien de cela n'a été mesuré sur un vrai téléphone.
+
+Les réseaux de `gestes.bin` ont été appris sur les points de mains tirés de photos [Open Images](https://storage.googleapis.com/openimages/web/index.html) (CC BY 2.0), de l'exemple pierre-papier-ciseaux de MediaPipe, de vidéos Kinetics-600 et du [Sign Language Digits Dataset](https://github.com/ardamavi/Sign-Language-Digits-Dataset) (lycée Ankara Ayrancı Anadolu, Zeynep Dikle et Arda Mavi, Apache 2.0), étiquetés à la main. Aucune photo ni vidéo n'est dans ce dépôt ; `mains.txt`, qui sert aux tests, ne contient que des coordonnées de points.
 
 ## Avec une clé d'IA (facultatif)
 
@@ -94,7 +109,7 @@ Les appels sont faits en HTTP direct, sans SDK.
 - Télécharger une application n'achète jamais rien : devant un prix, un mot de passe, des conditions à accepter ou l'accord d'un parent, Jarvis s'arrête et laisse la page ouverte. L'IA ne peut télécharger qu'avec un « oui ».
 - Le code du téléphone n'est ni demandé, ni retenu, ni contourné : ce qui est prévu attend que l'utilisateur déverrouille.
 - Un ordre appris ou montré, refait plus tard, demande l'accord avant un bouton qui engage (envoyer, payer, supprimer…), comme pour l'IA.
-- MediaPipe et ML Kit envoient d'habitude à Google des statistiques d'utilisation (jamais d'images). Jarvis coupe cet envoi : elles sont effacées sur le téléphone (`AndroidManifest.xml`).
+- ML Kit envoie d'habitude à Google des statistiques d'utilisation (jamais d'images). Jarvis coupe cet envoi : elles sont effacées sur le téléphone (`AndroidManifest.xml`).
 
 ## Fabriquer l'application
 
@@ -113,7 +128,7 @@ L'APK est signé avec la clé de débogage de la machine : pour passer à une ve
 | `Ears.kt`, `Voice.kt`, `Sound.kt` | Écoute, parole, micro et haut-parleur |
 | `NaturalVoice.kt`, `Packs.kt` | Voix naturelle, moteurs à télécharger |
 | `Live.kt`, `LiveTalk.kt`, `Persona.kt` | Conversation en direct, caractère |
-| `Eyes.kt`, `Posture.kt` | Caméra, orientation du téléphone |
+| `Eyes.kt`, `LiteHandNets.kt`, `Posture.kt` | Caméra, réseaux qui voient les mains, orientation du téléphone |
 | `PhoneControlService.kt`, `PhoneActions.kt`, `Finder.kt`, `Wanted.kt`, `Paths.kt` | Actions sur le téléphone, recherche et appui sur les boutons |
 | `SearchBars.kt`, `Music.kt`, `Player.kt`, `Reader.kt` | Barres de recherche, sons et albums, son en cours et paroles, lecture de l'écran en image |
 | `Store.kt`, `Errands.kt` | Téléchargements sur le Play Store, ce qui est prévu à une heure donnée |

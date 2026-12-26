@@ -45,6 +45,12 @@ internal class Scene(override val width: Int = 480, override val height: Int = 6
     /** Certitude du réseau de voir une main. Pour un visage, elle est plus basse. */
     var sure = 0.98f
 
+    /** De combien le téléphone a bougé : un décor plein de contours glisse d'autant. Sans cela, le mur est uni. */
+    var slid: Pair<Double, Double>? = null
+
+    /** Ce que la lumière ajoute partout. */
+    var light = 0f
+
     /** Montre ces mains pendant une image. */
     fun show(vararg hands: Example, ms: Long = 66, quarters: Int = 0): Sight { this.hands = hands.toList(); now += ms; return watcher.look(this, now, quarters) }
 
@@ -52,8 +58,13 @@ internal class Scene(override val width: Int = 480, override val height: Int = 6
         for (row in 0 until rows) for (column in 0 until columns) {
             val x = (column + 0.5) * cell; val y = (row + 0.5) * cell
             val covered = hands.any { hypot(x - it.hand.middleX, y - it.hand.middleY) < it.hand.size }
-            out[row * columns + column] = (if (covered) 190f else 90f) + (row * 7 + column * 13) % 11
+            out[row * columns + column] = (if (covered) 190f else 90f + shelves(x, y)) + (row * 7 + column * 13) % 11 + light
         }
+    }
+
+    private fun shelves(x: Double, y: Double): Float {
+        val (dx, dy) = slid ?: return 0f
+        return (if ((x + dx).mod(170.0) < 30) 50f else 0f) + (if ((y + dy).mod(210.0) < 30) 35f else 0f)
     }
 
     override fun square(square: Square, n: Int, out: FloatArray) { view = square }

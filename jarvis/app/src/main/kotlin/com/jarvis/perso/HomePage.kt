@@ -143,9 +143,9 @@ private fun NewsCard(nav: Nav) {
     if (seen >= NEWS) return
     Panel {
         Strong("Nouveau dans Jarvis 2.6")
-        Hint("Il voit tes gestes de plus loin, sur le côté et à gauche : plus besoin de rapprocher ni de tourner ton téléphone.")
+        Hint("Il voit tes gestes de plus loin, sur le côté et à gauche, sans rapprocher ni tourner ton téléphone. Ta main doit juste être entière devant la caméra.")
         Hint("☝️ fait défiler presque aussitôt, et tu peux le refaire tout de suite. Garde le doigt levé : ça défile tout seul.")
-        Hint("Il fait beaucoup moins travailler ton téléphone quand il reste allumé : si rien ne bouge devant la caméra, il se repose.")
+        Hint("Il fait moins travailler ton téléphone quand il reste allumé, surtout quand rien ne bouge devant la caméra : là, il se repose.")
         SideButton("Voir les gestes") { nav.open(Place.GESTURES) }
         if (seen < 25) {
             Hint("Il agit tout seul à l'heure que tu veux : « à 6 h 30, va sur le Play Store et télécharge Solo Leveling Arise », ou « dans 20 minutes, coupe le son ».")

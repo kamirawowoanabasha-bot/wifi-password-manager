@@ -78,7 +78,7 @@ class GesturesTest {
         // Gardé : la page défile toute seule.
         val times = fire(*held(Gesture.POINT_UP, 60)).map { it.second }
         assertTrue("$times", times.size == 4 && times[1] - times[0] in 1_300..1_400 && times[2] - times[1] in 900..1_000)
-        assertEquals("ce n'est pas « Retour »", listOf(Gesture.POINT_UP), fire(*up, *held(Gesture.FIST, 9, changed = true), *held(null, 9)).map { it.first })
+        assertEquals("ce n'est pas « Retour »", listOf(Gesture.POINT_UP), fire(*up, *held(Gesture.FIST, 12, changed = true), *held(null, 9)).map { it.first })
         assertEquals("un vrai poing, après, compte quand même", listOf(Gesture.POINT_UP, Gesture.FIST), fire(*up, *held(Gesture.FIST, 24, changed = true)).map { it.first })
     }
 

@@ -56,6 +56,46 @@ class HandWatcherTest {
         assertTrue("${scene.runs - before} calculs pour une main posée en dix secondes", scene.runs - before <= 30)
     }
 
+    @Test fun `ni le telephone qui bouge ni la lumiere qui change ne trompent le regard`() {
+        // Tenu à la main, il glisse doucement devant une pièce où rien ne bouge.
+        for (step in listOf(4.0, 10.0)) {
+            val scene = Scene().also { it.slid = 0.0 to 0.0 }
+            repeat(60) { scene.show() }
+            val before = scene.runs
+            repeat(60) { scene.slid = it * step to it * step * 0.6; scene.show() }
+            assertTrue("glisse de $step : ${scene.runs - before} regards pour rien en quatre secondes", scene.runs - before <= 15)
+        }
+        // Une lampe qui clignote ne cache pas la main qui arrive.
+        val lamp = Scene()
+        fun blink(image: Int, vararg hands: Example) = lamp.apply { light = if (image % 2 == 0) 45f else 0f }.show(*hands)
+        repeat(60) { blink(it) }
+        val images = (60..120).first { blink(it, of(Gesture.POINT_UP).at(120.0, 250.0, palm = 35.0)).gesture == Gesture.POINT_UP } - 59
+        assertTrue("vue en $images images", images <= 5)
+    }
+
+    @Test fun `une main qui saute d'une image a l'autre n'est pas perdue`() {
+        for (guard in listOf(false, true)) {
+            val scene = Scene().also { it.guard = guard }
+            fun at(x: Double, y: Double) = of(Gesture.VICTORY).at(x, y, palm = 45.0)
+            assertTrue(scene.until(Gesture.VICTORY, at(100.0, 200.0)) <= 15)
+            for ((x, y) in listOf(180.0 to 200.0, 180.0 to 280.0, 260.0 to 280.0, 260.0 to 360.0)) assertEquals("en $x $y, guet : $guard", Gesture.VICTORY, scene.show(at(x, y)).gesture)
+        }
+    }
+
+    @Test fun `deux mains qui se rejoignent n'en font plus qu'une`() {
+        val scene = Scene()
+        val resting = of(null).at(330.0, 300.0)
+        fun active(x: Double) = of(Gesture.POINT_UP).at(x, 300.0)
+        repeat(20) { scene.show(resting) }
+        assertTrue(scene.until(Gesture.POINT_UP, resting, active(130.0)) <= 6)
+        // La deuxième vient se mettre devant la première, et la cache.
+        for (step in 1..10) scene.show(resting, active(130.0 + step * 20))
+        repeat(5) { scene.show(active(330.0)) }
+        val before = scene.runs
+        repeat(15) { assertEquals(Gesture.POINT_UP, scene.show(active(330.0)).gesture) }
+        assertEquals("elle n'est lue qu'une fois par image", 15, scene.runs - before)
+    }
+
     @Test fun `la bonne main est choisie`() {
         val resting = of(null).at(110.0, 420.0)
         val active = of(Gesture.VICTORY).at(350.0, 200.0)
@@ -98,8 +138,9 @@ class HandWatcherTest {
     }
 
     @Test fun `occupe ailleurs, il cherche moins souvent mais lit aussi bien`() {
-        fun searches(busy: Boolean) = Scene().also { it.busy = busy }.run { repeat(15) { show() }; runs }
-        assertTrue("${searches(true)} au lieu de ${searches(false)}", searches(true) <= searches(false) / 2)
+        fun searches(busy: Boolean = false, guard: Boolean = false) = Scene().also { it.busy = busy; it.guard = guard }.run { repeat(15) { show() }; runs }
+        assertTrue("${searches(busy = true)} au lieu de ${searches()}", searches(busy = true) <= searches() / 2)
+        assertTrue("quand il guette aussi : ${searches(guard = true)} au lieu de ${searches()}", searches(guard = true) <= searches() / 2)
         val scene = Scene().also { it.busy = true }
         assertTrue(scene.until(Gesture.OPEN_PALM, of(Gesture.OPEN_PALM).at(200.0, 300.0)) <= 15)
         val before = scene.runs

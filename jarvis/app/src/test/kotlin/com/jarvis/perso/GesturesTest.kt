@@ -90,6 +90,8 @@ class GesturesTest {
             show(Gesture.VICTORY)
             show(Gesture.POINT_UP); settle() // Sans attendre la fin de « Gestes activés ».
             assertEquals("☝️ glisse vers la suite", 1, screen.gesturesDispatched.size)
+            val finger = screen.gesturesDispatched.single().description().getStroke(0).path.approximate(1f) // Par point : quand, puis où.
+            assertTrue("le doigt monte, donc la page descend", finger[finger.size - 1] < finger[2])
             assertEquals("Gestes activés.", JarvisState.answer.value)
             repeat(3) { show(Gesture.POINT_UP) }; settle()
             assertEquals("trois ☝️ de suite, trois pages : aucun n'attend que l'écran ait fini de bouger", 4, screen.gesturesDispatched.size)
@@ -101,6 +103,16 @@ class GesturesTest {
             assertEquals("un geste passe avant l'écoute", Phase.WAITING, JarvisState.phase.value)
             assertEquals(listOf(AccessibilityService.GLOBAL_ACTION_BACK, AccessibilityService.GLOBAL_ACTION_HOME), screen.globalActionsPerformed)
         } finally { control.onDestroy() }
+    }
+
+    @Test fun `la paume le fait taire`() {
+        start()
+        show(Gesture.VICTORY); after(5)
+        for (phase in listOf(Phase.SPEAKING, Phase.WORKING)) {
+            JarvisState.phase.value = phase
+            show(Gesture.OPEN_PALM); settle()
+            assertEquals("$phase", Phase.WAITING, JarvisState.phase.value)
+        }
     }
 
     @Test fun `sans accessibilite, un geste explique le probleme`() {
