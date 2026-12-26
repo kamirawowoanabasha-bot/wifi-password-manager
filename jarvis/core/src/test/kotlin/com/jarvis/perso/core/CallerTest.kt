@@ -21,7 +21,7 @@ class CallerTest {
     @Test fun `on sait qu'il s'est tu meme si d'autres parlent encore`() {
         val caller = called()
         caller.voice(40, 0.3f); assertEquals("il parle encore", 0, caller.quietFor(50))
-        caller.voice(18, 0.08f); assertTrue("${caller.quietFor(68)}", caller.quietFor(68) in 16..20); assertTrue("${caller.hushedFor(68)}", caller.hushedFor(68) in 16..20)
+        caller.voice(18, 0.08f); assertTrue("${caller.quietFor(68)}", caller.quietFor(68) in 16..20)
         caller.voice(18, 0.08f); assertTrue("${caller.quietFor(86)}", caller.quietFor(86) in 34..38)
     }
 
@@ -44,6 +44,10 @@ class CallerTest {
             val caller = called(0.01f, 0.0025f, gain)
             caller.voice(30, 0.01f, gain); caller.voice(20, 0.0025f, gain / 2)
             assertTrue("gain $gain : ${caller.quietFor(60)}", caller.quietFor(60) in 18..22); assertTrue("gain $gain", caller.silent)
+            // L'amplification change en route : ce n'est pas lui qui parle moins fort.
+            val louder = called(0.01f, 0.0025f, gain)
+            louder.voice(30, 0.01f, gain); louder.voice(20, 0.01f, gain / 4)
+            assertEquals("gain $gain", 0, louder.quietFor(60))
         }
     }
 
@@ -55,6 +59,9 @@ class CallerTest {
         // Dans une pièce calme, il peut dire son nom fort, puis son ordre tout bas.
         val calm = called(0.3f, 0.001f)
         calm.voice(20, 0.03f); assertFalse(calm.silent)
+        // La télé est aussi forte que lui : c'est peut-être lui.
+        val loud = called(0.3f, 0.2f)
+        loud.voice(20, 0.2f); assertFalse(loud.silent)
     }
 
     @Test fun `tant que personne n'a appele, rien n'est compare`() {

@@ -18,6 +18,9 @@ class SoundTest {
         val loud = Gain().apply(tone(0.9)).maxOf(::abs)
         assertEquals("voix forte intacte", 0.9f, loud, 0.02f)
         assertEquals("silence", 0f, Gain().apply(ShortArray(512)).maxOf(::abs), 0f)
+        // Combien de fois, au juste : c'est ce qui permet de savoir qui parle vraiment fort.
+        val gain = Gain()
+        for (peak in listOf(0.01, 0.3)) assertEquals(gain.apply(tone(peak)).maxOf(::abs) / peak.toFloat(), gain.gain, 0.3f)
     }
 
     @Test fun `apres un bruit fort l'oreille se retend`() {

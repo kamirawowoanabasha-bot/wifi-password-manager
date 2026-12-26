@@ -287,6 +287,11 @@ class CoreTest {
         assertEquals("rien de mieux : on garde la première", "Jarvis blablabla", listen("Jarvis blablabla", "Jarvis blabla", "Jarvis"))
         assertEquals("quelle heure est-il", listen("Keller est-il", "quelle heure est-il", called = true))
         assertEquals("J'arrive baisse le son", listen("J'arrive baisse le son", "J'arrive baisse le son", tries = 1)); assertEquals(1, tried.size)
+        // Rien n'est clair : l'ordre qui sonne le plus comme l'une des lectures l'emporte, si la phrase est bien pour lui.
+        assertEquals("Jarvis, monte le son", listen("Jarvis goutte le champ", "Jarvis tousse le son", "Jarvis mante le san"))
+        assertEquals("une lecture sans son nom ne compte pas", "Jarvis, coupe le son", listen("Jarvis tousse le son", "coude le son", "blabla"))
+        assertEquals("on regarde tousse le son", listen("on regarde tousse le son", "tousse le son", "mante le san"))
+        assertEquals("quelque chose suit son nom, même si rien n'est écrit", "Jarvis monte le son", Hearing.clearest(listOf("Jarvis"), 1, { Hearing.clarity(it) }, more = true) { "Jarvis monte le son" })
         // Deux oreilles : la plus claire, et la première si elles se valent.
         fun both(vararg heard: String) = Hearing.clearest(heard.toList(), 0, { Hearing.clarity(it) }) { error("relecture") }
         assertEquals("Jarvis, ouvre Spotify", both("Jarvis, ouvre Spotify", "Jarvis ouvre spotif")); assertEquals("Jarvis monte le son", both("Jarvis blabla", "Jarvis monte le son"))

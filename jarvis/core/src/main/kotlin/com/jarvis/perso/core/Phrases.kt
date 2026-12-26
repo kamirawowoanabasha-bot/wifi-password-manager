@@ -283,19 +283,17 @@ class Phrases(
 
     private fun finish() {
         val script = whole ?: scribe.close()
-        search(script)
         val phrase = if (around && quiet > 0) alone(script) else phrase(script, sound())
         busy = false; whole = null; partial = ""; since = 0
         heard.clear()
         if (phrase.text.isNotEmpty() || phrase.order > 0) onPhrase(phrase)
     }
 
-    /** D'autres parlent encore : ce qu'ils disent après lui ne compte pas. Où a-t-il fini, au juste ? Là où l'ordre est clair ; sinon, à l'endroit le plus probable. */
+    /** D'autres parlent encore : ce qu'ils disent après lui ne compte pas, sauf si l'ordre n'est clair qu'avec la suite. */
     private fun alone(script: Script): Phrase {
-        val end = length - caller.hushedFor(talking()) * SLICE
-        val ends = listOf(end, length - caller.quietFor(talking(), Caller.BACK) * SLICE).map { it + LAST_WORD } + length
+        val end = length - caller.quietFor(talking(), Caller.BACK) * SLICE
         val audio = sound().copyOf(minOf(length, end + 2 * LAST_WORD))
-        val heard = ends.map { phrase(script.before(it.toFloat() / SAMPLES), audio) }
+        val heard = listOf(end + LAST_WORD, length).map { phrase(script.before(it.toFloat() / SAMPLES), audio) }
         // Il s'est tu juste après son nom : les mots suivants sont aux autres, sauf s'ils font un ordre clair.
         val only = placed > 0 && end - placed < ONLY_NAME && (order(script) > 0 || WakeWord.find(script.text) != null)
         return (if (only) listOf(Phrase(Phrase.NAME, audio, order(script))) + heard else heard)

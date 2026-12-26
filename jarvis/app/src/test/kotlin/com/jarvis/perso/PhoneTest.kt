@@ -73,6 +73,14 @@ class PhoneTest {
         }
     }
 
+    @Test fun `les applications installees aident a comprendre un ordre mal entendu`() {
+        install("Doctolib" to "fr.doctolib.www")
+        try {
+            PhoneActions(app) { false }.warmUp()
+            assertEquals("Jarvis, ouvre Doctolib", com.jarvis.perso.core.Nearest.mend("Jarvis, sur docteur lib")?.first)
+        } finally { com.jarvis.perso.core.Nearest.apps = emptyList() }
+    }
+
     @Test fun `un nom inconnu est propose puis retenu`() {
         install("Discord" to "com.discord", "Outlook" to "com.microsoft.office.outlook", "Snapchat" to "com.snapchat.android")
         var yes = false

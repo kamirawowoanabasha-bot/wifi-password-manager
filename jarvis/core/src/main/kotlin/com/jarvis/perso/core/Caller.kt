@@ -1,6 +1,5 @@
 package com.jarvis.perso.core
 
-import kotlin.math.ln
 import kotlin.math.sqrt
 
 /**
@@ -39,7 +38,7 @@ class Caller {
      * 0 s'il parle encore.
      */
     fun quietFor(since: Int, drop: Float = DROP): Int {
-        val (quiet, loud, low) = fall(since) { sqrt(it) }
+        val (quiet, loud, low) = fall(since)
         if (loud <= low * drop || loud <= recent(0) * drop) return 0
         return (0..quiet - RECENT).firstOrNull { recent(it) * RESUMED >= loud } ?: quiet
     }
@@ -52,15 +51,12 @@ class Caller {
         return sum / RECENT
     }
 
-    /** La même chose en décibels, où une fin de mot à peine soufflée compte encore : l'instant le plus juste, une fois qu'il s'est tu. */
-    fun hushedFor(since: Int): Int = fall(since) { ln(it + 1e-12f) }.quiet
-
     private data class Fall(val quiet: Int, val loud: Float, val low: Float)
 
     /** Coupe ces tranches en deux, là où l'avant et l'après sont le plus différents. */
-    private inline fun fall(since: Int, level: (Float) -> Float): Fall {
+    private fun fall(since: Int): Fall {
         val from = maxOf(0, powers.size - since)
-        val levels = FloatArray(powers.size - from) { level(powers[from + it]) }
+        val levels = FloatArray(powers.size - from) { sqrt(powers[from + it]) }
         val total = levels.sum()
         var sum = 0f; var most = 0f; var best = Fall(0, 0f, 0f)
         for (i in 1..levels.size - LEAST) {

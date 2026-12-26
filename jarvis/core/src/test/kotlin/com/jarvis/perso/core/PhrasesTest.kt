@@ -42,7 +42,7 @@ class PhrasesTest {
     private var speaking = false
     private var streak = 0
     private fun voice(samples: FloatArray): Boolean {
-        val loud = samples[1] == VOICE || samples[1] == OTHERS || samples[1] == SOFT
+        val loud = samples[1] in setOf(VOICE, LOWER, OTHERS, SOFT)
         streak = if (loud != speaking) streak + 1 else 0
         if (streak * 32 >= if (speaking) 300 else 150) { speaking = !speaking; streak = 0 }
         return speaking
@@ -229,6 +229,8 @@ class PhrasesTest {
         assertEquals("Jarvis, monte le son", again(0, sure, Script("charles monte le son", listOf("charles" to 0.56f, "monte" to 1.2f, "le" to 1.4f, "son" to 1.5f))))
         assertEquals("Jarvis, monte le son", again(1, sure, Script("monte le son", listOf("monte" to 0.4f))))
         assertEquals(listOf(48_000 to 0.16f, 35_200 to 0.32f), read)
+        // En dernier, encore un autre décalage : la coupure se déplace avec lui.
+        assertEquals("Jarvis, monte le son", again(2, sure, Script("charles tolérance monte le son", listOf("charles" to 0.9f, "tolérance" to 1.2f, "monte" to 1.55f, "le" to 1.7f, "son" to 1.8f))))
         // Son nom est écrit, ou personne ne l'a dit : toute la phrase est relue.
         read.clear(); val plain = Phrase("jarvis keller est-il", sound)
         assertEquals("jarvis quelle heure est-il", again(0, plain, Script("jarvis quelle heure est-il"))); again(1, plain, Script(""))
@@ -240,12 +242,31 @@ class PhrasesTest {
     @Test fun `des gens parlent autour, et l'ordre part quand meme`() {
         others("on mange quoi ce soir maman"); call("charles", 5f); talk("monte le son"); others("il reste des pâtes dans le frigo je crois bien")
         assertEquals("sans leurs mots", "Jarvis, monte le son", said.first().text)
-        assertTrue("après ${said.first().after} ms", said.first().after in 550..1_300)
+        assertTrue("après ${said.first().after} ms", said.first().after in 550..900)
+        assertTrue("ni leurs voix, pour une autre oreille", said.first().phrase.audio.size - said.first().order < (30 + 12) * 512)
         // Son nom est écrit : c'est pareil.
         quiet(1_000); said.clear()
         others("on mange quoi ce soir maman"); quiet(1_500); said.clear(); talk("jarvis ouvre youtube"); others("il reste des pâtes dans le frigo je crois bien")
         assertEquals("jarvis ouvre youtube", said.first().text)
         assertTrue("après ${said.first().after} ms", said.first().after in 550..1_300)
+    }
+
+    @Test fun `une autre voix, d'abord presque aussi forte, ne le retarde pas`() {
+        others("on mange quoi ce soir maman"); call("charles", 5f); talk("monte le son")
+        quiet(480, level = LOWER); others("il reste des pâtes dans le frigo", overlap = true)
+        assertEquals("Jarvis, monte le son", said.first().text); assertTrue("après ${said.first().after} ms", said.first().after in 550..830)
+    }
+
+    @Test fun `il parle un peu moins fort a la fin, et ce n'est pas fini`() {
+        quiet(1_000); call("charles", 5f); talk("ouvre discord"); talk("et monte le son puis mets les paroles", LOWER); quiet(2_000)
+        assertEquals("Jarvis, ouvre discord et monte le son puis mets les paroles", said.single().text)
+        said.clear(); others("on mange quoi ce soir maman"); call("charles", 5f); talk("ouvre discord"); talk("et monte le son", LOWER); others("il reste des pâtes dans le frigo je crois bien")
+        assertEquals("Jarvis, ouvre discord et monte le son", said.first().text)
+    }
+
+    @Test fun `de deux sons qui ressemblent a son nom, le plus ressemblant l'emporte`() {
+        quiet(1_000); call("charles", 4f); talk("monte le son et ouvre"); call("discord", 2f); quiet(2_000)
+        assertEquals("Jarvis, monte le son et ouvre discord", said.single().text)
     }
 
     @Test fun `il hesite pendant que les autres parlent`() {
@@ -276,11 +297,14 @@ class PhrasesTest {
         val script = Script.of("J’arrive monte", arrayOf(" J", "’", "arri", "ve", "▁", "mon", "te"), floatArrayOf(0.4f, 0.5f, 0.6f, 0.7f, 1f, 1.1f, 1.2f))
         assertEquals("J’arrive monte", script.after(0f)); assertEquals("monte", script.after(0.6f)); assertEquals("", script.after(1.05f))
         assertEquals("J’arrive monte", script.text)
+        assertEquals("son nom n'est pas toujours au début", 1.4f, Script("ah oui jarvis monte le son", listOf("ah" to 0.8f, "oui" to 1.1f, "jarvis" to 1.4f, "monte" to 1.9f, "le" to 2.1f, "son" to 2.2f)).called()); assertEquals(null, script.called())
         assertEquals("", Script.of("", arrayOf(), floatArrayOf()).after(0f))
     }
 
     private companion object {
         const val VOICE = 0.3f
+        /** Presque deux fois moins fort : c'est toujours lui. */
+        const val LOWER = 0.17f
         /** Douze décibels moins fort, puis une voix basse dans une pièce calme. */
         const val OTHERS = 0.075f
         const val SOFT = 0.03f

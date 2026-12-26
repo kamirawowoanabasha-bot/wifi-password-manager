@@ -35,6 +35,11 @@ class NameEarTest {
     }
 
     @Test fun `ce qui lui ressemble est reecoute, et la moyenne decide`() {
+        // Chaque fois, le même son un quart de pas plus loin : 20 ms.
+        val seen = mutableListOf<FloatArray>()
+        NameEar { image, scores -> seen += image.copyOf(); scores.fill(5f) }.find(sound(3.2, 1.4))
+        val bands = SoundImage.BANDS
+        for (shift in 1..3) assertTrue("décalage $shift", seen[shift].copyOf(200 * bands).contentEquals(seen[0].copyOfRange(shift * 2 * bands, (shift * 2 + 200) * bands)))
         // Un bruit n'y ressemble que vu sous un seul angle ; le nom, lui, y ressemble toujours.
         for ((others, sure) in listOf(-3f to false, 1f to false, 6f to true)) {
             var times = 0
@@ -50,6 +55,9 @@ class NameEarTest {
         // Le réseau dit oui partout : la meilleure place reste dans le son.
         val heard = NameEar { _, scores -> for (i in scores.indices) scores[i] = i.toFloat() }.find(FloatArray(16000 * 2))!!
         assertTrue("note ${heard.score}, fin ${heard.end}", heard.end <= 32000 && heard.score in 9f..12f)
+        for (size in 17_700..60_000 step 333) NameEar { _, scores -> for (i in scores.indices) scores[i] = 30f + i }.find(FloatArray(size))!!.let { assertTrue("${it.end} sur $size", it.end < size) }
+        // Ce qui suit la fin est montré au réseau comme du silence.
+        NameEar { image, _ -> assertEquals(image.min(), image.last(), 0f) }.find(sound(2.0, 0.5))
         assertNull(NameEar(whistle).find(FloatArray(8000)))
     }
 }
