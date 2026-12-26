@@ -13,7 +13,10 @@ data class Sight(val gesture: Gesture?, val score: Float = 0f, val moving: Boole
  * une main a le plus de chances d'être ([Search]) — au bord, au fond, à gauche — et il ne cherche pas quand rien n'a changé.
  */
 class HandWatcher(private val nets: HandNets, private val reader: HandReader = HandReader()) {
-    /** Une main suivie d'image en image. [sure] : le réseau est-il certain que c'est une main ? Il hésite devant un visage ou un tissu plié. */
+    /**
+     * Une main suivie d'image en image. [sure] : le réseau est-il certain que c'est une main ? Il hésite devant un visage ou un tissu plié, mais aussi
+     * devant une main floue : une main bien vue le reste donc un instant.
+     */
     private class Track(var hand: Hand, var sure: Float, var readAt: Long) {
         var sight = Sight(null)
         var stir = 0f
@@ -103,7 +106,8 @@ class HandWatcher(private val nets: HandNets, private val reader: HandReader = H
             if (still || turn || runs - before >= 2) { kept += track; continue }
             val (next, sure) = read(picture, Palms.reach(hand))
             if (sure >= KEEP && fits(next, picture) && next.size / hand.size in 0.55..1.8) {
-                track.hand = next; track.sure = sure; track.readAt = nowMs; track.stir = 0f
+                track.sure = maxOf(sure, track.sure - (nowMs - track.readAt) * FORGET)
+                track.hand = next; track.readAt = nowMs; track.stir = 0f
                 understand(track, nowMs, quarters)
                 search.seen(hand)
                 kept += track
@@ -200,6 +204,7 @@ class HandWatcher(private val nets: HandNets, private val reader: HandReader = H
         const val KEEP = 0.3f
         const val DOUBTFUL = 0.6f // Un visage pris pour un poing : souvent de 0,5 à 0,9. Une vraie main : presque toujours plus de 0,95, même loin ou dans la pénombre.
         const val CERTAIN = 0.95f
+        const val FORGET = 0.0005f // Par milliseconde : le temps d'une ou deux images floues.
         const val WORTH_IT = 0.002f
         const val SMALLEST = 14.0
         const val FARTHEST = 0.026 * Picture.LENGTH // Environ 2 m devant une caméra avant ordinaire.

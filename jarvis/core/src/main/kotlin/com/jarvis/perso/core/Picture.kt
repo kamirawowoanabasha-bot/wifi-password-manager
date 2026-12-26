@@ -55,17 +55,17 @@ class CameraPicture(
             2 -> { start = (high - 1) * light.row + (wide - 1) * light.step; right = -light.step; down = -light.row }
             else -> { start = (wide - 1) * light.step; right = light.row; down = -light.step }
         }
-        val near = (cell * 3 / 8.0 * fine).toInt()
-        val far = (cell * 5 / 8.0 * fine).toInt()
         val bytes = light.bytes
-        for (r in 0 until rows) {
-            val top = start + ((r * cell * fine).toInt() + near) * down
-            val bottom = start + ((r * cell * fine).toInt() + far) * down
-            for (c in 0 until columns) {
-                val a = ((c * cell * fine).toInt() + near) * right
-                val b = ((c * cell * fine).toInt() + far) * right
-                out[r * columns + c] = ((bytes[top + a].toInt() and 0xff) + (bytes[top + b].toInt() and 0xff) + (bytes[bottom + a].toInt() and 0xff) + (bytes[bottom + b].toInt() and 0xff)) / 4f
-            }
+        fun at(i: Int) = (i / 2 * cell * fine).toInt() + (cell * (if (i % 2 == 0) 3 else 5) / 8.0 * fine).toInt()
+        val across = IntArray(2 * columns) { at(it) * right }
+        val along = IntArray(2 * rows) { start + at(it) * down }
+        // Dans l'ordre où la caméra a rangé ses lignes : le téléphone va alors bien moins souvent chercher dans sa mémoire.
+        val turned = turns % 2 == 1
+        for (i in 0 until if (turned) columns else rows) for (j in 0 until if (turned) rows else columns) {
+            val r = if (turned) j else i; val c = if (turned) i else j
+            val top = along[2 * r]; val bottom = along[2 * r + 1]
+            val a = across[2 * c]; val b = across[2 * c + 1]
+            out[r * columns + c] = ((bytes[top + a].toInt() and 0xff) + (bytes[top + b].toInt() and 0xff) + (bytes[bottom + a].toInt() and 0xff) + (bytes[bottom + b].toInt() and 0xff)) / 4f
         }
     }
 
@@ -86,64 +86,115 @@ class CameraPicture(
         for (i in spot.indices) spot[i] /= 2.0
         read(colors.first, (wide + 1) / 2, (high + 1) / 2, spot, half, NEUTRAL, blue)
         read(colors.second, (wide + 1) / 2, (high + 1) / 2, spot, half, NEUTRAL, red)
-        var i = 0
-        for (row in 0 until n) for (column in 0 until n) {
-            val at = row / 2 * half + column / 2
-            val l = grays[row * n + column]; val u = blue[at] - NEUTRAL; val v = red[at] - NEUTRAL
-            out[i++] = ((l + 1.402f * v) / 255f).coerceIn(0f, 1f)
-            out[i++] = ((l - 0.344f * u - 0.714f * v) / 255f).coerceIn(0f, 1f)
-            out[i++] = ((l + 1.772f * u) / 255f).coerceIn(0f, 1f)
+        for (at in 0 until half * half) {
+            val u = blue[at] - NEUTRAL; val v = red[at] - NEUTRAL
+            val r = 1.402f * v; val g = -0.344f * u - 0.714f * v; val b = 1.772f * u
+            val first = at / half * 2 * n + at % half * 2
+            // Quatre points de lumière partagent la même couleur.
+            for (k in 0..3) {
+                val i = first + k % 2 + k / 2 * n
+                val l = grays[i]
+                out[3 * i] = shade(l + r); out[3 * i + 1] = shade(l + g); out[3 * i + 2] = shade(l + b)
+            }
         }
     }
 
+    private fun shade(value: Float) = if (value <= 0f) 0f else if (value >= 255f) 1f else value * (1 / 255f)
+
     /** Lit [n] sur [n] points d'un plan. Agrandi : chaque point est un mélange des quatre plus proches ; réduit : une moyenne, qui efface le grain. */
     private fun read(plane: Plane, wide: Int, high: Int, spot: DoubleArray, n: Int, empty: Int, out: FloatArray) {
-        val bytes = plane.bytes; val rowBytes = plane.row; val step = plane.step
-        val rightX = spot[2] / n; val rightY = spot[3] / n; val downX = spot[4] / n; val downY = spot[5] / n
-        val many = hypot(rightX, rightY).roundToInt().coerceIn(1, MOST)
-        val startX = spot[0] - (spot[2] + spot[4]) / 2; val startY = spot[1] - (spot[3] + spot[5]) / 2
-        if (many == 1) {
-            for (row in 0 until n) {
-                var x = startX + rightX / 2 + downX * (row + 0.5) - 0.5
-                var y = startY + rightY / 2 + downY * (row + 0.5) - 0.5
-                for (column in 0 until n) {
-                    // En dehors de l'image, à un point près, il n'y a rien à lire.
-                    val left = if (x > -1) (x + 1).toInt() - 1 else -2
-                    val top = if (y > -1) (y + 1).toInt() - 1 else -2
-                    out[row * n + column] = if (left < -1 || top < -1 || left >= wide || top >= high) empty.toFloat() else {
-                        val across = (x - left).toFloat(); val along = (y - top).toFloat()
-                        val at = top * rowBytes + left * step
-                        val isLeft = left >= 0; val isRight = left < wide - 1; val isTop = top >= 0; val isBottom = top < high - 1
-                        val a = if (isLeft && isTop) bytes[at].toInt() and 0xff else empty
-                        val b = if (isRight && isTop) bytes[at + step].toInt() and 0xff else empty
-                        val c = if (isLeft && isBottom) bytes[at + rowBytes].toInt() and 0xff else empty
-                        val d = if (isRight && isBottom) bytes[at + rowBytes + step].toInt() and 0xff else empty
-                        (a + (b - a) * across) * (1 - along) + (c + (d - c) * across) * along
-                    }
-                    x += rightX; y += rightY
+        val many = (hypot(spot[2], spot[3]) / n).roundToInt().coerceIn(1, MOST)
+        when {
+            many == 1 -> blend(plane, wide, high, spot, n, empty, out)
+            spot[2] == 0.0 || spot[3] == 0.0 -> straight(plane, wide, high, spot, n, many, empty, out)
+            else -> tilted(plane, wide, high, spot, n, many, empty, out)
+        }
+    }
+
+    /** Un carré droit, réduit : les lignes de la caméra sont lues dans l'ordre, une seule fois chacune. */
+    private fun straight(plane: Plane, wide: Int, high: Int, spot: DoubleArray, n: Int, many: Int, empty: Int, out: FloatArray) {
+        val turned = spot[2] == 0.0 // Une ligne de la caméra est alors une colonne d'ici.
+        fun places(middle: Double, side: Double, limit: Int, bytes: Int) =
+            IntArray(n * many) { k -> val place = middle + side * ((k + 0.5) / (n * many) - 0.5); if (place >= 0 && place < limit) place.toInt() * bytes else -1 }
+        val xs = places(spot[0], if (turned) spot[4] else spot[2], wide, plane.step)
+        val ys = places(spot[1], if (turned) spot[3] else spot[5], high, plane.row)
+        val bytes = plane.bytes
+        val sums = IntArray(n)
+        for (j in 0 until n) {
+            sums.fill(0)
+            for (line in j * many until (j + 1) * many) {
+                val row = ys[line]
+                var k = 0
+                for (i in 0 until n) {
+                    var sum = 0
+                    repeat(many) { val x = xs[k++]; sum += if (row < 0 || x < 0) empty else bytes[row + x].toInt() and 0xff }
+                    sums[i] += sum
                 }
             }
-            return
+            for (i in 0 until n) out[if (turned) i * n + j else j * n + i] = sums[i].toFloat() / (many * many)
         }
+    }
+
+    /** Un carré penché, réduit. */
+    private fun tilted(plane: Plane, wide: Int, high: Int, spot: DoubleArray, n: Int, many: Int, empty: Int, out: FloatArray) {
+        val bytes = plane.bytes; val rowBytes = plane.row; val step = plane.step
+        val fine = n * many
+        val rightX = fixed(spot[2] / fine); val rightY = fixed(spot[3] / fine)
         val sums = IntArray(n)
-        val share = 1.0 / many
         for (row in 0 until n) {
             sums.fill(0)
-            for (line in 0 until many) {
-                val part = row + (line + 0.5) * share
-                var x = startX + rightX * share / 2 + downX * part
-                var y = startY + rightY * share / 2 + downY * part
-                for (column in 0 until n) for (k in 0 until many) {
-                    sums[column] += if (x >= 0 && y >= 0 && x < wide && y < high) bytes[y.toInt() * rowBytes + x.toInt() * step].toInt() and 0xff else empty
-                    x += rightX * share; y += rightY * share
+            for (line in row * many until (row + 1) * many) {
+                val part = (line + 0.5) / fine - 0.5
+                var x = fixed(spot[0] + spot[2] * (0.5 / fine - 0.5) + spot[4] * part)
+                var y = fixed(spot[1] + spot[3] * (0.5 / fine - 0.5) + spot[5] * part)
+                for (column in 0 until n) {
+                    var sum = 0
+                    repeat(many) {
+                        val left = x shr BITS; val top = y shr BITS
+                        sum += if (left < 0 || top < 0 || left >= wide || top >= high) empty else bytes[top * rowBytes + left * step].toInt() and 0xff
+                        x += rightX; y += rightY
+                    }
+                    sums[column] += sum
                 }
             }
             for (column in 0 until n) out[row * n + column] = sums[column].toFloat() / (many * many)
         }
     }
 
+    /** Un carré agrandi, ou presque à la même taille. */
+    private fun blend(plane: Plane, wide: Int, high: Int, spot: DoubleArray, n: Int, empty: Int, out: FloatArray) {
+        val bytes = plane.bytes; val rowBytes = plane.row; val step = plane.step
+        val rightX = fixed(spot[2] / n); val rightY = fixed(spot[3] / n)
+        for (row in 0 until n) {
+            val part = (row + 0.5) / n - 0.5
+            var x = fixed(spot[0] - 0.5 + spot[2] * (0.5 / n - 0.5) + spot[4] * part)
+            var y = fixed(spot[1] - 0.5 + spot[3] * (0.5 / n - 0.5) + spot[5] * part)
+            for (i in row * n until (row + 1) * n) {
+                val left = x shr BITS; val top = y shr BITS
+                val across = (x and ONE - 1) * (1f / ONE); val along = (y and ONE - 1) * (1f / ONE)
+                val at = top * rowBytes + left * step
+                out[i] = if (left >= 0 && top >= 0 && left < wide - 1 && top < high - 1) {
+                    val a = bytes[at].toInt() and 0xff; val b = bytes[at + step].toInt() and 0xff
+                    val c = bytes[at + rowBytes].toInt() and 0xff; val d = bytes[at + rowBytes + step].toInt() and 0xff
+                    val upper = a + (b - a) * across
+                    upper + (c + (d - c) * across - upper) * along
+                } else if (left < -1 || top < -1 || left >= wide || top >= high) empty.toFloat() else {
+                    // Au bord : les points qui manquent sont vides.
+                    fun point(x: Int, y: Int) = if (x < 0 || y < 0 || x >= wide || y >= high) empty else bytes[y * rowBytes + x * step].toInt() and 0xff
+                    val upper = point(left, top) * (1 - across) + point(left + 1, top) * across
+                    upper * (1 - along) + (point(left, top + 1) * (1 - across) + point(left + 1, top + 1) * across) * along
+                }
+                x += rightX; y += rightY
+            }
+        }
+    }
+
+    private fun fixed(value: Double) = (value * ONE).roundToInt()
+
     private companion object {
         const val NEUTRAL = 128
         const val MOST = 4
+        const val BITS = 16 // Une place dans l'image, en nombre entier : 16 bits après la virgule.
+        const val ONE = 1 shl BITS
     }
 }

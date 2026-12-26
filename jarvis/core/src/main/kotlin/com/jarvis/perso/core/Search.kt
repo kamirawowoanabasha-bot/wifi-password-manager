@@ -215,28 +215,32 @@ class Search(private val width: Int, private val height: Int) {
 
 /** Compare deux images réduites, une fois effacés le bruit de la caméra et les tremblements du téléphone. */
 private class Grain(private val wide: Int, private val high: Int) {
-    private class Shot(val points: FloatArray, val at: Long)
+    /** Une image réduite, avec la moyenne de chaque colonne et de chaque ligne. */
+    private inner class Shot(val points: FloatArray = FloatArray(wide * high), val across: FloatArray = FloatArray(wide), val along: FloatArray = FloatArray(high), val at: Long)
     private var old = listOf<Shot>()
     private val moved = FloatArray(wide * high)
     private val counts = IntArray(LEVELS)
+    private val lefts = IntArray(wide)
+    private val rights = IntArray(wide)
 
     /** Remplit [out] (une valeur de 0 à 1 par case) avec ce qui a bougé. */
     fun motion(picture: Picture, nowMs: Long, out: FloatArray) {
         val past = old.lastOrNull { nowMs - it.at >= GAP_MS } ?: old.firstOrNull()
         val (stale, recent) = old.partition { nowMs - it.at >= KEEP_MS }
-        val now = Shot(stale.firstOrNull { it !== past }?.points ?: FloatArray(wide * high), nowMs)
+        val now = stale.firstOrNull { it !== past }?.let { Shot(it.points, it.across, it.along, nowMs) } ?: Shot(at = nowMs)
         picture.gray(Search.CELL / Search.FINE, wide, high, now.points)
+        average(now)
         old = recent + now
         out.fill(0f)
         if (past == null) return
         val a = now.points; val b = past.points
-        val dx = slide(means(a, true), means(b, true)); val dy = slide(means(a, false), means(b, false))
-        for (y in 0 until high) for (x in 0 until wide) moved[y * wide + x] = a[y * wide + x] - if (dx == 0f && dy == 0f) b[y * wide + x] else mixed(b, x + dx, y + dy)
+        gap(a, b, slide(now.across, past.across), slide(now.along, past.along))
         val drift = middle { moved[it] } // La lumière a changé partout : ce n'est pas un mouvement.
         for (i in moved.indices) moved[i] = abs(moved[i] - drift)
         val noise = maxOf(2.5f, 3.5f * middle { moved[it] })
         for (y in 0 until high) for (x in 0 until wide) {
             val i = y * wide + x; val here = a[i]
+            if (moved[i] <= noise) continue // Presque tous les points, quand presque rien ne bouge.
             val across = maxOf(if (x > 0) abs(here - a[i - 1]) else 0f, if (x < wide - 1) abs(a[i + 1] - here) else 0f)
             val along = maxOf(if (y > 0) abs(here - a[i - wide]) else 0f, if (y < high - 1) abs(a[i + wide] - here) else 0f)
             val left = moved[i] - 0.5f * (across + along) - noise // Un contour bouge un peu à chaque tremblement.
@@ -245,12 +249,14 @@ private class Grain(private val wide: Int, private val high: Int) {
         for (i in out.indices) out[i] = (out[i] / FULL_MOTION).coerceAtMost(1f)
     }
 
-    /** Moyenne de chaque colonne, ou de chaque ligne. */
-    private fun means(points: FloatArray, columns: Boolean): FloatArray {
-        val out = FloatArray(if (columns) wide else high)
-        for (y in 0 until high) for (x in 0 until wide) out[if (columns) x else y] += points[y * wide + x]
-        for (i in out.indices) out[i] = out[i] / if (columns) high else wide
-        return out
+    private fun average(shot: Shot) {
+        shot.across.fill(0f)
+        for (y in 0 until high) {
+            var sum = 0f
+            for (x in 0 until wide) { val point = shot.points[y * wide + x]; shot.across[x] += point; sum += point }
+            shot.along[y] = sum / wide
+        }
+        for (x in 0 until wide) shot.across[x] /= high
     }
 
     /** De combien l'image d'avant a glissé, d'après ses moyennes. */
@@ -268,13 +274,20 @@ private class Grain(private val wide: Int, private val high: Int) {
         return best - FAR + ((left - right) / (2 * maxOf(maxOf(left, right) - middle, 1e-6f))).coerceIn(-0.5f, 0.5f)
     }
 
-    /** Un point entre quatre autres. En dehors de l'image, le bord est répété. */
-    private fun mixed(points: FloatArray, x: Float, y: Float): Float {
-        val left = floor(x).toInt(); val top = floor(y).toInt()
-        val across = x - left; val along = y - top
-        val x0 = left.coerceIn(0, wide - 1); val x1 = (left + 1).coerceIn(0, wide - 1)
-        val y0 = top.coerceIn(0, high - 1) * wide; val y1 = (top + 1).coerceIn(0, high - 1) * wide
-        return (points[y0 + x0] * (1 - across) + points[y0 + x1] * across) * (1 - along) + (points[y1 + x0] * (1 - across) + points[y1 + x1] * across) * along
+    /** Ce qui a changé d'une image à l'autre, une fois l'ancienne remise en face : chaque point y est un mélange de quatre. En dehors de l'image, le bord est répété. */
+    private fun gap(now: FloatArray, past: FloatArray, dx: Float, dy: Float) {
+        val left = floor(dx).toInt(); val across = dx - left
+        val top = floor(dy).toInt(); val along = dy - top
+        for (x in 0 until wide) { lefts[x] = (x + left).coerceIn(0, wide - 1); rights[x] = (x + left + 1).coerceIn(0, wide - 1) }
+        for (y in 0 until high) {
+            val above = (y + top).coerceIn(0, high - 1) * wide; val below = (y + top + 1).coerceIn(0, high - 1) * wide
+            for (x in 0 until wide) {
+                val x0 = lefts[x]; val x1 = rights[x]
+                val upper = past[above + x0] * (1 - across) + past[above + x1] * across
+                val lower = past[below + x0] * (1 - across) + past[below + x1] * across
+                moved[y * wide + x] = now[y * wide + x] - (upper * (1 - along) + lower * along)
+            }
+        }
     }
 
     /** La valeur du milieu, au quart près, sans trier. */

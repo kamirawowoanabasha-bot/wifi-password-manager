@@ -31,6 +31,7 @@ import com.jarvis.perso.core.HandWatcher
 import com.jarvis.perso.core.Plane
 import com.jarvis.perso.core.Scratch
 import com.jarvis.perso.core.Sight
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -100,7 +101,8 @@ class CameraEyes(
             )
             .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
             .build()
-        val eyes = Watch(useCase)
+        // Hors du fil de l'écran : charger les réseaux prend un instant. Jusqu'au bout, pour qu'ils soient toujours refermés.
+        val eyes = Watch(useCase, withContext(NonCancellable + Dispatchers.Default) { LiteHandNets(context) })
         try {
             provider.unbindAll()
             camera = provider.bindToLifecycle(owner, CameraSelector.DEFAULT_FRONT_CAMERA, useCase).also { camera ->
@@ -131,8 +133,7 @@ class CameraEyes(
     }
 
     /** Lit les images une par une, tant que la caméra est ouverte. */
-    private inner class Watch(private val useCase: ImageAnalysis) {
-        private val nets = LiteHandNets(context)
+    private inner class Watch(private val useCase: ImageAnalysis, private val nets: LiteHandNets) {
         private val worker = Executors.newSingleThreadExecutor()
         private val posture = Posture(context) { useCase.targetRotation = it }
         private val watcher = HandWatcher(nets)
@@ -222,7 +223,7 @@ class CameraEyes(
     }
 
     companion object {
-        private const val FRAME_GAP_MS = 60L // Environ 15 images par seconde. Regarder si quelque chose bouge ne coûte presque rien.
+        private const val FRAME_GAP_MS = 50L // Environ 15 images par seconde : toutes si la caméra en donne 15, une sur deux si elle en donne 30.
 
         /** Réduit l'image : assez précise pour l'IA, sans gaspiller de données. */
         fun toJpeg(bitmap: Bitmap, rotation: Int = 0, longEdge: Int = 1280): ByteArray {

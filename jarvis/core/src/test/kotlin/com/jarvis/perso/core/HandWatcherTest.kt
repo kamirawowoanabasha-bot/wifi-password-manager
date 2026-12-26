@@ -6,7 +6,11 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.math.abs
 import kotlin.math.hypot
+import kotlin.math.cos
+import kotlin.math.floor
 import kotlin.math.roundToInt
+import kotlin.math.sin
+import kotlin.random.Random
 
 class HandWatcherTest {
     private fun of(gesture: Gesture?) = Example.of(gesture)
@@ -85,6 +89,12 @@ class HandWatcherTest {
         repeat(30) { assertNull(face.show(fist).gesture) }
         // Un peu flou ou lointain, un vrai poing compte encore.
         assertTrue(Scene().also { it.sure = 0.92f }.until(Gesture.FIST, fist) <= 15)
+        // Une main bien vue reste une main sur une image floue, mais pas longtemps : elle a pu laisser sa place à un visage.
+        val scene = Scene().also { it.until(Gesture.FIST, fist) }
+        scene.sure = 0.7f
+        assertEquals(Gesture.FIST, scene.show(fist).gesture)
+        repeat(8) { scene.show(fist) }
+        assertNull(scene.show(fist).gesture)
     }
 
     @Test fun `occupe ailleurs, il cherche moins souvent mais lit aussi bien`() {
@@ -210,6 +220,51 @@ class HandWatcherTest {
             picture.gray(4, 120, 160, gray)
             assertTrue(name, (0 until 119).all { gray[80 * 120 + it] <= gray[80 * 120 + it + 1] + 0.01f })
             assertEquals(name, 0.299f * 220 + 0.701f * 30, gray[10 * 120 + 10], 2f)
+        }
+    }
+
+    @Test fun `lire vite donne la meme image que lire point par point`() {
+        val random = Random(4)
+        // La lumière, le bleu et le rouge d'une image droite, un peu granuleuse.
+        val shades = List(3) { p -> val small = if (p == 0) 1 else 2; Array(320 / small) { y -> IntArray(240 / small) { x -> (128 + 90 * sin(x * small / 17.0 + p) * cos(y * small / 23.0)).toInt() + random.nextInt(-12, 13) } } }
+        /** La définition : le mélange des quatre points voisins, ou la moyenne de plusieurs quand il faut réduire. */
+        fun slow(p: Int, square: Square, n: Int): FloatArray {
+            val plane = shades[p]; val scale = plane.size / 640.0; val side = square.side * scale
+            val many = (side / n).roundToInt().coerceIn(1, 4)
+            fun point(x: Int, y: Int) = plane.getOrNull(y)?.getOrNull(x)?.toDouble() ?: if (p == 0) 0.0 else 128.0
+            return FloatArray(n * n) { i ->
+                List(many * many) { k ->
+                    val u = ((i % n + (k % many + 0.5) / many) / n - 0.5) * side; val v = ((i / n + (k / many + 0.5) / many) / n - 0.5) * side
+                    val x = square.x * scale + u * cos(square.angle) - v * sin(square.angle); val y = square.y * scale + u * sin(square.angle) + v * cos(square.angle)
+                    if (many > 1) point(floor(x).toInt(), floor(y).toInt()) else {
+                        val left = floor(x - 0.5).toInt(); val top = floor(y - 0.5).toInt(); val across = x - 0.5 - left; val along = y - 0.5 - top
+                        (point(left, top) * (1 - across) + point(left + 1, top) * across) * (1 - along) + (point(left, top + 1) * (1 - across) + point(left + 1, top + 1) * across) * along
+                    }
+                }.average().toFloat()
+            }
+        }
+        for (turns in 0..3) {
+            val planes = shades.map { shade ->
+                val h = shade.size; val w = shade[0].size; val wide = if (turns % 2 == 0) w else h; val high = if (turns % 2 == 0) h else w
+                Plane(ByteArray(wide * high) { val x = it % wide; val y = it / wide; when (turns) { 0 -> shade[y][x]; 1 -> shade[x][w - 1 - y]; 2 -> shade[h - 1 - y][w - 1 - x]; else -> shade[h - 1 - x][y] }.toByte() }, wide, 1)
+            }
+            val picture = CameraPicture(if (turns % 2 == 0) 240 else 320, if (turns % 2 == 0) 320 else 240, turns, planes[0], scratch) { planes[1] to planes[2] }
+            repeat(40) { round ->
+                val n = 32
+                val square = Square(random.nextDouble(-60.0, 540.0), random.nextDouble(-60.0, 700.0), random.nextDouble(20.0, 640.0), if (round % 2 == 0) 0.0 else random.nextDouble(-4.0, 4.0))
+                val seen = FloatArray(n * n * 3).also { picture.square(square, n, it) }
+                val light = slow(0, square, n); val blue = slow(1, square, n / 2); val red = slow(2, square, n / 2)
+                var gaps = 0f
+                for (i in 0 until n * n) {
+                    val at = i / n / 2 * (n / 2) + i % n / 2; val u = blue[at] - 128; val v = red[at] - 128
+                    listOf(light[i] + 1.402f * v, light[i] - 0.344f * u - 0.714f * v, light[i] + 1.772f * u).forEachIndexed { c, value ->
+                        val gap = abs((value / 255).coerceIn(0f, 1f) - seen[i * 3 + c])
+                        assertTrue("tour $turns, $square, point $i : $gap", gap < 0.06)
+                        gaps += gap
+                    }
+                }
+                assertTrue("tour $turns, $square : ${gaps / seen.size}", gaps / seen.size < 0.0005)
+            }
         }
     }
 }
