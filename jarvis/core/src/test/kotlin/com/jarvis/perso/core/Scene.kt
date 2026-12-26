@@ -40,6 +40,10 @@ internal class Scene(override val width: Int = 480, override val height: Int = 6
     val searched = mutableListOf<Square>()
     val runs get() = watcher.runs
     var guard by watcher::guard
+    var busy by watcher::busy
+
+    /** Certitude du réseau de voir une main. Pour un visage, elle est plus basse. */
+    var sure = 0.98f
 
     /** Montre ces mains pendant une image. */
     fun show(vararg hands: Example, ms: Long = 66, quarters: Int = 0): Sight { this.hands = hands.toList(); now += ms; return watcher.look(this, now, quarters) }
@@ -87,7 +91,7 @@ internal class Scene(override val width: Int = 480, override val height: Int = 6
             points[i * 3 + 1] = (((dy * c - dx * s) / view.side + 0.5) * HandNets.HAND_IMAGE).toFloat()
             points[i * 3 + 2] = (hand.z(i) / view.side * HandNets.HAND_IMAGE * 0.4).toFloat()
         }
-        signs[0] = 0.95f
+        signs[0] = sure
         signs[1] = if (seen.left) 0.1f else 0.9f
     }
 }

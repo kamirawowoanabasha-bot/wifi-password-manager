@@ -28,6 +28,7 @@ import org.robolectric.android.controller.ServiceController
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowNetworkCapabilities
 import java.time.Instant
+import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.ZoneId
 
@@ -310,7 +311,8 @@ class StoreTest {
 
     private val order = "à 6h30 va sur PlayStore télécharge solo leveling arise"
     /** Il est cette heure-là, un samedi. */
-    private fun clock(hour: Int, minute: Int = 0) { Reminders.clock = { LocalDateTime.of(2026, 12, 26, hour, minute) } }
+    /** Toujours demain : ce qu'il prévoit dans ces essais ne doit pas être déjà passé pour l'horloge du téléphone. */
+    private fun clock(hour: Int, minute: Int = 0) { Reminders.clock = LocalDate.now().plusDays(1).atTime(hour, minute).let { { it } } }
     private fun errand() = reminders.all.single { it.orders != null }
     private fun ring() = ReminderReceiver().onReceive(app, Intent(ReminderReceiver.RING).putExtra(ReminderReceiver.ID, errand().id))
     private fun notice(id: Int) = shadowOf(app.getSystemService(NotificationManager::class.java)).getNotification(id)?.extras?.getCharSequence("android.text")?.toString()
@@ -375,7 +377,7 @@ class StoreTest {
         reminders.remove(errand())
         yes = { false }
         assertEquals("C'est noté : demain matin à 6 h 30, je télécharge Solo Leveling:Arise.", say(order))
-        assertEquals(LocalDateTime.of(2026, 12, 27, 6, 30), LocalDateTime.ofInstant(Instant.ofEpochMilli(errand().at), ZoneId.systemDefault()))
+        assertEquals(Reminders.clock().toLocalDate().plusDays(1).atTime(6, 30), LocalDateTime.ofInstant(Instant.ofEpochMilli(errand().at), ZoneId.systemDefault()))
         reminders.remove(errand())
         clock(20)
         assertEquals("C'est noté : demain matin à 6 h 30, je télécharge Solo Leveling:Arise.", say(order))
@@ -567,6 +569,7 @@ class StoreTest {
 
     @Test fun un_code_sur_le_telephone_il_propose_de_rester_eveille() {
         keyguard.setIsDeviceSecure(true)
+        Reminders.clock = LocalDateTime::now
         val answer = say("dans 2 heures télécharge solo leveling")
         assertTrue("$questions", "rester éveillé" in questions.single() || "reste éveillé" in questions.single())
         assertTrue(answer, answer.startsWith("D'accord, je reste éveillé."))
@@ -583,8 +586,10 @@ class StoreTest {
 
     @Test fun sans_rester_eveille_il_sonnera() {
         keyguard.setIsDeviceSecure(true)
+        Reminders.clock = LocalDateTime::now
         yes = { false }
         val answer = say("dans 2 heures télécharge solo leveling")
+        assertEquals("$questions", 1, questions.size)
         assertTrue(answer, "je sonnerai" in answer)
         assertNotNull(errand())
         assertEquals(emptyList<Intent>(), opened)

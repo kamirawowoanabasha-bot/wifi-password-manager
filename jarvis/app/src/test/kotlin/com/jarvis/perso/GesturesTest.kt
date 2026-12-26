@@ -91,6 +91,8 @@ class GesturesTest {
             show(Gesture.POINT_UP); settle() // Sans attendre la fin de « Gestes activés ».
             assertEquals("☝️ glisse vers la suite", 1, screen.gesturesDispatched.size)
             assertEquals("Gestes activés.", JarvisState.answer.value)
+            repeat(3) { show(Gesture.POINT_UP) }; settle()
+            assertEquals("trois ☝️ de suite, trois pages : aucun n'attend que l'écran ait fini de bouger", 4, screen.gesturesDispatched.size)
             after(5)
             show(Gesture.FIST); settle()
             show(Gesture.VICTORY); settle()

@@ -25,11 +25,19 @@ interface Picture {
     companion object { const val LENGTH = 640 }
 }
 
+/** De quoi écrire en lisant une image. Le même sert pour toutes : en demander un neuf à chaque fois ferait travailler le téléphone pour rien. */
+class Scratch {
+    private val sheets = arrayOfNulls<FloatArray>(3)
+    fun sheet(i: Int, size: Int): FloatArray = sheets[i]?.takeIf { it.size == size } ?: FloatArray(size).also { sheets[i] = it }
+}
+
 /**
  * Une image lue telle qu'elle arrive de la caméra : [light] donne la lumière de chaque point, [colors] le bleu puis le rouge, un point sur deux.
  * Rien n'est tourné, réduit ni converti d'avance : seuls les points demandés sont calculés. [turns] : quarts de tour à droite pour la remettre droite.
  */
-class CameraPicture(private val wide: Int, private val high: Int, turns: Int, private val light: Plane, colors: () -> Pair<Plane, Plane>) : Picture {
+class CameraPicture(
+    private val wide: Int, private val high: Int, turns: Int, private val light: Plane, private val scratch: Scratch = Scratch(), colors: () -> Pair<Plane, Plane>,
+) : Picture {
     private val turns = turns.mod(4)
     private val colors by lazy(LazyThreadSafetyMode.NONE, colors)
 
@@ -72,8 +80,8 @@ class CameraPicture(private val wide: Int, private val high: Int, turns: Int, pr
             2 -> doubleArrayOf(wide - x, high - y, -c, -s, s, -c)
             else -> doubleArrayOf(wide - y, x, -s, c, -c, -s)
         }
-        val grays = FloatArray(n * n); val half = n / 2
-        val blue = FloatArray(half * half); val red = FloatArray(half * half)
+        val half = n / 2
+        val grays = scratch.sheet(0, n * n); val blue = scratch.sheet(1, half * half); val red = scratch.sheet(2, half * half)
         read(light, wide, high, spot, n, 0, grays)
         for (i in spot.indices) spot[i] /= 2.0
         read(colors.first, (wide + 1) / 2, (high + 1) / 2, spot, half, NEUTRAL, blue)

@@ -39,7 +39,7 @@ object Palms {
     /** 24 × 24 places de deux tailles, puis 12 × 12 places de six tailles. */
     const val SPOTS = 24 * 24 * 2 + 12 * 12 * 6
     const val NUMBERS = 18
-    private const val LEAST = 0.15f // Plus bas que d'origine (0,5), pour trouver aussi une main lointaine, un poing ou une main dans la pénombre.
+    private const val LEAST = -1.7346f // Certitude de 0,15 : plus bas que d'origine (0,5), pour trouver aussi une main lointaine, un poing ou une main dans la pénombre.
     private const val SAME = 0.3
 
     private val spotX = FloatArray(SPOTS)
@@ -62,7 +62,9 @@ object Palms {
                 return both / (w * h + o.w * o.h - both + 1e-9)
             }
         }
-        var rest = scores.indices.map { it to sigmoid(scores[it]) }.filter { it.second >= LEAST }.map { (at, sure) -> Found(sure, at) }.sortedByDescending { it.sure }
+        val found = ArrayList<Found>()
+        for (at in scores.indices) if (scores[at] >= LEAST) found += Found(sigmoid(scores[at]), at)
+        var rest: List<Found> = found.sortedByDescending { it.sure }
         val palms = mutableListOf<Palm>()
         while (rest.isNotEmpty() && palms.size < most) {
             val best = rest.first()

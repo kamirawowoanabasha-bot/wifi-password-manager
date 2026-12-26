@@ -142,11 +142,17 @@ private fun NewsCard(nav: Nav) {
     val natural by Pack.VOICE.status.collectAsStateWithLifecycle()
     if (seen >= NEWS) return
     Panel {
-        Strong("Nouveau dans Jarvis 2.5")
-        Hint("Il agit tout seul à l'heure que tu veux : « à 6 h 30, va sur le Play Store et télécharge Solo Leveling Arise », ou « dans 20 minutes, coupe le son ».")
-        Hint("« Télécharge Discord » : il trouve l'appli sur le Play Store et lance son installation. Il n'achète jamais rien.")
-        Hint("Si ton téléphone a un code, il ne peut pas le taper : déverrouille-le à cette heure-là, ou laisse Jarvis éveillé, branché. Et s'il comprend mal un nom, écris-le-lui dans la discussion.")
-        SideButton("Voir ce qui est prévu") { nav.open(Place.REMINDERS) }
+        Strong("Nouveau dans Jarvis 2.6")
+        Hint("Il voit tes gestes de plus loin, sur le côté et à gauche : plus besoin de rapprocher ni de tourner ton téléphone.")
+        Hint("☝️ fait défiler presque aussitôt, et tu peux le refaire tout de suite. Garde le doigt levé : ça défile tout seul.")
+        Hint("Il fait beaucoup moins travailler ton téléphone quand il reste allumé : si rien ne bouge devant la caméra, il se repose.")
+        SideButton("Voir les gestes") { nav.open(Place.GESTURES) }
+        if (seen < 25) {
+            Hint("Il agit tout seul à l'heure que tu veux : « à 6 h 30, va sur le Play Store et télécharge Solo Leveling Arise », ou « dans 20 minutes, coupe le son ».")
+            Hint("« Télécharge Discord » : il trouve l'appli sur le Play Store et lance son installation. Il n'achète jamais rien.")
+            Hint("Si ton téléphone a un code, il ne peut pas le taper : déverrouille-le à cette heure-là, ou laisse Jarvis éveillé, branché. Et s'il comprend mal un nom, écris-le-lui dans la discussion.")
+            SideButton("Voir ce qui est prévu") { nav.open(Place.REMINDERS) }
+        }
         if (seen < 24) {
             Hint("« Rentre dans le son » ouvre en grand le son qui passe. « Mets les paroles », puis « appuie sur la parole… » : il fait défiler jusqu'à elle, et appuie dessus.")
             Hint("Une routine peut se dire d'un trait : « quand je dis bébé fais-moi plaisir, clique sur Spotify, sur bibliothèque, sur ma playlist Akimbo, sur le son Bottega, puis rentre dans le son ».")
@@ -169,4 +175,4 @@ private fun NewsCard(nav: Nav) {
     }
 }
 
-const val NEWS = 25
+const val NEWS = 26

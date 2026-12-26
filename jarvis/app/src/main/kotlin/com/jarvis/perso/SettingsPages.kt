@@ -445,7 +445,7 @@ fun RemindersPage(nav: Nav) = Page("Rappels", nav.back) {
 // --- Gestes ---
 
 private val GESTURES = listOf(
-    "☝️" to "Vidéo ou page suivante", "✋" to "Pause ou lecture. Pendant qu'il parle ou travaille : stop", "✊" to "Retour", "👍" to "Tiens-le : le son monte (ou « oui »)",
+    "☝️" to "Vidéo ou page suivante. Garde-le : ça défile tout seul", "✋" to "Pause ou lecture. Pendant qu'il parle ou travaille : stop", "✊" to "Retour", "👍" to "Tiens-le : le son monte (ou « oui »)",
     "👎" to "Tiens-le : le son baisse (ou « non »)", "✌️" to "Active les gestes. Refais-le et Jarvis t'écoute", "🤟" to "Écran d'accueil",
 )
 
@@ -470,7 +470,7 @@ fun GesturesPage(nav: Nav) = Page("Gestes et caméra", nav.back) {
     }
     if (running && eyes != EyesMode.OFF && seen.isNotBlank()) Panel { Strong("Ce que voit la caméra"); Text(seen, color = MaterialTheme.colorScheme.primary) }
     GestureList()
-    Hint("Montre ta main entière et garde-la immobile une demi-seconde. Pour ✋, tourne la paume vers l'écran. Pour arrêter : « Jarvis, arrête les gestes », ou « Jarvis, éteins la caméra » pour tout couper.")
+    Hint("Montre ta main entière un court instant, de près ou à deux mètres, au milieu ou sur le côté. Garde ✊ un peu plus longtemps. Pour ✋, tourne la paume vers l'écran. Pour arrêter : « Jarvis, arrête les gestes », ou « Jarvis, éteins la caméra » pour tout couper.")
 }
 
 // --- Apparence ---
@@ -535,6 +535,6 @@ fun AboutPage(nav: Nav) = Page("À propos", nav.back) {
     Panel { Strong("Derniers arrêts"); Hint(remember { KeepAlive.lastStops(context) }.ifEmpty { listOf("Aucun") }.joinToString("\n")) }
     Panel {
         Strong("Merci à")
-        Hint("sherpa-onnx, Kroko, Parakeet (NVIDIA), Supertonic et Silero pour l'écoute et la voix ; MediaPipe pour les gestes ; OkHttp ; la police Oxanium et les icônes Material Symbols. Et aux Jarvis libres qui ont inspiré cette version : KMJ-JARVIS, OpenPhoneUse, Mark-L, ethanplusai/jarvis, isair/jarvis.")
+        Hint("sherpa-onnx, Kroko, Parakeet (NVIDIA), Supertonic et Silero pour l'écoute et la voix ; MediaPipe et LiteRT (Google) pour les gestes ; OkHttp ; la police Oxanium et les icônes Material Symbols. Et aux Jarvis libres qui ont inspiré cette version : KMJ-JARVIS, OpenPhoneUse, Mark-L, ethanplusai/jarvis, isair/jarvis.")
     }
 }

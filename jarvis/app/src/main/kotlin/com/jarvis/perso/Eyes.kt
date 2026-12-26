@@ -29,6 +29,7 @@ import com.jarvis.perso.core.Gesture
 import com.jarvis.perso.core.GestureFilter
 import com.jarvis.perso.core.HandWatcher
 import com.jarvis.perso.core.Plane
+import com.jarvis.perso.core.Scratch
 import com.jarvis.perso.core.Sight
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
@@ -73,7 +74,7 @@ class CameraEyes(
     private var watch: Watch? = null
     private val watching get() = analysis != null
 
-    /** Le téléphone est déjà chaud (un jeu, la charge…) : on cherche moins souvent une nouvelle main, sans rien changer pour celle qui fait un geste. */
+    /** Le téléphone est déjà chaud (un jeu, la charge…) : la caméra ralentit, et on cherche moins souvent une nouvelle main. */
     @Volatile private var hot = false
     private val power = context.getSystemService(PowerManager::class.java)
     private val onHeat = PowerManager.OnThermalStatusChangedListener { status ->
@@ -137,6 +138,7 @@ class CameraEyes(
         private val watcher = HandWatcher(nets)
         private val filter = GestureFilter()
         private val copies = arrayOfNulls<ByteArray>(3)
+        private val scratch = Scratch()
         private var last = 0L
 
         init { useCase.setAnalyzer(worker) { frame -> frame.use(::look) } }
@@ -146,10 +148,11 @@ class CameraEyes(
             if (now - last < FRAME_GAP_MS) return
             last = now
             watcher.guard = guard
-            watcher.hot = hot
+            // Pendant un ordre, seul ✋ compte : le téléphone garde ses forces pour aller plus vite.
+            watcher.busy = hot || JarvisState.phase.value == JarvisState.Phase.WORKING
             filter.guard = guard
             val sight = try {
-                val picture = CameraPicture(frame.width, frame.height, frame.imageInfo.rotationDegrees / 90, plane(frame, 0)) { plane(frame, 1) to plane(frame, 2) }
+                val picture = CameraPicture(frame.width, frame.height, frame.imageInfo.rotationDegrees / 90, plane(frame, 0), scratch) { plane(frame, 1) to plane(frame, 2) }
                 watcher.look(picture, now, posture.quarters)
             } catch (e: Exception) {
                 Log.w("Jarvis", "Image non analysée", e)

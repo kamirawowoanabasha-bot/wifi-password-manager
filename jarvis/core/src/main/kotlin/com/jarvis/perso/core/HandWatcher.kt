@@ -13,8 +13,8 @@ data class Sight(val gesture: Gesture?, val score: Float = 0f, val moving: Boole
  * une main a le plus de chances d'être ([Search]) — au bord, au fond, à gauche — et il ne cherche pas quand rien n'a changé.
  */
 class HandWatcher(private val nets: HandNets, private val reader: HandReader = HandReader()) {
-    /** Une main suivie d'image en image. */
-    private class Track(var hand: Hand, var readAt: Long) {
+    /** Une main suivie d'image en image. [sure] : le réseau est-il certain que c'est une main ? Il hésite devant un visage ou un tissu plié. */
+    private class Track(var hand: Hand, var sure: Float, var readAt: Long) {
         var sight = Sight(null)
         var stir = 0f
 
@@ -47,8 +47,8 @@ class HandWatcher(private val nets: HandNets, private val reader: HandReader = H
     /** Vrai quand Jarvis guette seulement ✌️ : les autres gestes ne comptent pas, et il regarde moins souvent. */
     var guard = false
 
-    /** Vrai quand le téléphone est déjà chaud : Jarvis cherche moins souvent une nouvelle main, sans rien changer pour celle qui fait un geste. */
-    var hot = false
+    /** Vrai quand le téléphone a mieux à faire : Jarvis cherche moins souvent une nouvelle main, sans rien changer pour celle qui fait un geste. */
+    var busy = false
 
     /** Combien de fois un réseau a regardé une image. */
     var runs = 0
@@ -78,7 +78,7 @@ class HandWatcher(private val nets: HandNets, private val reader: HandReader = H
         // Pendant qu'une main fait un geste, on ne regarde qu'elle. Deux mains posées, ou deux choses qui y ressemblent, n'empêchent pas d'en voir une autre.
         val free = runs == before || runs == before + 1 && tracks.all { it.idle(nowMs) > IDLE_MS }
         val room = tracks.size < 2 || tracks.size == 2 && tracks.all { it.idle(nowMs) > REST_MS }
-        if (room && free && nowMs - searchedAt >= if (guard || hot || tracks.isNotEmpty()) SLOW_MS else FAST_MS) {
+        if (room && free && nowMs - searchedAt >= if (guard || busy || tracks.isNotEmpty()) SLOW_MS else FAST_MS) {
             val known = tracks.map { it.hand }
             val (tile, chance) = search.best(known)
             if (chance >= WORTH_IT) {
@@ -99,11 +99,11 @@ class HandWatcher(private val nets: HandNets, private val reader: HandReader = H
             val idle = track.idle(nowMs)
             track.stir += search.stir(hand)
             val still = idle > REST_MS && track.stir < STIR && nowMs - track.readAt < CHECK_MS
-            val turn = idle > IDLE_MS && (guard || hot || tracks.size > 1) && nowMs - track.readAt < SHARE_MS
+            val turn = idle > IDLE_MS && (guard || busy || tracks.size > 1) && nowMs - track.readAt < SHARE_MS
             if (still || turn || runs - before >= 2) { kept += track; continue }
             val (next, sure) = read(picture, Palms.reach(hand))
             if (sure >= KEEP && fits(next, picture) && next.size / hand.size in 0.55..1.8) {
-                track.hand = next; track.readAt = nowMs; track.stir = 0f
+                track.hand = next; track.sure = sure; track.readAt = nowMs; track.stir = 0f
                 understand(track, nowMs, quarters)
                 search.seen(hand)
                 kept += track
@@ -127,7 +127,7 @@ class HandWatcher(private val nets: HandNets, private val reader: HandReader = H
         runs++
         val palm = Palms.decode(boxes, scores, view, most = 2).firstOrNull { palm -> known.none { hypot(palm.x - it.middleX, palm.y - it.middleY) < it.size * 1.3 } } ?: return null
         val (hand, sure) = read(picture, palm.reach())
-        return if (sure >= FIRST && fits(hand, picture)) Track(hand, nowMs).also { understand(it, nowMs, quarters) } else null
+        return if (sure >= FIRST && fits(hand, picture)) Track(hand, sure, nowMs).also { understand(it, nowMs, quarters) } else null
     }
 
     private fun Hand.meets(other: Hand) = hypot(middleX - other.middleX, middleY - other.middleY) < 0.8 * maxOf(size, other.size)
@@ -145,7 +145,9 @@ class HandWatcher(private val nets: HandNets, private val reader: HandReader = H
     }
 
     private fun understand(track: Track, nowMs: Long, quarters: Int) {
-        track.sight = if (quarters == 0) read(track.hand) else read(track.hand, track.hand.turned(quarters))
+        val sight = if (quarters == 0) read(track.hand) else read(track.hand, track.hand.turned(quarters))
+        val score = sight.score * ((track.sure - DOUBTFUL) / (CERTAIN - DOUBTFUL)).coerceIn(0f, 1f)
+        track.sight = if (score >= MIN_SCORE) sight.copy(score = score) else sight.copy(gesture = null, score = 0f)
         track.sight.gesture?.takeIf { !guard || it == Gesture.VICTORY }?.let { track.show(it, nowMs) }
     }
 
@@ -196,6 +198,8 @@ class HandWatcher(private val nets: HandNets, private val reader: HandReader = H
         const val NOT_POINTING = 0.2f
         const val FIRST = 0.35f // Certitude qu'il y a une main : un peu plus pour une nouvelle que pour une main déjà suivie.
         const val KEEP = 0.3f
+        const val DOUBTFUL = 0.6f // Un visage pris pour un poing : souvent de 0,5 à 0,9. Une vraie main : presque toujours plus de 0,95, même loin ou dans la pénombre.
+        const val CERTAIN = 0.95f
         const val WORTH_IT = 0.002f
         const val SMALLEST = 14.0
         const val FARTHEST = 0.026 * Picture.LENGTH // Environ 2 m devant une caméra avant ordinaire.

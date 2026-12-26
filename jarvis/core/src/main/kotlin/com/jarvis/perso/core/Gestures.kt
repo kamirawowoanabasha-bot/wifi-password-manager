@@ -82,7 +82,7 @@ class GestureFilter {
         const val UNSURE = 0.5f
         const val MOST = 1.5
         const val MAX_STEP_MS = 140L
-        const val FADE_MS = 450.0
+        const val FADE_MS = 900.0
         const val SWITCH_MS = 220.0
         const val PAUSE_MS = 250L
         const val RELEASE_MS = 450L

@@ -79,6 +79,24 @@ class HandWatcherTest {
         }
     }
 
+    @Test fun `un visage pris pour un poing ne compte pas`() {
+        val fist = of(Gesture.FIST).at(240.0, 300.0)
+        val face = Scene().also { it.sure = 0.7f }
+        repeat(30) { assertNull(face.show(fist).gesture) }
+        // Un peu flou ou lointain, un vrai poing compte encore.
+        assertTrue(Scene().also { it.sure = 0.92f }.until(Gesture.FIST, fist) <= 15)
+    }
+
+    @Test fun `occupe ailleurs, il cherche moins souvent mais lit aussi bien`() {
+        fun searches(busy: Boolean) = Scene().also { it.busy = busy }.run { repeat(15) { show() }; runs }
+        assertTrue("${searches(true)} au lieu de ${searches(false)}", searches(true) <= searches(false) / 2)
+        val scene = Scene().also { it.busy = true }
+        assertTrue(scene.until(Gesture.OPEN_PALM, of(Gesture.OPEN_PALM).at(200.0, 300.0)) <= 15)
+        val before = scene.runs
+        repeat(15) { assertEquals(Gesture.OPEN_PALM, scene.show(of(Gesture.OPEN_PALM).at(200.0 + it * 4, 300.0)).gesture) }
+        assertEquals(15, scene.runs - before)
+    }
+
     @Test fun `dit ce qui ne va pas`() {
         fun look(vararg hands: Example) = Scene().run { repeat(10) { show() }; repeat(12) { show(*hands) }; show(*hands) }
         assertEquals("Je ne vois pas de main", look().advice)
@@ -152,6 +170,9 @@ class HandWatcherTest {
         assertEquals(1, Palms.decode(boxes, scores, Square(200.0, 300.0, 100.0), most = 1).size)
     }
 
+    /** Le même pour toutes les images, comme dans l'application. */
+    private val scratch = Scratch()
+
     /** Une image droite de 48 sur 64, avec un coin rouge en haut à gauche, un coin bleu en bas à droite et un dégradé, vue par une caméra couchée. */
     private fun picture(turns: Int, step: Int = 1, extra: Int = 0, zoom: Int = 1): CameraPicture {
         val w = 48 * zoom; val h = 64 * zoom
@@ -164,7 +185,7 @@ class HandWatcherTest {
         }
         fun at(x: Int, y: Int) = upright(x, y).let { (a, b) -> rgb(a, b) }
         val light = plane(wide, high, 1) { x, y -> at(x, y).let { (r, g, b) -> 0.299 * r + 0.587 * g + 0.114 * b } }
-        return CameraPicture(wide, high, turns, light) {
+        return CameraPicture(wide, high, turns, light, scratch) {
             plane(wide / 2, high / 2, step) { x, y -> at(x * 2, y * 2).let { (r, g, b) -> 128 - 0.169 * r - 0.331 * g + 0.5 * b } } to
                 plane(wide / 2, high / 2, step) { x, y -> at(x * 2, y * 2).let { (r, g, b) -> 128 + 0.5 * r - 0.419 * g - 0.081 * b } }
         }
